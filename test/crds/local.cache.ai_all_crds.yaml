@@ -861,6 +861,7 @@ spec:
                       minLength: 1
                       type: string
                     regex:
+                      maxLength: 1024
                       minLength: 1
                       type: string
                     serviceAccountName:
@@ -874,12 +875,15 @@ spec:
                     rule: has(self.prefix) != has(self.regex)
                   - message: targetPrefix needs prefix
                     rule: '!has(self.targetPrefix) || has(self.prefix)'
+                  - message: regex must be a valid regular expression
+                    rule: '!has(self.regex) || "".matches(self.regex) == "".matches(self.regex)'
+                maxItems: 128
                 type: array
               supportsMultiModelDownload:
                 default: false
                 type: boolean
               workloadType:
-                default: initContainer
+                default: localModelDownloadJob
                 type: string
             required:
             - container

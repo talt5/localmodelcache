@@ -202,3 +202,82 @@ func TestIsJobOf(t *testing.T) {
 		})
 	}
 }
+
+func TestReplacedJobs(t *testing.T) {
+	const spec = "current"
+	job := func(name, jobSpec string, status batchv1.JobStatus, change ...func(*batchv1.Job)) batchv1.Job {
+		j := batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: status}
+		if jobSpec != "" {
+			j.Annotations = map[string]string{downloadSpecAnnotation: jobSpec}
+		}
+		for _, c := range change {
+			c(&j)
+		}
+		return j
+	}
+	failed := batchv1.JobStatus{Failed: 7, Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}}
+	backingOff := batchv1.JobStatus{Failed: 2, Ready: ptr.To(int32(0))}
+	running := batchv1.JobStatus{Active: 1, Ready: ptr.To(int32(1))}
+	deleting := func(j *batchv1.Job) { j.DeletionTimestamp = ptr.To(metav1.Now()) }
+	names := func(jobs []batchv1.Job) []string {
+		out := make([]string, 0, len(jobs))
+		for _, j := range jobs {
+			out = append(out, j.Name)
+		}
+		return out
+	}
+
+	tests := map[string]struct {
+		jobs          []batchv1.Job
+		spec          string
+		current, drop []string
+		wait          bool
+	}{
+		"same settings count, whatever their state": {
+			jobs:    []batchv1.Job{job("pending", spec, batchv1.JobStatus{}), job("failed", spec, failed), job("done", spec, batchv1.JobStatus{Succeeded: 1})},
+			spec:    spec,
+			current: []string{"pending", "failed", "done"},
+		},
+		"a finished download is kept": {
+			jobs: []batchv1.Job{job("done", "old", batchv1.JobStatus{Succeeded: 1})}, spec: spec, current: []string{"done"},
+		},
+		"a failed download no longer counts": {
+			jobs: []batchv1.Job{job("failed", "old", failed)}, spec: spec,
+		},
+		"one made before the ClusterStorageContainer no longer counts": {
+			jobs: []batchv1.Job{job("failed", "", failed)}, spec: spec,
+		},
+		"one made with a ClusterStorageContainer that is gone no longer counts": {
+			jobs: []batchv1.Job{job("failed", "old", failed)},
+		},
+		"a download that has not started is deleted first": {
+			jobs: []batchv1.Job{job("pending", "old", batchv1.JobStatus{})}, spec: spec, drop: []string{"pending"}, wait: true,
+		},
+		"a download that keeps failing is deleted first": {
+			jobs: []batchv1.Job{job("retrying", "old", backingOff)}, spec: spec, drop: []string{"retrying"}, wait: true,
+		},
+		"a running download finishes with its settings": {
+			jobs: []batchv1.Job{job("running", "old", running)}, spec: spec, current: []string{"running"},
+		},
+		"no new download while one is being deleted": {
+			jobs: []batchv1.Job{job("deleting", "old", batchv1.JobStatus{}, deleting)}, spec: spec, wait: true,
+		},
+		"without a ClusterStorageContainer before and now nothing changes": {
+			jobs: []batchv1.Job{job("failed", "", failed)}, current: []string{"failed"},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			current, drop, wait := replacedJobs(tc.jobs, tc.spec)
+			if got := names(current); !reflect.DeepEqual(got, append([]string{}, tc.current...)) {
+				t.Errorf("current = %v, want %v", got, tc.current)
+			}
+			if got := names(drop); !reflect.DeepEqual(got, append([]string{}, tc.drop...)) {
+				t.Errorf("drop = %v, want %v", got, tc.drop)
+			}
+			if wait != tc.wait {
+				t.Errorf("wait = %v, want %v", wait, tc.wait)
+			}
+		})
+	}
+}

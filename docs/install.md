@@ -14,8 +14,8 @@ the download Jobs run as UID and GID 1000, so give it to them:
 mkdir -p /mnt/models/models && chown 1000:1000 /mnt/models /mnt/models/models
 ```
 
-A custom download container must also run as UID 1000, or the node agent cannot delete what it
-downloads. The job namespace must not enforce the `restricted` Pod Security Standard.
+Download Pods run as UID 1000 whatever user their image names, so a custom download container must
+work as that user. The job namespace must not enforce the `restricted` Pod Security Standard.
 
 ## Helm
 

@@ -43,6 +43,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/controller/v1alpha1/localmodel/jobs"
 	"github.com/talt5/localmodelcache/pkg/credentials"
 	"github.com/talt5/localmodelcache/pkg/localmodelcache"
+	pkgtypes "github.com/talt5/localmodelcache/pkg/types"
 	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
@@ -371,17 +372,21 @@ func (c *LocalModelNamespaceCacheReconciler) getOrCreateImportJob(ctx context.Co
 	jobName := importJobName(localModel.Name)
 	job := &batchv1.Job{}
 	err := c.Get(ctx, types.NamespacedName{Name: jobName, Namespace: localModel.Namespace}, job)
-	if err == nil {
-		return c.validateExistingImportJob(ctx, job, localModel, pvc, storageKey)
-	}
-	if !apierr.IsNotFound(err) {
+	if err != nil && !apierr.IsNotFound(err) {
 		return nil, false, err
+	}
+	download, resolveErr := c.resolveDownload(ctx, localModel, configMap)
+	if resolveErr != nil {
+		return nil, false, resolveErr
+	}
+	if err == nil {
+		return c.validateExistingImportJob(ctx, job, localModel, pvc, storageKey, download.Spec)
 	}
 	if err := c.reimportGate(ctx, localModel, pvc); err != nil {
 		return nil, false, err
 	}
 
-	job, err = c.buildImportJob(ctx, localModel, jobName, pvc, storageKey, configMap, localModelConfig)
+	job, err = c.buildImportJob(ctx, localModel, jobName, pvc, storageKey, configMap, localModelConfig, download)
 	if err != nil {
 		return nil, false, err
 	}
@@ -394,7 +399,7 @@ func (c *LocalModelNamespaceCacheReconciler) getOrCreateImportJob(ctx context.Co
 			if getErr := c.Get(ctx, types.NamespacedName{Name: jobName, Namespace: localModel.Namespace}, job); getErr != nil {
 				return nil, false, getErr
 			}
-			return c.validateExistingImportJob(ctx, job, localModel, pvc, storageKey)
+			return c.validateExistingImportJob(ctx, job, localModel, pvc, storageKey, download.Spec)
 		}
 		return nil, false, err
 	}
@@ -402,7 +407,7 @@ func (c *LocalModelNamespaceCacheReconciler) getOrCreateImportJob(ctx context.Co
 	return job, false, nil
 }
 
-func (c *LocalModelNamespaceCacheReconciler) validateExistingImportJob(ctx context.Context, job *batchv1.Job, localModel *v1alpha1.LocalModelNamespaceCache, pvc *corev1.PersistentVolumeClaim, storageKey string) (*batchv1.Job, bool, error) {
+func (c *LocalModelNamespaceCacheReconciler) validateExistingImportJob(ctx context.Context, job *batchv1.Job, localModel *v1alpha1.LocalModelNamespaceCache, pvc *corev1.PersistentVolumeClaim, storageKey, downloadSpec string) (*batchv1.Job, bool, error) {
 	if !metav1.IsControlledBy(job, localModel) {
 		return nil, false, fmt.Errorf("%w: Job %s/%s already exists and is not controlled by LocalModelNamespaceCache %s/%s",
 			errImportJobConflict,
@@ -415,16 +420,17 @@ func (c *LocalModelNamespaceCacheReconciler) validateExistingImportJob(ctx conte
 		job.Annotations[importStorageKeyAnnotation] == storageKey
 	// A completed import is kept even if the credential spec has since changed: the data is
 	// already on the claim and a re-import would only churn Ready. A pending, running, or
-	// failed Job is replaced so a credential fix (serviceAccountName/storage) takes effect
-	// without the user having to find and delete the Job by hand.
+	// failed Job is replaced so a credential fix (serviceAccountName/storage, or the
+	// ClusterStorageContainer of the URI) takes effect without the user having to find and
+	// delete the Job by hand.
 	specMatches := jobHasCondition(job, batchv1.JobComplete) ||
-		job.Annotations[importSpecHashAnnotation] == importSpecHash(localModel)
+		job.Annotations[importSpecHashAnnotation] == importSpecHash(localModel, downloadSpec)
 	if destinationMatches && specMatches {
 		return job, false, nil
 	}
 
 	c.Log.Info("Replacing stale shared-PVC import job", "name", job.Name, "namespace", job.Namespace,
-		"pvcUID", pvc.UID, "storageKey", storageKey, "specHash", importSpecHash(localModel))
+		"pvcUID", pvc.UID, "storageKey", storageKey, "specHash", importSpecHash(localModel, downloadSpec))
 	if err := c.deleteImportJob(ctx, job); err != nil && !apierr.IsNotFound(err) {
 		return nil, false, err
 	}
@@ -490,18 +496,26 @@ func (c *LocalModelNamespaceCacheReconciler) authoritativeReader() client.Reader
 	return c.Client
 }
 
-// buildImportJob constructs the single import Job for a shared-PVC cache.
-func (c *LocalModelNamespaceCacheReconciler) buildImportJob(ctx context.Context, localModel *v1alpha1.LocalModelNamespaceCache, jobName string, pvc *corev1.PersistentVolumeClaim, storageKey string, configMap *corev1.ConfigMap, localModelConfig *localmodelcache.LocalModelConfig) (*batchv1.Job, error) {
+// resolveDownload returns how the import of the cache's source runs.
+func (c *LocalModelNamespaceCacheReconciler) resolveDownload(ctx context.Context, localModel *v1alpha1.LocalModelNamespaceCache, configMap *corev1.ConfigMap) (*jobs.Download, error) {
+	var storageInitializerConfig *pkgtypes.StorageInitializerConfig
+	if configMap != nil {
+		var err error
+		if storageInitializerConfig, err = localmodelcache.GetStorageInitializerConfigs(configMap); err != nil {
+			c.Log.Error(err, "Failed to get storage initializer config, using defaults")
+		}
+	}
+	return jobs.ResolveDownload(ctx, c.Client, storageInitializerConfig, localModel.Spec.SourceModelUri)
+}
+
+// buildImportJob constructs the single import Job for a shared-PVC cache from its resolved download.
+func (c *LocalModelNamespaceCacheReconciler) buildImportJob(ctx context.Context, localModel *v1alpha1.LocalModelNamespaceCache, jobName string, pvc *corev1.PersistentVolumeClaim, storageKey string, configMap *corev1.ConfigMap, localModelConfig *localmodelcache.LocalModelConfig, download *jobs.Download) (*batchv1.Job, error) {
 	storageInitializerConfig, err := localmodelcache.GetStorageInitializerConfigs(configMap)
 	if err != nil {
 		c.Log.Error(err, "Failed to get storage initializer config, using defaults")
 	}
 
-	download, err := jobs.ResolveDownload(ctx, c.Client, storageInitializerConfig, localModel.Spec.SourceModelUri)
-	if err != nil {
-		return nil, err
-	}
-	container := download.Container
+	container := download.Container.DeepCopy()
 	container.Args = []string{download.URI, constants.DefaultModelLocalMountPath}
 	container.VolumeMounts = []corev1.VolumeMount{
 		{
@@ -582,7 +596,7 @@ func (c *LocalModelNamespaceCacheReconciler) buildImportJob(ctx context.Context,
 			Annotations: map[string]string{
 				importPVCUIDAnnotation:     string(pvc.UID),
 				importStorageKeyAnnotation: storageKey,
-				importSpecHashAnnotation:   importSpecHash(localModel),
+				importSpecHashAnnotation:   importSpecHash(localModel, download.Spec),
 			},
 			Labels: map[string]string{
 				"model":          jobs.LabelValue(localModel.Name),
@@ -682,19 +696,23 @@ func importPendingState(message string) sharedState {
 }
 
 // importSpecHash returns a stable hash of the spec fields that shape the import Job's
-// credentials (serviceAccountName, storage, and imagePullSecrets). It is stamped on the Job
-// so a credential fix invalidates a non-completed Job and triggers a fresh import.
-func importSpecHash(localModel *v1alpha1.LocalModelNamespaceCache) string {
+// credentials (serviceAccountName, storage, and imagePullSecrets), and of the settings that a
+// ClusterStorageContainer gives the download (jobs.Download.Spec). It is stamped on the Job so a
+// fix invalidates a non-completed Job and triggers a fresh import.
+func importSpecHash(localModel *v1alpha1.LocalModelNamespaceCache, downloadSpec string) string {
 	// Marshal a fixed-shape struct so the hash is stable across field ordering and nil vs
-	// empty; json.Marshal of a *string / *struct is deterministic for this input.
+	// empty; json.Marshal of a *string / *struct is deterministic for this input. Without a
+	// ClusterStorageContainer the hash is the one of earlier releases, so Jobs are not replaced.
 	payload, err := json.Marshal(struct {
 		ServiceAccountName string                          `json:"serviceAccountName"`
 		Storage            *v1alpha1.LocalModelStorageSpec `json:"storage"`
 		ImagePullSecrets   []corev1.LocalObjectReference   `json:"imagePullSecrets,omitempty"`
+		StorageContainer   string                          `json:"storageContainer,omitempty"`
 	}{
 		ServiceAccountName: localModel.Spec.ServiceAccountName,
 		Storage:            localModel.Spec.Storage,
 		ImagePullSecrets:   localModel.Spec.ImagePullSecrets,
+		StorageContainer:   downloadSpec,
 	})
 	if err != nil {
 		// Marshalling plain strings and maps cannot fail; fall back to a constant so a
