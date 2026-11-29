@@ -25,6 +25,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -35,6 +37,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/credentials"
 	pkgtypes "github.com/talt5/localmodelcache/pkg/types"
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 const (
@@ -55,18 +58,62 @@ func LabelValue(name string) string {
 	return name[:validation.LabelValueMaxLength-len(hash)-1] + "-" + hash
 }
 
-// ResolveDownloadContainer returns the download container for a source URI. It prefers a matching
-// enabled ClusterStorageContainer (workload type LocalModelDownloadJob) for backward
-// compatibility, and falls back to the StorageInitializerConfig image otherwise.
-func ResolveDownloadContainer(ctx context.Context, cl client.Client, config *pkgtypes.StorageInitializerConfig, sourceModelUri string) (*corev1.Container, error) {
-	container, err := containerFromStorageContainers(ctx, cl, sourceModelUri)
+// Download says how a download Job gets a model: the container, the URI that the container
+// receives, and what the matching ClusterStorageContainer adds for that URI.
+type Download struct {
+	Container *corev1.Container
+	// URI is the source URI with the target prefix in place of the matched prefix, and OCI
+	// URIs in the oci:// form.
+	URI string
+	// Env is applied last, with ApplyEnv.
+	Env []corev1.EnvVar
+	// ServiceAccountName gives the credentials when the cache names none.
+	ServiceAccountName string
+}
+
+// CredentialServiceAccount returns the service account whose credentials the Job gets: the cache's
+// own, or else the one of the URI format.
+func (d *Download) CredentialServiceAccount(cacheServiceAccount string) string {
+	if cacheServiceAccount != "" {
+		return cacheServiceAccount
+	}
+	return d.ServiceAccountName
+}
+
+// ResolveDownload returns how to download a source URI. It uses the first enabled
+// ClusterStorageContainer, by name, with workload type LocalModelDownloadJob and a URI format
+// that matches, and falls back to the StorageInitializerConfig container otherwise.
+func ResolveDownload(ctx context.Context, cl client.Client, config *pkgtypes.StorageInitializerConfig, sourceModelUri string) (*Download, error) {
+	download, err := downloadFromStorageContainers(ctx, cl, config, sourceModelUri)
 	if err != nil {
 		return nil, err
 	}
-	if container == nil {
-		container = ContainerFromConfig(config)
+	if download == nil {
+		download = &Download{Container: ContainerFromConfig(config), URI: sourceModelUri}
 	}
-	return container, nil
+	if _, normalized, isOci := utils.ParseOciScheme(download.URI); isOci {
+		download.URI = normalized
+	}
+	return download, nil
+}
+
+// ApplyEnv sets the variables on the container, replacing every variable of the same name.
+func ApplyEnv(container *corev1.Container, env []corev1.EnvVar) {
+	if len(env) == 0 {
+		return
+	}
+	names := make(map[string]struct{}, len(env))
+	for _, variable := range env {
+		names[variable.Name] = struct{}{}
+	}
+	kept := make([]corev1.EnvVar, 0, len(container.Env)+len(env))
+	for _, variable := range container.Env {
+		if _, ok := names[variable.Name]; !ok {
+			kept = append(kept, variable)
+		}
+	}
+	kept = append(kept, env...)
+	container.Env = kept
 }
 
 // ContainerFromConfig returns the fallback download container built from the
@@ -108,28 +155,42 @@ func resourcesFromConfig(config *pkgtypes.StorageInitializerConfig) corev1.Resou
 	}
 }
 
-// containerFromStorageContainers returns the container spec of the first enabled
-// ClusterStorageContainer that supports the source URI for local-model downloads, or nil.
-func containerFromStorageContainers(ctx context.Context, cl client.Client, sourceModelUri string) (*corev1.Container, error) {
+// downloadFromStorageContainers returns the download of the first enabled ClusterStorageContainer,
+// by name, that supports the source URI for local-model downloads, or nil.
+func downloadFromStorageContainers(ctx context.Context, cl client.Client, config *pkgtypes.StorageInitializerConfig, sourceModelUri string) (*Download, error) {
 	storageContainers := &v1alpha1.ClusterStorageContainerList{}
 	if err := cl.List(ctx, storageContainers); err != nil {
 		return nil, err
 	}
+	slices.SortFunc(storageContainers.Items, func(a, b v1alpha1.ClusterStorageContainer) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	for i := range storageContainers.Items {
 		sc := &storageContainers.Items[i]
-		if sc.IsDisabled() {
+		if sc.IsDisabled() || sc.Spec.WorkloadType != v1alpha1.LocalModelDownloadJob {
 			continue
 		}
-		if sc.Spec.WorkloadType != v1alpha1.LocalModelDownloadJob {
-			continue
-		}
-		supported, err := sc.Spec.IsStorageUriSupported(sourceModelUri)
+		format, matched, err := sc.Spec.MatchUri(sourceModelUri)
 		if err != nil {
 			return nil, fmt.Errorf("error checking storage container %s: %w", sc.Name, err)
 		}
-		if supported {
-			return sc.Spec.Container.DeepCopy(), nil
+		if !matched {
+			continue
 		}
+		container := sc.Spec.Container.DeepCopy()
+		if container.Image == "" {
+			configured := ContainerFromConfig(config)
+			container.Image = configured.Image
+			if container.Resources.Requests == nil && container.Resources.Limits == nil {
+				container.Resources = configured.Resources
+			}
+		}
+		return &Download{
+			Container:          container,
+			URI:                format.Resolve(sourceModelUri),
+			Env:                format.Env,
+			ServiceAccountName: format.ServiceAccountName,
+		}, nil
 	}
 	return nil, nil
 }

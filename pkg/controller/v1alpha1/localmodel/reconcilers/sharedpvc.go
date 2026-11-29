@@ -497,15 +497,12 @@ func (c *LocalModelNamespaceCacheReconciler) buildImportJob(ctx context.Context,
 		c.Log.Error(err, "Failed to get storage initializer config, using defaults")
 	}
 
-	container, err := jobs.ResolveDownloadContainer(ctx, c.Client, storageInitializerConfig, localModel.Spec.SourceModelUri)
+	download, err := jobs.ResolveDownload(ctx, c.Client, storageInitializerConfig, localModel.Spec.SourceModelUri)
 	if err != nil {
 		return nil, err
 	}
-	storageUri := localModel.Spec.SourceModelUri
-	if _, normalized, isOci := utils.ParseOciScheme(storageUri); isOci {
-		storageUri = normalized
-	}
-	container.Args = []string{storageUri, constants.DefaultModelLocalMountPath}
+	container := download.Container
+	container.Args = []string{download.URI, constants.DefaultModelLocalMountPath}
 	container.VolumeMounts = []corev1.VolumeMount{
 		{
 			MountPath: constants.DefaultModelLocalMountPath,
@@ -537,7 +534,8 @@ func (c *LocalModelNamespaceCacheReconciler) buildImportJob(ctx context.Context,
 		credentials.MountImagePullSecretsAsDockerConfig(localModel.Spec.ImagePullSecrets, container, &volumes)
 	}
 
-	if localModel.Spec.ServiceAccountName != "" || localModel.Spec.Storage != nil {
+	serviceAccountName := download.CredentialServiceAccount(localModel.Spec.ServiceAccountName)
+	if serviceAccountName != "" || localModel.Spec.Storage != nil {
 		builder := c.CredentialBuilder
 		if builder == nil {
 			// Built every time, so that changes to the settings apply without a restart.
@@ -548,7 +546,7 @@ func (c *LocalModelNamespaceCacheReconciler) buildImportJob(ctx context.Context,
 			builder = credentials.NewCredentialBuilderFromConfig(c.Client, c.Clientset, config)
 		}
 		if err := jobs.InjectCredentials(ctx, builder, c.Log, container, &volumes,
-			localModel.Spec.ServiceAccountName, localModel.Spec.Storage, localModel.Namespace); err != nil {
+			serviceAccountName, localModel.Spec.Storage, localModel.Namespace); err != nil {
 			// Do not create a credential-less Job: it would fail with an auth error, and since
 			// the spec hash is unchanged validateExistingImportJob would keep it, hiding the
 			// real cause behind ImportFailed.
@@ -556,12 +554,13 @@ func (c *LocalModelNamespaceCacheReconciler) buildImportJob(ctx context.Context,
 		}
 	}
 
-	if _, _, isOci := utils.ParseOciScheme(localModel.Spec.SourceModelUri); isOci {
+	if _, _, isOci := utils.ParseOciScheme(download.URI); isOci {
 		if storageInitializerConfig != nil && storageInitializerConfig.OciInsecureRegistry {
 			credentials.SetOciInsecureRegistryEnv(container)
 		}
 	}
 	credentials.MountCaBundle(storageInitializerConfig, container, &volumes)
+	jobs.ApplyEnv(container, download.Env)
 
 	// Only the shared-PVC specific key is honored here. The global localModel.fsGroup is
 	// sized for the admin-controlled job namespace; the import Job runs in the user's

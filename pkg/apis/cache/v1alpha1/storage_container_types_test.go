@@ -88,3 +88,54 @@ func TestStorageContainerSpec_IsStorageUriSupported(t *testing.T) {
 		})
 	}
 }
+
+func TestStorageContainerSpec_MatchUri(t *testing.T) {
+	spec := StorageContainerSpec{SupportedUriFormats: []SupportedUriFormat{
+		{Prefix: "s5-cmd://", TargetPrefix: "s3://", ServiceAccountName: "s5"},
+		{Prefix: "s5", ServiceAccountName: "second"},
+		{Prefix: "s3://"},
+		{Regex: "^https://(.+?).blob.core.windows.net/(.+)"},
+	}}
+	cases := map[string]struct {
+		uri, resolved, serviceAccount string
+		matched                       bool
+	}{
+		"alias is resolved":           {uri: "s5-cmd://bucket/model", resolved: "s3://bucket/model", serviceAccount: "s5", matched: true},
+		"the first matching wins":     {uri: "s5://bucket/model", resolved: "s5://bucket/model", serviceAccount: "second", matched: true},
+		"prefix without target":       {uri: "s3://bucket/model", resolved: "s3://bucket/model", matched: true},
+		"regex is never rewritten":    {uri: "https://a.blob.core.windows.net/m", resolved: "https://a.blob.core.windows.net/m", matched: true},
+		"no match":                    {uri: "hf://org/model"},
+		"target is not a match":       {uri: "gs://s5-cmd://x"},
+		"target only replaces prefix": {uri: "s5-cmd://s5-cmd://x", resolved: "s3://s5-cmd://x", serviceAccount: "s5", matched: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			format, matched, err := spec.MatchUri(tc.uri)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if matched != tc.matched {
+				t.Fatalf("MatchUri(%q) matched = %v, want %v", tc.uri, matched, tc.matched)
+			}
+			if !matched {
+				if format != nil {
+					t.Fatalf("MatchUri(%q) = %+v without a match", tc.uri, format)
+				}
+				return
+			}
+			if got := format.Resolve(tc.uri); got != tc.resolved {
+				t.Fatalf("Resolve(%q) = %q, want %q", tc.uri, got, tc.resolved)
+			}
+			if format.ServiceAccountName != tc.serviceAccount {
+				t.Fatalf("MatchUri(%q) service account = %q, want %q", tc.uri, format.ServiceAccountName, tc.serviceAccount)
+			}
+		})
+	}
+}
+
+func TestStorageContainerSpec_MatchUriBadRegex(t *testing.T) {
+	spec := StorageContainerSpec{SupportedUriFormats: []SupportedUriFormat{{Regex: "("}}}
+	if _, _, err := spec.MatchUri("s3://x"); err == nil {
+		t.Fatal("MatchUri() with an invalid regex returned no error")
+	}
+}

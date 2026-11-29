@@ -1,5 +1,15 @@
 # Upgrade
 
+## From v0.3 to v0.4
+
+Upgrade the CRD chart first, then `localmodelcache`. A `ClusterStorageContainer` URI format can now
+set `targetPrefix`, `env` and `serviceAccountName`. See
+[Custom download container](model-cache.md#custom-download-container).
+
+An entry of `supportedUriFormats` must now set exactly one of `prefix` and `regex`. An existing
+`ClusterStorageContainer` that sets both, or neither, keeps working until that entry is changed.
+When several `ClusterStorageContainer`s match a URI, the first by name is now used.
+
 ## From v0.3.0 to v0.3.1
 
 Upgrade the `localmodelcache` chart. The CRDs did not change.

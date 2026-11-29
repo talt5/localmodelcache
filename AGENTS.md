@@ -50,6 +50,7 @@ Read this before changing the controllers:
 - A `LocalModelCache` creates these claims in the namespaces of its `namespaceSelector` (by default those labelled `local.cache.ai/models: enabled`, see `WorkloadNamespaceSelector`), never in the job namespace, where the download claim has that name. Their volumes have a hash of namespace and claim in their name (`ClusterCacheVolumeName`), which keeps them apart from all others.
 - Volumes carry a label with the cache UID, and orphans are deleted by it: Kubernetes ignores a finalizer added to an object that is being deleted.
 - The node agent deletes model folders that it does not know.
+- Both download paths (node Jobs and shared-PVC imports) get their container, URI, env and fallback credential service account from `jobs.ResolveDownload`. A `targetPrefix` changes only the URI the container receives: the folder stays keyed by the cache's `sourceModelUri`.
 - The controller reads Secrets without the cache (`clientOptions` in `cmd/localmodel/cache.go`), since its RBAC has `get` only. It caches only kernel cache Pods and its own ConfigMap (`cacheOptions`): read others with `APIReader`.
 - Deployments opt into the kernel cache with Pod template annotations. The Pod webhook must never hold up a Pod: without a usable cache the Pod starts without it, with a warning.
 

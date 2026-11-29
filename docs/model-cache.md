@@ -225,6 +225,42 @@ image for some URIs, for example one from an internal registry, create a
 `ClusterStorageContainer` with `workloadType: localModelDownloadJob`. See
 [docs/samples/storage-container.yaml](samples/storage-container.yaml).
 
+Each entry of `supportedUriFormats` matches by `prefix` or by `regex`, and can also set how the
+download runs for the URIs it matches. This lets you name a storage, such as an internal S3 service,
+with a prefix of your own:
+
+```yaml
+apiVersion: local.cache.ai/v1alpha1
+kind: ClusterStorageContainer
+metadata:
+  name: internal-s3
+spec:
+  workloadType: localModelDownloadJob
+  container:
+    name: storage-initializer          # no image: the configured download image
+  supportedUriFormats:
+    - prefix: s5-cmd://
+      targetPrefix: s3://              # the container receives s3://bucket/model
+      serviceAccountName: s5-reader    # credentials, when the cache names none
+      env:
+        - name: AWS_ENDPOINT_URL
+          value: https://s5.internal:9000
+```
+
+A cache with `sourceModelUri: s5-cmd://bucket/model` is then downloaded from `s3://bucket/model`.
+
+| Field | Effect |
+| --- | --- |
+| `targetPrefix` | Replaces `prefix` in the URI the container receives. Only with `prefix`. |
+| `env` | Added to the download container. It replaces variables of the same name from `container` and from credentials. |
+| `serviceAccountName` | Its Secrets give the credentials, as with a cache's `spec.serviceAccountName`, which comes first, as does `spec.storage.key`. It is read in the namespace of the download (see [Credentials](#credentials-and-internal-sources)). The download Pod does not run as it. |
+| `container.image` left out | The configured download image, and its resources if `container` sets none. |
+
+The first matching entry is used, from the `ClusterStorageContainer`s in order of name. A model's
+folder is keyed by the URI that the cache names, so `s5-cmd://bucket/model` and `s3://bucket/model`
+are two copies, and changing a `ClusterStorageContainer` never moves a model. Changes apply to the
+next download.
+
 ## Teams that share a cluster
 
 Node-local caches do not separate teams. A cache exposes the folder of its source, even if another

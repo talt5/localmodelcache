@@ -143,18 +143,15 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 
 	// Resolve the download container from ClusterStorageContainer (backward compatibility) or
 	// the StorageInitializerConfig fallback.
-	container, err := jobs.ResolveDownloadContainer(ctx, c.Client, storageInitializerConfig, modelInfo.SourceModelUri)
+	download, err := jobs.ResolveDownload(ctx, c.Client, storageInitializerConfig, modelInfo.SourceModelUri)
 	if err != nil {
 		return nil, err
 	}
+	container := download.Container
 
 	// Use hash-based folder path for storage deduplication
 	storageKey := modelInfo.StorageKey()
-	storageUri := modelInfo.SourceModelUri
-	if _, normalized, isOci := lmcutils.ParseOciScheme(storageUri); isOci {
-		storageUri = normalized
-	}
-	container.Args = []string{storageUri, MountPath}
+	container.Args = []string{download.URI, MountPath}
 	container.VolumeMounts = []corev1.VolumeMount{
 		{
 			MountPath: MountPath,
@@ -188,21 +185,23 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 		credentials.MountImagePullSecretsAsDockerConfig(modelInfo.ImagePullSecrets, container, &volumes)
 	}
 
-	// Only inject if credentials are explicitly configured in LocalModelCache
-	if modelInfo.ServiceAccountName != "" || modelInfo.Storage != nil {
-		if err := jobs.InjectCredentials(ctx, c.CredentialBuilder, c.Log, container, &volumes, modelInfo.ServiceAccountName, modelInfo.Storage, jobNs); err != nil {
+	// Only inject if credentials are explicitly configured in the cache or for its URI
+	serviceAccountName := download.CredentialServiceAccount(modelInfo.ServiceAccountName)
+	if serviceAccountName != "" || modelInfo.Storage != nil {
+		if err := jobs.InjectCredentials(ctx, c.CredentialBuilder, c.Log, container, &volumes, serviceAccountName, modelInfo.Storage, jobNs); err != nil {
 			c.Log.Error(err, "Failed to inject credentials", "model", modelInfo.ModelName)
 			// Don't fail the job creation, continue with whatever credentials were injected
 		}
 	}
 
-	if _, _, isOci := lmcutils.ParseOciScheme(modelInfo.SourceModelUri); isOci {
+	if _, _, isOci := lmcutils.ParseOciScheme(download.URI); isOci {
 		if storageInitializerConfig != nil && storageInitializerConfig.OciInsecureRegistry {
 			credentials.SetOciInsecureRegistryEnv(container)
 		}
 	}
 
 	credentials.MountCaBundle(storageInitializerConfig, container, &volumes)
+	jobs.ApplyEnv(container, download.Env)
 
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{

@@ -27,10 +27,11 @@ import (
 // StorageContainerSpec defines the container spec for the storage initializer init container, and the protocols it supports.
 // +k8s:openapi-gen=true
 type StorageContainerSpec struct {
-	// Container spec for the storage initializer init container
+	// Container spec for the storage initializer init container. For download Jobs, an empty image
+	// means the configured download image, and empty resources the configured resources.
 	Container corev1.Container `json:"container" validate:"required"`
 
-	// List of URI formats that this container supports
+	// List of URI formats that this container supports. The first one that matches is used.
 	SupportedUriFormats []SupportedUriFormat `json:"supportedUriFormats" validate:"required"`
 	// +kubebuilder:default="initContainer"
 	WorkloadType WorkloadType `json:"workloadType,omitempty"`
@@ -39,11 +40,55 @@ type StorageContainerSpec struct {
 	SupportsMultiModelDownload *bool `json:"supportsMultiModelDownload,omitempty"`
 }
 
-// SupportedUriFormat can be either prefix or regex. Todo: Add validation that only one of them is set.
+// SupportedUriFormat matches source URIs by prefix or by regex, and sets how the download Job for
+// a matching URI runs.
 // +k8s:openapi-gen=true
+// +kubebuilder:validation:XValidation:rule="has(self.prefix) != has(self.regex)",message="set exactly one of prefix and regex"
+// +kubebuilder:validation:XValidation:rule="!has(self.targetPrefix) || has(self.prefix)",message="targetPrefix needs prefix"
 type SupportedUriFormat struct {
+	// +kubebuilder:validation:MinLength=1
 	Prefix string `json:"prefix,omitempty"`
-	Regex  string `json:"regex,omitempty"`
+	// +kubebuilder:validation:MinLength=1
+	Regex string `json:"regex,omitempty"`
+
+	// TargetPrefix replaces prefix in the URI that the container receives, so that a custom
+	// prefix such as s5-cmd:// can stand for s3://. The model's folder is still keyed by the URI
+	// the cache names.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	TargetPrefix string `json:"targetPrefix,omitempty"`
+
+	// Env is added to the download container for matching URIs. A variable replaces one of the
+	// same name from the container or from credentials.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// ServiceAccountName names a service account in the namespace of the download Job whose
+	// Secrets give the credentials for matching URIs, when the cache names neither a
+	// serviceAccountName nor a storage key. The Job does not run as this service account.
+	// +optional
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+}
+
+// Matches reports whether the URI has this format.
+func (f *SupportedUriFormat) Matches(uri string) (bool, error) {
+	switch {
+	case f.Prefix != "":
+		return strings.HasPrefix(uri, f.Prefix), nil
+	case f.Regex != "":
+		return regexp.MatchString(f.Regex, uri)
+	}
+	return false, nil
+}
+
+// Resolve returns the URI that the container receives: with targetPrefix in place of prefix.
+func (f *SupportedUriFormat) Resolve(uri string) string {
+	if f.Prefix == "" || f.TargetPrefix == "" || !strings.HasPrefix(uri, f.Prefix) {
+		return uri
+	}
+	return f.TargetPrefix + strings.TrimPrefix(uri, f.Prefix)
 }
 
 // +k8s:openapi-gen=true
@@ -81,20 +126,21 @@ func (sc *ClusterStorageContainer) IsDisabled() bool {
 }
 
 func (spec *StorageContainerSpec) IsStorageUriSupported(storageUri string) (bool, error) {
-	for _, supportedUriFormat := range spec.SupportedUriFormats {
-		if supportedUriFormat.Prefix != "" {
-			if strings.HasPrefix(storageUri, supportedUriFormat.Prefix) {
-				return true, nil
-			}
-		} else if supportedUriFormat.Regex != "" {
-			match, err := regexp.MatchString(supportedUriFormat.Regex, storageUri)
-			if err != nil {
-				return false, err
-			}
-			if match {
-				return true, nil
-			}
+	_, matched, err := spec.MatchUri(storageUri)
+	return matched, err
+}
+
+// MatchUri returns the first supported URI format that matches the URI.
+func (spec *StorageContainerSpec) MatchUri(uri string) (*SupportedUriFormat, bool, error) {
+	for i := range spec.SupportedUriFormats {
+		format := &spec.SupportedUriFormats[i]
+		matched, err := format.Matches(uri)
+		if err != nil {
+			return nil, false, err
+		}
+		if matched {
+			return format, true, nil
 		}
 	}
-	return false, nil
+	return nil, false, nil
 }
