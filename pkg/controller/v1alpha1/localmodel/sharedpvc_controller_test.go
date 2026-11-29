@@ -663,6 +663,88 @@ var _ = Describe("LocalModelNamespaceCache shared-PVC controller", func() {
 			}, duration, interval).Should(Equal(1), "never concurrent import Jobs")
 		})
 
+		It("Should replace a failed import once its ClusterStorageContainer changes", func() {
+			ctx, cancel := context.WithCancel(context.Background())
+			DeferCleanup(cancel)
+
+			ns := fmt.Sprintf("test-shared-alias-%d", time.Now().UnixNano())
+			defer k8sClient.Delete(ctx, createTestNamespace(ctx, ns))
+			pvc := makeRWXPVC("alias-pvc", ns)
+			Expect(k8sClient.Create(ctx, pvc)).Should(Succeed())
+			defer k8sClient.Delete(ctx, pvc)
+
+			prefix := ns + "://"
+			storageContainer := &v1alpha1.ClusterStorageContainer{
+				ObjectMeta: metav1.ObjectMeta{Name: ns},
+				Spec: v1alpha1.StorageContainerSpec{
+					Container:    corev1.Container{Name: "c"},
+					WorkloadType: v1alpha1.LocalModelDownloadJob,
+					SupportedUriFormats: []v1alpha1.SupportedUriFormat{{
+						Prefix: prefix, TargetPrefix: "s3://", Env: []corev1.EnvVar{{Name: "ENDPOINT", Value: "one"}},
+					}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, storageContainer)).Should(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(context.Background(), storageContainer)).To(Succeed()) })
+
+			cache := makeSharedCache("shared-alias", ns, pvc.Name)
+			cache.Spec.SourceModelUri = prefix + "bucket/model"
+			Expect(k8sClient.Create(ctx, cache)).Should(Succeed())
+			defer k8sClient.Delete(ctx, cache)
+
+			jobKey := types.NamespacedName{Name: "shared-alias-import", Namespace: ns}
+			endpoint := func() string {
+				job := &batchv1.Job{}
+				if err := k8sClient.Get(ctx, jobKey, job); err != nil || !job.DeletionTimestamp.IsZero() {
+					return ""
+				}
+				for _, variable := range job.Spec.Template.Spec.Containers[0].Env {
+					if variable.Name == "ENDPOINT" {
+						return variable.Value
+					}
+				}
+				return "none"
+			}
+			Eventually(endpoint, timeout, interval).Should(Equal("one"))
+			markJobCondition(ctx, jobKey, batchv1.JobFailed)
+			Eventually(func() string {
+				c := &v1alpha1.LocalModelNamespaceCache{}
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(cache), c); err != nil {
+					return ""
+				}
+				if cond := c.Status.GetCondition(v1alpha1.LocalModelCacheReady); cond != nil {
+					return cond.Reason
+				}
+				return ""
+			}, timeout, interval).Should(Equal(v1alpha1.ReasonImportFailed))
+			// Settled: only the change below can start another reconcile.
+			Consistently(endpoint, duration, interval).Should(Equal("one"))
+
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				current := &v1alpha1.ClusterStorageContainer{}
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(storageContainer), current); err != nil {
+					return err
+				}
+				current.Spec.SupportedUriFormats[0].Env[0].Value = "two"
+				return k8sClient.Update(ctx, current)
+			})).Should(Succeed())
+
+			// The failed Job is deleted in the foreground; envtest has no garbage collector to finish.
+			Eventually(func() bool {
+				job := &batchv1.Job{}
+				return k8sClient.Get(ctx, jobKey, job) == nil && !job.DeletionTimestamp.IsZero()
+			}, timeout, interval).Should(BeTrue(), "the failed import is replaced")
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				job := &batchv1.Job{}
+				if err := k8sClient.Get(ctx, jobKey, job); err != nil {
+					return err
+				}
+				job.Finalizers = nil
+				return k8sClient.Update(ctx, job)
+			})).Should(Succeed())
+			Eventually(endpoint, timeout, interval).Should(Equal("two"))
+		})
+
 		It("Should not re-import after success while a Pod mounts the claim, then create one replacement once it is gone", func() {
 			ctx, cancel := context.WithCancel(context.Background())
 			DeferCleanup(cancel)

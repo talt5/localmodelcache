@@ -6,8 +6,9 @@ Upgrade the CRD chart first, then `localmodelcache`.
 
 Download Pods on the nodes now run as the node agent's user, UID 1000, whatever user their image
 names, so that the node agent can delete what a custom container downloads. A `container` that sets
-its own `runAsUser` keeps it. Folders that a custom container wrote as another user before stay on the
-nodes until you give them to UID 1000, for example with `chown -R 1000:1000 /mnt/models/models`.
+its own `runAsUser` keeps it. Folders that a custom container wrote as another user before can stay on
+the nodes after their cache is deleted: give them to UID 1000, for example with
+`chown -R 1000:1000 /mnt/models/models`.
 
 Creating, changing or deleting a `ClusterStorageContainer` now restarts the downloads of its URIs that
 failed or have not started. After the upgrade, those that use a `ClusterStorageContainer` run once

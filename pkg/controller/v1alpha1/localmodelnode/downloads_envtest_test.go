@@ -273,13 +273,16 @@ var _ = Describe("Download Jobs", func() {
 				return k8sClient.Update(ctx, storageContainer)
 			})).To(Succeed())
 		}
-		newestJob := func(ctx SpecContext, model v1alpha1.LocalModelInfo) func() batchv1.Job {
+		// newJob returns the Job of the model that is not one of the known ones. Creation times have
+		// a resolution of one second, too coarse to tell a replacement from the Job it replaces.
+		newJob := func(ctx SpecContext, model v1alpha1.LocalModelInfo, known ...batchv1.Job) func() batchv1.Job {
 			return func() batchv1.Job {
-				found := jobsOf(ctx, model)()
-				if len(found) == 0 {
-					return batchv1.Job{}
+				for _, job := range jobsOf(ctx, model)() {
+					if !slices.ContainsFunc(known, func(k batchv1.Job) bool { return k.Name == job.Name }) {
+						return job
+					}
 				}
-				return slices.MaxFunc(found, func(a, b batchv1.Job) int { return a.CreationTimestamp.Compare(b.CreationTimestamp.Time) })
+				return batchv1.Job{}
 			}
 		}
 		endpoint := func(job batchv1.Job) string {
@@ -304,7 +307,7 @@ var _ = Describe("Download Jobs", func() {
 
 			create(ctx, alias("http://one"))
 			Eventually(jobsOf(ctx, model), timeout, interval).Should(HaveLen(2))
-			second := newestJob(ctx, model)()
+			second := newJob(ctx, model, first)()
 			Expect(second.Spec.Template.Spec.Containers[0].Args[0]).To(Equal("s3://bucket/model"))
 			Expect(endpoint(second)).To(Equal("http://one"))
 			Eventually(status(ctx), timeout, interval).Should(HaveKeyWithValue("model", v1alpha1.ModelDownloadPending))
@@ -315,7 +318,25 @@ var _ = Describe("Download Jobs", func() {
 
 			change(ctx, "http://two")
 			Eventually(jobsOf(ctx, model), timeout, interval).Should(HaveLen(3))
-			Expect(endpoint(newestJob(ctx, model)())).To(Equal("http://two"))
+			Expect(endpoint(newJob(ctx, model, first, second)())).To(Equal("http://two"))
+		})
+
+		It("Should notice a ClusterStorageContainer at once", func(ctx SpecContext) {
+			// Only a watch on ClusterStorageContainers can start the new download in time.
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(configMap), configMap); err != nil {
+					return err
+				}
+				configMap.Data["localModel"] = `{"jobNamespace": "localmodelcache-jobs", "reconcilationFrequencyInSecs": 3600}`
+				return k8sClient.Update(ctx, configMap)
+			})).To(Succeed())
+			hold(ctx, model)
+			first := onlyJobOf(ctx, model)
+			finish(ctx, first, false)
+			Eventually(status(ctx), timeout, interval).Should(HaveKeyWithValue("model", v1alpha1.ModelDownloadError))
+
+			create(ctx, alias("http://one"))
+			Eventually(jobsOf(ctx, model), timeout, interval).Should(HaveLen(2))
 		})
 
 		It("Should replace a download that has not started, after its Pod is gone", func(ctx SpecContext) {
@@ -339,7 +360,7 @@ var _ = Describe("Download Jobs", func() {
 				job.Finalizers = nil
 				return k8sClient.Update(ctx, job)
 			})).To(Succeed())
-			Eventually(func() string { return endpoint(newestJob(ctx, model)()) }, timeout, interval).Should(Equal("http://two"))
+			Eventually(func() string { return endpoint(newJob(ctx, model, first)()) }, timeout, interval).Should(Equal("http://two"))
 			Expect(jobsOf(ctx, model)()).To(HaveLen(1))
 		})
 
