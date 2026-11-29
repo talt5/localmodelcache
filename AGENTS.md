@@ -19,6 +19,7 @@ The target platform is OpenShift 4.22 (Kubernetes 1.35), often air-gapped. Plain
   | `images.sh` | `images.env` |
 
   The other files in `charts/localmodelcache/files/` (`*-patch.yaml`) and `templates/` are written by hand.
+- **CEL rules in kubebuilder markers**: write a rule that contains `''` as a backtick string with `""` instead, since gofmt turns `''` in a doc comment into `”`. A rule over a list or string needs `maxItems`/`maxLength` there, or the API server refuses the CRD for its estimated cost.
 - **The Makefile is the source of truth.** Read `Makefile`, its `Makefile.*.mk` includes and `deps.env` (tool and release versions) before running or modifying build steps. GNU make 4 and GNU sed are required.
 - **Two Go modules.** `kernelcache/mcv` has its own `go.mod` and needs gpgme and other CGO libraries. Where they are missing, `make vet` and `make go-lint` skip it and `make test` never runs it; the `mcv-build-test` workflow does. Change Go and shared dependency versions in both modules.
 - **Platform hooks.** `//go:build !distro` guards `pkg/controller/v1alpha1/localmodelnode/platform_default.go` and `pkg/testing/ctrl_default.go`. Distributions replace `cmd/*/main_start_default.go` instead. `GOTAGS` sets the tags.
