@@ -18,6 +18,7 @@ package localmodelnode
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -200,6 +202,7 @@ var _ = Describe("Download Jobs", func() {
 		for message, format := range map[string]v1alpha1.SupportedUriFormat{
 			"set exactly one of prefix and regex": {Prefix: "a://", Regex: "^b://"},
 			"targetPrefix needs prefix":           {Regex: "^b://", TargetPrefix: "s3://"},
+			"missing closing )":                   {Regex: "^b://(unclosed"},
 		} {
 			invalid := &v1alpha1.ClusterStorageContainer{
 				ObjectMeta: metav1.ObjectMeta{Name: worker},
@@ -211,6 +214,175 @@ var _ = Describe("Download Jobs", func() {
 			}
 			Expect(k8sClient.Create(ctx, invalid)).To(MatchError(ContainSubstring(message)))
 		}
+	})
+
+	It("Should make a ClusterStorageContainer without a workload type download models", func(ctx SpecContext) {
+		storageContainer := &v1alpha1.ClusterStorageContainer{
+			ObjectMeta: metav1.ObjectMeta{Name: worker},
+			Spec: v1alpha1.StorageContainerSpec{
+				SupportedUriFormats: []v1alpha1.SupportedUriFormat{{Prefix: "plain://"}},
+				Container:           corev1.Container{Name: "c", Image: "plain"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, storageContainer)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) { Expect(k8sClient.Delete(ctx, storageContainer)).To(Succeed()) })
+		Expect(storageContainer.Spec.WorkloadType).To(Equal(v1alpha1.LocalModelDownloadJob))
+
+		model := v1alpha1.LocalModelInfo{ModelName: "plain", SourceModelUri: "plain://model"}
+		hold(ctx, model)
+		Expect(onlyJobOf(ctx, model).Spec.Template.Spec.Containers[0].Image).To(Equal("plain"))
+	})
+
+	It("Should run downloads as the node agent's user", func(ctx SpecContext) {
+		if downloadUser == nil {
+			Skip("the tests run as root, whose downloads run as their image says")
+		}
+		model := v1alpha1.LocalModelInfo{ModelName: "model", SourceModelUri: "hf://org/user"}
+		hold(ctx, model)
+		Expect(onlyJobOf(ctx, model).Spec.Template.Spec.SecurityContext.RunAsUser).To(Equal(downloadUser))
+	})
+
+	Context("when a ClusterStorageContainer is created or changed after a download started", func() {
+		alias := func(env string) *v1alpha1.ClusterStorageContainer {
+			return &v1alpha1.ClusterStorageContainer{
+				ObjectMeta: metav1.ObjectMeta{Name: worker},
+				Spec: v1alpha1.StorageContainerSpec{
+					SupportedUriFormats: []v1alpha1.SupportedUriFormat{{
+						Prefix: "fix://", TargetPrefix: "s3://", Env: []corev1.EnvVar{{Name: "ENDPOINT", Value: env}},
+					}},
+					Container:    corev1.Container{Name: "c"},
+					WorkloadType: v1alpha1.LocalModelDownloadJob,
+				},
+			}
+		}
+		create := func(ctx SpecContext, storageContainer *v1alpha1.ClusterStorageContainer) {
+			GinkgoHelper()
+			Expect(k8sClient.Create(ctx, storageContainer)).To(Succeed())
+			DeferCleanup(func(ctx SpecContext) {
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, storageContainer))).To(Succeed())
+			})
+		}
+		change := func(ctx SpecContext, env string) {
+			GinkgoHelper()
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				storageContainer := &v1alpha1.ClusterStorageContainer{}
+				if err := k8sClient.Get(ctx, client.ObjectKey{Name: worker}, storageContainer); err != nil {
+					return err
+				}
+				storageContainer.Spec.SupportedUriFormats[0].Env[0].Value = env
+				return k8sClient.Update(ctx, storageContainer)
+			})).To(Succeed())
+		}
+		// newJob returns the Job of the model that is not one of the known ones. Creation times have
+		// a resolution of one second, too coarse to tell a replacement from the Job it replaces.
+		newJob := func(ctx SpecContext, model v1alpha1.LocalModelInfo, known ...batchv1.Job) func() batchv1.Job {
+			return func() batchv1.Job {
+				for _, job := range jobsOf(ctx, model)() {
+					if !slices.ContainsFunc(known, func(k batchv1.Job) bool { return k.Name == job.Name }) {
+						return job
+					}
+				}
+				return batchv1.Job{}
+			}
+		}
+		endpoint := func(job batchv1.Job) string {
+			if len(job.Spec.Template.Spec.Containers) == 0 {
+				return ""
+			}
+			for _, variable := range job.Spec.Template.Spec.Containers[0].Env {
+				if variable.Name == "ENDPOINT" {
+					return variable.Value
+				}
+			}
+			return ""
+		}
+		model := v1alpha1.LocalModelInfo{ModelName: "model", SourceModelUri: "fix://bucket/model"}
+
+		It("Should try a failed download again with the new settings", func(ctx SpecContext) {
+			hold(ctx, model)
+			first := onlyJobOf(ctx, model)
+			Expect(first.Spec.Template.Spec.Containers[0].Args[0]).To(Equal("fix://bucket/model"))
+			finish(ctx, first, false)
+			Eventually(status(ctx), timeout, interval).Should(HaveKeyWithValue("model", v1alpha1.ModelDownloadError))
+
+			create(ctx, alias("http://one"))
+			Eventually(jobsOf(ctx, model), timeout, interval).Should(HaveLen(2))
+			second := newJob(ctx, model, first)()
+			Expect(second.Spec.Template.Spec.Containers[0].Args[0]).To(Equal("s3://bucket/model"))
+			Expect(endpoint(second)).To(Equal("http://one"))
+			Eventually(status(ctx), timeout, interval).Should(HaveKeyWithValue("model", v1alpha1.ModelDownloadPending))
+
+			finish(ctx, second, false)
+			Eventually(status(ctx), timeout, interval).Should(HaveKeyWithValue("model", v1alpha1.ModelDownloadError))
+			Consistently(jobsOf(ctx, model), "3s", interval).Should(HaveLen(2), "a failure with the current settings is not retried")
+
+			change(ctx, "http://two")
+			Eventually(jobsOf(ctx, model), timeout, interval).Should(HaveLen(3))
+			Expect(endpoint(newJob(ctx, model, first, second)())).To(Equal("http://two"))
+		})
+
+		It("Should notice a ClusterStorageContainer at once", func(ctx SpecContext) {
+			// Only a watch on ClusterStorageContainers can start the new download in time.
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(configMap), configMap); err != nil {
+					return err
+				}
+				configMap.Data["localModel"] = `{"jobNamespace": "localmodelcache-jobs", "reconcilationFrequencyInSecs": 3600}`
+				return k8sClient.Update(ctx, configMap)
+			})).To(Succeed())
+			hold(ctx, model)
+			first := onlyJobOf(ctx, model)
+			finish(ctx, first, false)
+			Eventually(status(ctx), timeout, interval).Should(HaveKeyWithValue("model", v1alpha1.ModelDownloadError))
+
+			create(ctx, alias("http://one"))
+			Eventually(jobsOf(ctx, model), timeout, interval).Should(HaveLen(2))
+		})
+
+		It("Should replace a download that has not started, after its Pod is gone", func(ctx SpecContext) {
+			create(ctx, alias("http://one"))
+			hold(ctx, model)
+			first := onlyJobOf(ctx, model)
+
+			change(ctx, "http://two")
+			Eventually(func() bool {
+				job := &batchv1.Job{}
+				return k8sClient.Get(ctx, client.ObjectKeyFromObject(&first), job) == nil && !job.DeletionTimestamp.IsZero()
+			}, timeout, interval).Should(BeTrue(), "deleted in the foreground")
+			Consistently(jobsOf(ctx, model), "2s", interval).Should(HaveLen(1), "no second Job while the first is being deleted")
+
+			// envtest has no garbage collector to finish the foreground deletion.
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				job := &batchv1.Job{}
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(&first), job); err != nil {
+					return err
+				}
+				job.Finalizers = nil
+				return k8sClient.Update(ctx, job)
+			})).To(Succeed())
+			Eventually(func() string { return endpoint(newJob(ctx, model, first)()) }, timeout, interval).Should(Equal("http://two"))
+			Expect(jobsOf(ctx, model)()).To(HaveLen(1))
+		})
+
+		It("Should let a running download finish with its settings", func(ctx SpecContext) {
+			create(ctx, alias("http://one"))
+			hold(ctx, model)
+			first := onlyJobOf(ctx, model)
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(&first), &first); err != nil {
+					return err
+				}
+				now := metav1.Now()
+				first.Status.StartTime = &now
+				first.Status.Active = 1
+				first.Status.Ready = ptr.To(int32(1))
+				return k8sClient.Status().Update(ctx, &first)
+			})).To(Succeed())
+
+			change(ctx, "http://two")
+			Consistently(func() []batchv1.Job { return jobsOf(ctx, model)() }, "3s", interval).Should(
+				ConsistOf(HaveField("ObjectMeta.Name", first.Name)))
+		})
 	})
 
 	It("Should download the other models when one cannot be downloaded", func(ctx SpecContext) {

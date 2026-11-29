@@ -1,10 +1,10 @@
 # Set how models are downloaded for URIs that match a prefix or regex.
 #
-# Only ClusterStorageContainers with workloadType localModelDownloadJob are used for model
-# cache downloads. Without a match, download Jobs use the storageInitializer image of the
+# Only ClusterStorageContainers with workloadType localModelDownloadJob, the default, are used for
+# model cache downloads. Without a match, download Jobs use the storageInitializer image of the
 # localmodelcache-config ConfigMap. The container receives the source URI and the destination
-# directory as its two arguments. The first matching entry is used, from the
-# ClusterStorageContainers in order of name.
+# directory as its two arguments, and runs as UID 1000 on the nodes. The first matching entry is
+# used, from the ClusterStorageContainers in order of name.
 apiVersion: local.cache.ai/v1alpha1
 kind: ClusterStorageContainer
 metadata:
@@ -27,7 +27,8 @@ spec:
 # A prefix of your own for an internal S3 service. A cache with
 # sourceModelUri: s5-cmd://bucket/model is downloaded from s3://bucket/model, with the endpoint
 # below and the credentials of the ServiceAccount s5-reader in the namespace of the download, unless
-# the cache names its own serviceAccountName or storage key.
+# the cache names its own serviceAccountName or storage key. The download image reads
+# AWS_ENDPOINT_URL; a container with s5cmd would need S3_ENDPOINT_URL instead.
 apiVersion: local.cache.ai/v1alpha1
 kind: ClusterStorageContainer
 metadata:

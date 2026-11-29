@@ -207,6 +207,13 @@ func (c *LocalModelNamespaceCacheReconciler) nodeGroupFuncNamespaceCache(ctx con
 	})
 }
 
+// storageContainerFuncNamespaceCache reconciles the shared-PVC caches when a ClusterStorageContainer
+// is created, changed or deleted, so that an import made with its old settings is replaced. The old
+// settings are gone from the event, so every shared-PVC cache is checked.
+func (c *LocalModelNamespaceCacheReconciler) storageContainerFuncNamespaceCache(ctx context.Context, _ client.Object) []reconcile.Request {
+	return c.requestsFor(ctx, func(model *v1alpha1.LocalModelNamespaceCache) bool { return model.Spec.PVCRef != nil })
+}
+
 func (c *LocalModelNamespaceCacheReconciler) requestsFor(ctx context.Context, include func(*v1alpha1.LocalModelNamespaceCache) bool) []reconcile.Request {
 	models := &v1alpha1.LocalModelNamespaceCacheList{}
 	if err := c.List(ctx, models); err != nil {
@@ -334,5 +341,6 @@ func (c *LocalModelNamespaceCacheReconciler) SetupWithManager(mgr ctrl.Manager) 
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(c.volumeFuncNamespaceCache)).
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(c.deletedClaimFuncNamespaceCache), builder.WithPredicates(DeletedPredicate())).
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(c.pvcFuncNamespaceCache)).
+		Watches(&v1alpha1.ClusterStorageContainer{}, handler.EnqueueRequestsFromMapFunc(c.storageContainerFuncNamespaceCache), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Complete(c)
 }

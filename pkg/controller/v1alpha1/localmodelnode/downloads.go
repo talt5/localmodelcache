@@ -27,9 +27,11 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/constants"
 	"github.com/talt5/localmodelcache/pkg/controller/v1alpha1/localmodel/jobs"
 )
 
@@ -40,6 +42,10 @@ const (
 	nodeLabel           = "node"
 	storageKeyLabel     = "storageKey"
 )
+
+// downloadSpecAnnotation records on a download Job the settings that a ClusterStorageContainer gave
+// it (jobs.Download.Spec).
+var downloadSpecAnnotation = constants.InternalAnnotationsPrefix + "/download-spec"
 
 // maxCompletedJobs limits how often a finished download is repeated while its Jobs exist, which
 // jobTTLSecondsAfterFinished bounds. It stops an endless loop when the Job writes to a directory
@@ -161,6 +167,30 @@ func nextDownload(models []v1alpha1.LocalModelInfo, folderExists bool, previous 
 	return "", untried
 }
 
+// replacedJobs sorts out the Jobs of a folder that were made with other download settings than
+// spec, because a ClusterStorageContainer was created, changed or deleted since. Such a Job that
+// has not succeeded is replaced, unless a Pod of it runs, so that fixing a ClusterStorageContainer
+// takes effect: a failed one no longer counts, and the others are returned to be deleted first.
+// wait reports that a replaced Job is not gone yet, so that two Jobs never write the folder.
+func replacedJobs(folderJobs []batchv1.Job, spec string) (current, remove []batchv1.Job, wait bool) {
+	for i := range folderJobs {
+		job := &folderJobs[i]
+		switch {
+		case job.Annotations[downloadSpecAnnotation] == spec || job.Status.Succeeded > 0:
+			current = append(current, *job)
+		case !job.DeletionTimestamp.IsZero():
+			wait = true
+		case jobFailed(job):
+		case job.Status.Ready != nil && *job.Status.Ready > 0:
+			current = append(current, *job)
+		default:
+			remove = append(remove, *job)
+			wait = true
+		}
+	}
+	return current, remove, wait
+}
+
 func jobFailed(job *batchv1.Job) bool {
 	return slices.ContainsFunc(job.Status.Conditions, func(condition batchv1.JobCondition) bool {
 		return condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue
@@ -221,6 +251,10 @@ func (c *LocalModelNodeReconciler) downloadFolder(ctx context.Context, localMode
 		return unchanged, fmt.Errorf("check model folder %s: %w", storageKey, err)
 	}
 	folderJobs := slices.DeleteFunc(slices.Clone(nodeJobs), func(job batchv1.Job) bool { return job.Labels[storageKeyLabel] != storageKey })
+	folderJobs, wait, err := c.replaceJobs(ctx, models[0].SourceModelUri, folderJobs)
+	if err != nil || wait {
+		return sameStatus(models, v1alpha1.ModelDownloadPending), err
+	}
 	status, candidates := nextDownload(models, folderExists, previous, folderJobs)
 	if len(candidates) > 0 {
 		// The informer may not know a Job that was created a moment ago.
@@ -229,6 +263,10 @@ func (c *LocalModelNodeReconciler) downloadFolder(ctx context.Context, localMode
 		})
 		if err != nil {
 			return unchanged, fmt.Errorf("list download Jobs of model folder %s: %w", storageKey, err)
+		}
+		folderJobs, wait, err = c.replaceJobs(ctx, models[0].SourceModelUri, folderJobs)
+		if err != nil || wait {
+			return sameStatus(models, v1alpha1.ModelDownloadPending), err
 		}
 		status, candidates = nextDownload(models, folderExists, previous, folderJobs)
 	}
@@ -251,4 +289,23 @@ func (c *LocalModelNodeReconciler) downloadFolder(ctx context.Context, localMode
 		}
 	}
 	return statuses, errors.Join(errs...)
+}
+
+// replaceJobs applies replacedJobs to the download Jobs of a source URI: it deletes the Jobs to
+// replace and returns those that still count. Without the current settings, all of them count.
+func (c *LocalModelNodeReconciler) replaceJobs(ctx context.Context, sourceModelUri string, folderJobs []batchv1.Job) ([]batchv1.Job, bool, error) {
+	download, err := jobs.ResolveDownload(ctx, c.Client, storageInitializerConfig, sourceModelUri)
+	if err != nil {
+		c.Log.Error(err, "Cannot tell whether download Jobs are up to date", "sourceModelUri", sourceModelUri)
+		return folderJobs, false, nil
+	}
+	current, remove, wait := replacedJobs(folderJobs, download.Spec)
+	for i := range remove {
+		c.Log.Info("Replacing a download Job made with other ClusterStorageContainer settings", "job", remove[i].Name)
+		// Foreground, so that the Job stays until its Pod is gone and wait holds the next one.
+		if err := c.Delete(ctx, &remove[i], client.PropagationPolicy(metav1.DeletePropagationForeground)); client.IgnoreNotFound(err) != nil {
+			return nil, true, fmt.Errorf("delete download Job %s: %w", remove[i].Name, err)
+		}
+	}
+	return current, wait, nil
 }

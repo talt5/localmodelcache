@@ -256,17 +256,34 @@ A cache with `sourceModelUri: s5-cmd://bucket/model` is then downloaded from `s3
 | `serviceAccountName` | Its Secrets give the credentials, as with a cache's `spec.serviceAccountName`, which comes first, as does `spec.storage.key`. It is read in the namespace of the download (see [Credentials](#credentials-and-internal-sources)). The download Pod does not run as it. |
 | `container.image` left out | The configured download image, and its resources if `container` sets none. |
 
-The first matching entry is used, from the `ClusterStorageContainer`s in order of name. A model's
-folder is keyed by the URI that the cache names, so `s5-cmd://bucket/model` and `s3://bucket/model`
-are two copies, and changing a `ClusterStorageContainer` never moves a model. Changes apply to the
-next download.
+Which variables a container reads depends on it. The download image reads `AWS_ENDPOINT_URL`, while
+s5cmd reads `S3_ENDPOINT_URL` and ignores `AWS_ENDPOINT_URL`. Credentials give `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY`, but the `local.cache.ai/s3-endpoint` annotation and
+`localmodelcache.storage.s3.endpoint` set only `AWS_ENDPOINT_URL` and `S3_ENDPOINT`, so set the
+endpoint of such a container in `env`.
+
+The first matching entry is used, from the `ClusterStorageContainer`s in order of name.
+`workloadType` is `localModelDownloadJob` by default. The API refuses a `regex` that is not valid; the
+node agent skips and logs one from before that check.
+
+Download Pods on the nodes run as the node agent's user, UID 1000, whatever user their image names,
+so that the node agent can delete what they download. Do not set another `runAsUser` in `container`.
+Shared-PVC imports run as their namespace allows.
+
+A model's folder is keyed by the URI that the cache names, so `s5-cmd://bucket/model` and
+`s3://bucket/model` are two copies, and changing a `ClusterStorageContainer` never moves a model.
+Creating, changing or deleting one restarts the downloads of the URIs it matches that failed or have
+not started yet. A download that runs on a node finishes with its old settings, and a shared-PVC
+import that runs restarts. Finished downloads are kept.
 
 ## Teams that share a cluster
 
 Node-local caches do not separate teams. A cache exposes the folder of its source, even if another
 cache downloaded the model with credentials that this one lacks. Download Jobs run in one namespace,
-and any cache can name the credentials there. Use shared PVCs, whose import runs in the namespace of
-the cache, or let RBAC decide who creates node-local caches.
+and any cache can name the credentials there. A `ClusterStorageContainer` that names a
+`serviceAccountName` gives its credentials to every cache whose URI it matches, in any namespace. Use
+shared PVCs, whose import runs in the namespace of the cache, or let RBAC decide who creates
+node-local caches.
 
 Caches whose `storage.parameters` differ, such as `endpoint_url`, never share a folder, so one cannot
 replace the model of another. The parameters of a cache cannot change.

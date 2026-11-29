@@ -82,15 +82,16 @@ func TestResolveDownload(t *testing.T) {
 				URI:                "s3://bucket/model",
 				Env:                env,
 				ServiceAccountName: "s5-reader",
+				Spec:               "matched",
 			},
 		},
 		"alias to OCI is normalised": {
 			uri:  "myreg://reg/img:tag",
-			want: Download{Container: &corev1.Container{Name: "s5", Image: "reg/init:v1", Args: []string{"ignored"}, Resources: configured.Resources}, URI: "oci://reg/img:tag"},
+			want: Download{Container: &corev1.Container{Name: "s5", Image: "reg/init:v1", Args: []string{"ignored"}, Resources: configured.Resources}, URI: "oci://reg/img:tag", Spec: "matched"},
 		},
 		"own image and resources stay": {
 			uri:  "gs://bucket/model",
-			want: Download{Container: custom.Spec.Container.DeepCopy(), URI: "gs://bucket/model"},
+			want: Download{Container: custom.Spec.Container.DeepCopy(), URI: "gs://bucket/model", Spec: "matched"},
 		},
 		"no match uses the configured container": {
 			uri:  "oci+native://reg/img:tag",
@@ -101,15 +102,75 @@ func TestResolveDownload(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			got, err := ResolveDownload(t.Context(), cl, config, tc.uri)
 			require.NoError(t, err)
+			require.Equal(t, tc.want.Spec == "", got.Spec == "", "a spec exactly when a ClusterStorageContainer matches")
+			got.Spec = tc.want.Spec
 			require.Equal(t, tc.want, *got)
 		})
 	}
 }
 
-func TestResolveDownloadBadRegex(t *testing.T) {
-	cl := fakeClient(t, storageContainer("bad", corev1.Container{Name: "c"}, v1alpha1.SupportedUriFormat{Regex: "("}))
-	_, err := ResolveDownload(t.Context(), cl, nil, "s3://x")
-	require.ErrorContains(t, err, "bad")
+func TestResolveDownloadSkipsInvalidRegex(t *testing.T) {
+	// Sorted first, so that it is checked for every URI.
+	bad := storageContainer("a-bad", corev1.Container{Name: "bad", Image: "reg/bad"},
+		v1alpha1.SupportedUriFormat{Regex: "^s3://(unclosed"}, v1alpha1.SupportedUriFormat{Prefix: "gs://"})
+	alias := storageContainer("b-alias", corev1.Container{Name: "s5"}, v1alpha1.SupportedUriFormat{Prefix: "s5-cmd://", TargetPrefix: "s3://"})
+	cl := fakeClient(t, bad, alias)
+	config := &pkgtypes.StorageInitializerConfig{Image: "reg/init:v1"}
+
+	for uri, want := range map[string]struct{ image, uri string }{
+		"s5-cmd://bucket/model": {"reg/init:v1", "s3://bucket/model"},
+		"hf://org/model":        {"reg/init:v1", "hf://org/model"},
+		"gs://bucket/model":     {"reg/bad", "gs://bucket/model"},
+		"s3://bucket/model":     {"reg/init:v1", "s3://bucket/model"},
+	} {
+		got, err := ResolveDownload(t.Context(), cl, config, uri)
+		require.NoError(t, err, uri)
+		require.Equal(t, want.image, got.Container.Image, uri)
+		require.Equal(t, want.uri, got.URI, uri)
+	}
+}
+
+func TestDownloadSpec(t *testing.T) {
+	format := v1alpha1.SupportedUriFormat{
+		Prefix: "s5-cmd://", TargetPrefix: "s3://", ServiceAccountName: "s5-reader",
+		Env: []corev1.EnvVar{{Name: "S3_ENDPOINT_URL", Value: "http://s3:8333"}},
+	}
+	alias := storageContainer("alias", corev1.Container{Name: "s5"}, format)
+	other := storageContainer("other", corev1.Container{Name: "gs", Image: "reg/gs"}, v1alpha1.SupportedUriFormat{Prefix: "gs://"})
+	spec := func(objects ...client.Object) string {
+		t.Helper()
+		got, err := ResolveDownload(t.Context(), fakeClient(t, objects...), &pkgtypes.StorageInitializerConfig{Image: "reg/init:v1"}, "s5-cmd://bucket/model")
+		require.NoError(t, err)
+		return got.Spec
+	}
+	base := spec(alias, other)
+	require.NotEmpty(t, base)
+	require.Equal(t, base, spec(alias.DeepCopy(), other.DeepCopy()), "stable")
+	require.Empty(t, spec(other), "no ClusterStorageContainer matches")
+
+	changedOther := other.DeepCopy()
+	changedOther.Spec.Container.Image = "reg/gs:v2"
+	require.Equal(t, base, spec(alias, changedOther), "a ClusterStorageContainer that does not match does not count")
+
+	for name, change := range map[string]func(*v1alpha1.ClusterStorageContainer){
+		"env": func(sc *v1alpha1.ClusterStorageContainer) {
+			sc.Spec.SupportedUriFormats[0].Env[0].Value = "http://other:8333"
+		},
+		"targetPrefix": func(sc *v1alpha1.ClusterStorageContainer) { sc.Spec.SupportedUriFormats[0].TargetPrefix = "gs://" },
+		"serviceAccountName": func(sc *v1alpha1.ClusterStorageContainer) {
+			sc.Spec.SupportedUriFormats[0].ServiceAccountName = "other"
+		},
+		"image": func(sc *v1alpha1.ClusterStorageContainer) { sc.Spec.Container.Image = "reg/s5cmd:v2" },
+		"securityContext": func(sc *v1alpha1.ClusterStorageContainer) {
+			sc.Spec.Container.SecurityContext = &corev1.SecurityContext{RunAsUser: ptr.To(int64(1000))}
+		},
+	} {
+		changed := alias.DeepCopy()
+		change(changed)
+		require.NotEqual(t, base, spec(changed, other), name)
+	}
+	first := storageContainer("a-first", corev1.Container{Name: "s5"}, format)
+	require.NotEqual(t, base, spec(alias, first), "another ClusterStorageContainer matches first")
 }
 
 func TestApplyEnv(t *testing.T) {

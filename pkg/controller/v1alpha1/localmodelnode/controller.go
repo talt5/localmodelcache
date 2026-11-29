@@ -44,10 +44,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -94,6 +96,15 @@ var (
 	fsHelper                   FileSystemInterface
 	storageInitializerConfig   *pkgtypes.StorageInitializerConfig
 	jobTolerations             []corev1.Toleration
+	// downloadUser is the user that download Pods run as: the node agent's own, so that it can
+	// delete what they write, whatever user their image names. A container can still set its own.
+	// Root is left to the image, which then decides.
+	downloadUser = func() *int64 {
+		if uid := os.Getuid(); uid > 0 {
+			return ptr.To(int64(uid))
+		}
+		return nil
+	}()
 )
 
 // Returns the first matching nodegroup for a node.
@@ -203,11 +214,16 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 	credentials.MountCaBundle(storageInitializerConfig, container, &volumes)
 	jobs.ApplyEnv(container, download.Env)
 
+	var annotations map[string]string
+	if download.Spec != "" {
+		annotations = map[string]string{downloadSpecAnnotation: download.Spec}
+	}
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: jobName,
 			Namespace:    jobNs,
 			Labels:       downloadJobLabels(&modelInfo, localModelNode.Name),
+			Annotations:  annotations,
 		},
 		Spec: batchv1.JobSpec{
 			TTLSecondsAfterFinished: &jobTTLSecondsAfterFinished,
@@ -227,7 +243,8 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 					RestartPolicy: corev1.RestartPolicyNever,
 					Volumes:       volumes,
 					SecurityContext: &corev1.PodSecurityContext{
-						FSGroup: FSGroup,
+						FSGroup:   FSGroup,
+						RunAsUser: downloadUser,
 					},
 				},
 			},
@@ -429,5 +446,9 @@ func (c *LocalModelNodeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Keep AnnotationChangedPredicate because we use it to trigger reconciliation in the test
 		For(&v1alpha1.LocalModelNode{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
 		Owns(&batchv1.Job{}).
+		// A changed ClusterStorageContainer can replace download Jobs (replaceJobs).
+		Watches(&v1alpha1.ClusterStorageContainer{}, handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
+			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: nodeName}}}
+		}), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Complete(c)
 }

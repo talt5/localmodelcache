@@ -1,5 +1,26 @@
 # Upgrade
 
+## From v0.4.0 to v0.4.1
+
+Upgrade the CRD chart first, then `localmodelcache`.
+
+Download Pods on the nodes now run as the node agent's user, UID 1000, whatever user their image
+names, so that the node agent can delete what a custom container downloads. A `container` that sets
+its own `runAsUser` keeps it. Folders that a custom container wrote as another user before can stay on
+the nodes after their cache is deleted: give them to UID 1000, for example with
+`chown -R 1000:1000 /mnt/models/models`.
+
+Creating, changing or deleting a `ClusterStorageContainer` now restarts the downloads of its URIs that
+failed or have not started. After the upgrade, those that use a `ClusterStorageContainer` run once
+more, and such a shared-PVC import that runs restarts.
+
+`workloadType` now defaults to `localModelDownloadJob`. A `ClusterStorageContainer` created without it
+before has `initContainer`, which nothing uses: set it to `localModelDownloadJob`.
+
+The API now refuses a `regex` that is not valid or longer than 1024 characters, and more than 128
+`supportedUriFormats`. An invalid regex from before no longer stops every download: the node agent
+skips that entry and logs it.
+
 ## From v0.3 to v0.4
 
 Upgrade the CRD chart first, then `localmodelcache`. A `ClusterStorageContainer` URI format can now
@@ -7,7 +28,8 @@ set `targetPrefix`, `env` and `serviceAccountName`. See
 [Custom download container](model-cache.md#custom-download-container).
 
 An entry of `supportedUriFormats` must now set exactly one of `prefix` and `regex`. An existing
-`ClusterStorageContainer` that sets both, or neither, keeps working until that entry is changed.
+`ClusterStorageContainer` that sets both, or neither, keeps working, but no change to its
+`supportedUriFormats`, not even a new entry, is accepted until that entry is fixed.
 When several `ClusterStorageContainer`s match a URI, the first by name is now used.
 
 ## From v0.3.0 to v0.3.1

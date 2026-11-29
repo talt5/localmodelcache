@@ -19,6 +19,7 @@ The target platform is OpenShift 4.22 (Kubernetes 1.35), often air-gapped. Plain
   | `images.sh` | `images.env` |
 
   The other files in `charts/localmodelcache/files/` (`*-patch.yaml`) and `templates/` are written by hand.
+- **CEL rules in kubebuilder markers**: write a rule that contains `''` as a backtick string with `""` instead, since gofmt turns `''` in a doc comment into `”`. A rule over a list or string needs `maxItems`/`maxLength` there, or the API server refuses the CRD for its estimated cost.
 - **The Makefile is the source of truth.** Read `Makefile`, its `Makefile.*.mk` includes and `deps.env` (tool and release versions) before running or modifying build steps. GNU make 4 and GNU sed are required.
 - **Two Go modules.** `kernelcache/mcv` has its own `go.mod` and needs gpgme and other CGO libraries. Where they are missing, `make vet` and `make go-lint` skip it and `make test` never runs it; the `mcv-build-test` workflow does. Change Go and shared dependency versions in both modules.
 - **Platform hooks.** `//go:build !distro` guards `pkg/controller/v1alpha1/localmodelnode/platform_default.go` and `pkg/testing/ctrl_default.go`. Distributions replace `cmd/*/main_start_default.go` instead. `GOTAGS` sets the tags.
@@ -50,7 +51,8 @@ Read this before changing the controllers:
 - A `LocalModelCache` creates these claims in the namespaces of its `namespaceSelector` (by default those labelled `local.cache.ai/models: enabled`, see `WorkloadNamespaceSelector`), never in the job namespace, where the download claim has that name. Their volumes have a hash of namespace and claim in their name (`ClusterCacheVolumeName`), which keeps them apart from all others.
 - Volumes carry a label with the cache UID, and orphans are deleted by it: Kubernetes ignores a finalizer added to an object that is being deleted.
 - The node agent deletes model folders that it does not know.
-- Both download paths (node Jobs and shared-PVC imports) get their container, URI, env and fallback credential service account from `jobs.ResolveDownload`. A `targetPrefix` changes only the URI the container receives: the folder stays keyed by the cache's `sourceModelUri`.
+- Both download paths (node Jobs and shared-PVC imports) get their container, URI, env and fallback credential service account from `jobs.ResolveDownload`. A `targetPrefix` changes only the URI the container receives: the folder stays keyed by the cache's `sourceModelUri`. Jobs record `Download.Spec`, the settings of the matching `ClusterStorageContainer` (node Jobs in an annotation, imports in their spec hash), so that a failed or unstarted download is replaced when it changes.
+- Download Pods on the nodes run as the node agent's own UID (`downloadUser`), so that it can delete what any image writes. Shared-PVC imports do not: OpenShift gives them a UID from their namespace's range.
 - The controller reads Secrets without the cache (`clientOptions` in `cmd/localmodel/cache.go`), since its RBAC has `get` only. It caches only kernel cache Pods and its own ConfigMap (`cacheOptions`): read others with `APIReader`.
 - Deployments opt into the kernel cache with Pod template annotations. The Pod webhook must never hold up a Pod: without a usable cache the Pod starts without it, with a warning.
 

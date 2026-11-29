@@ -24,7 +24,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/credentials"
@@ -69,6 +70,9 @@ type Download struct {
 	Env []corev1.EnvVar
 	// ServiceAccountName gives the credentials when the cache names none.
 	ServiceAccountName string
+	// Spec identifies the settings that the matching ClusterStorageContainer gives, and is empty
+	// when none matches. A download that failed with other settings is tried again.
+	Spec string
 }
 
 // CredentialServiceAccount returns the service account whose credentials the Job gets: the cache's
@@ -172,7 +176,9 @@ func downloadFromStorageContainers(ctx context.Context, cl client.Client, config
 		}
 		format, matched, err := sc.Spec.MatchUri(sourceModelUri)
 		if err != nil {
-			return nil, fmt.Errorf("error checking storage container %s: %w", sc.Name, err)
+			// The API refuses an invalid regex, but one can predate that check or come through the
+			// minimal CRDs. Skipping it keeps it from holding up every other download.
+			logf.FromContext(ctx).Error(err, "Skipping URI formats with an invalid regex", "clusterStorageContainer", sc.Name)
 		}
 		if !matched {
 			continue
@@ -190,9 +196,27 @@ func downloadFromStorageContainers(ctx context.Context, cl client.Client, config
 			URI:                format.Resolve(sourceModelUri),
 			Env:                format.Env,
 			ServiceAccountName: format.ServiceAccountName,
+			Spec:               storageContainerSpec(sc, format),
 		}, nil
 	}
 	return nil, nil
+}
+
+// storageContainerSpec hashes what a ClusterStorageContainer sets for a URI: its container as
+// written and the URI format that matched. Settings from the configuration are left out, so that an
+// upgrade does not count as a change.
+func storageContainerSpec(sc *v1alpha1.ClusterStorageContainer, format *v1alpha1.SupportedUriFormat) string {
+	payload, err := json.Marshal(struct {
+		Name      string                      `json:"name"`
+		Container corev1.Container            `json:"container"`
+		Format    v1alpha1.SupportedUriFormat `json:"format"`
+	}{sc.Name, sc.Spec.Container, *format})
+	if err != nil {
+		// Cannot happen for these types. A constant never makes a download look changed.
+		return "unknown"
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])[:16]
 }
 
 // InjectCredentials injects storage credentials into the download container. Storage-spec

@@ -133,9 +133,26 @@ func TestStorageContainerSpec_MatchUri(t *testing.T) {
 	}
 }
 
-func TestStorageContainerSpec_MatchUriBadRegex(t *testing.T) {
+func TestStorageContainerSpec_MatchUriOnlyBadRegex(t *testing.T) {
 	spec := StorageContainerSpec{SupportedUriFormats: []SupportedUriFormat{{Regex: "("}}}
 	if _, _, err := spec.MatchUri("s3://x"); err == nil {
 		t.Fatal("MatchUri() with an invalid regex returned no error")
+	}
+}
+
+func TestStorageContainerSpec_MatchUriSkipsInvalidRegex(t *testing.T) {
+	spec := StorageContainerSpec{SupportedUriFormats: []SupportedUriFormat{
+		{Regex: "^s3://(unclosed"},
+		{Prefix: "s3://", TargetPrefix: "gs://"},
+	}}
+	format, matched, err := spec.MatchUri("s3://bucket/model")
+	if err == nil {
+		t.Fatal("MatchUri() reported no error for the invalid regex")
+	}
+	if !matched || format.TargetPrefix != "gs://" {
+		t.Fatalf("MatchUri() = %+v, %v, want the valid entry after the invalid one", format, matched)
+	}
+	if _, matched, err := spec.MatchUri("hf://org/model"); matched || err == nil {
+		t.Fatalf("MatchUri() of another URI = %v, %v, want no match and the regex error", matched, err)
 	}
 }

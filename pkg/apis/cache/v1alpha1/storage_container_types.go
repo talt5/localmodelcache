@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -32,8 +34,11 @@ type StorageContainerSpec struct {
 	Container corev1.Container `json:"container" validate:"required"`
 
 	// List of URI formats that this container supports. The first one that matches is used.
+	// +kubebuilder:validation:MaxItems=128
 	SupportedUriFormats []SupportedUriFormat `json:"supportedUriFormats" validate:"required"`
-	// +kubebuilder:default="initContainer"
+	// WorkloadType must be localModelDownloadJob, the default, for the container to download
+	// models. Nothing uses initContainer.
+	// +kubebuilder:default="localModelDownloadJob"
 	WorkloadType WorkloadType `json:"workloadType,omitempty"`
 
 	// +kubebuilder:default=false
@@ -45,10 +50,14 @@ type StorageContainerSpec struct {
 // +k8s:openapi-gen=true
 // +kubebuilder:validation:XValidation:rule="has(self.prefix) != has(self.regex)",message="set exactly one of prefix and regex"
 // +kubebuilder:validation:XValidation:rule="!has(self.targetPrefix) || has(self.prefix)",message="targetPrefix needs prefix"
+// An invalid regex makes matches() fail, which rejects the object with the parse error. The rule
+// is a raw string: gofmt would turn two single quotes in a doc comment into a typographic quote.
+// +kubebuilder:validation:XValidation:rule=`!has(self.regex) || "".matches(self.regex) == "".matches(self.regex)`,message="regex must be a valid regular expression"
 type SupportedUriFormat struct {
 	// +kubebuilder:validation:MinLength=1
 	Prefix string `json:"prefix,omitempty"`
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=1024
 	Regex string `json:"regex,omitempty"`
 
 	// TargetPrefix replaces prefix in the URI that the container receives, so that a custom
@@ -130,17 +139,21 @@ func (spec *StorageContainerSpec) IsStorageUriSupported(storageUri string) (bool
 	return matched, err
 }
 
-// MatchUri returns the first supported URI format that matches the URI.
+// MatchUri returns the first supported URI format that matches the URI. A format with an invalid
+// regex is skipped, so that it cannot hold up other URIs, and reported in the error, which can
+// come with a match.
 func (spec *StorageContainerSpec) MatchUri(uri string) (*SupportedUriFormat, bool, error) {
+	var errs []error
 	for i := range spec.SupportedUriFormats {
 		format := &spec.SupportedUriFormats[i]
 		matched, err := format.Matches(uri)
 		if err != nil {
-			return nil, false, err
+			errs = append(errs, fmt.Errorf("supportedUriFormats[%d]: %w", i, err))
+			continue
 		}
 		if matched {
-			return format, true, nil
+			return format, true, errors.Join(errs...)
 		}
 	}
-	return nil, false, nil
+	return nil, false, errors.Join(errs...)
 }
