@@ -141,6 +141,78 @@ var _ = Describe("Download Jobs", func() {
 		}))
 	})
 
+	It("Should give an alias its target URI, env and credentials", func(ctx SpecContext) {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: worker + "-s5", Namespace: namespace,
+				// Credentials set AWS_ENDPOINT_URL too: the URI format's env must win.
+				Annotations: map[string]string{constants.APIGroupName + "/s3-endpoint": "credentials.example.com"},
+			},
+			StringData: map[string]string{"awsAccessKeyID": "id", "awsSecretAccessKey": "key"},
+		}
+		serviceAccount := &corev1.ServiceAccount{
+			ObjectMeta: metav1.ObjectMeta{Name: worker + "-s5", Namespace: namespace},
+			Secrets:    []corev1.ObjectReference{{Name: secret.Name}},
+		}
+		alias := &v1alpha1.ClusterStorageContainer{
+			ObjectMeta: metav1.ObjectMeta{Name: worker},
+			Spec: v1alpha1.StorageContainerSpec{
+				SupportedUriFormats: []v1alpha1.SupportedUriFormat{{
+					Prefix: "s5-cmd://", TargetPrefix: "s3://", ServiceAccountName: serviceAccount.Name,
+					Env: []corev1.EnvVar{{Name: "AWS_ENDPOINT_URL", Value: "https://s5.internal"}, {Name: "awsAnonymousCredential", Value: "false"}},
+				}},
+				Container: corev1.Container{
+					Name: "s5", Env: []corev1.EnvVar{{Name: "AWS_ENDPOINT_URL", Value: "https://replaced"}, {Name: "KEPT", Value: "1"}},
+				},
+				WorkloadType: v1alpha1.LocalModelDownloadJob,
+			},
+		}
+		for _, object := range []client.Object{secret, serviceAccount, alias} {
+			Expect(k8sClient.Create(ctx, object)).To(Succeed())
+			DeferCleanup(func(ctx SpecContext) { Expect(k8sClient.Delete(ctx, object)).To(Succeed()) })
+		}
+
+		model := v1alpha1.LocalModelInfo{ModelName: "alias", SourceModelUri: "s5-cmd://bucket/model"}
+		plain := v1alpha1.LocalModelInfo{ModelName: "plain", SourceModelUri: "s3://bucket/model"}
+		hold(ctx, model, plain)
+		container := onlyJobOf(ctx, model).Spec.Template.Spec.Containers[0]
+		Expect(container.Image).To(Equal("initializer"), "an empty image is the configured one")
+		Expect(container.Resources.Limits).To(HaveKey(corev1.ResourceMemory))
+		Expect(container.Args).To(Equal([]string{"s3://bucket/model", MountPath}))
+		Expect(container.VolumeMounts[0].SubPath).To(Equal("models/"+v1alpha1.GetStorageKey(model.SourceModelUri, nil)),
+			"the folder is keyed by the URI of the cache")
+		env := map[string]corev1.EnvVar{}
+		for _, variable := range container.Env {
+			Expect(env).NotTo(HaveKey(variable.Name), "variables are set once")
+			env[variable.Name] = variable
+		}
+		Expect(env).To(HaveKeyWithValue("AWS_ENDPOINT_URL", corev1.EnvVar{Name: "AWS_ENDPOINT_URL", Value: "https://s5.internal"}))
+		Expect(env).To(HaveKeyWithValue("KEPT", corev1.EnvVar{Name: "KEPT", Value: "1"}))
+		Expect(env).To(HaveKey("AWS_SECRET_ACCESS_KEY"))
+		Expect(env["AWS_SECRET_ACCESS_KEY"].ValueFrom.SecretKeyRef.Name).To(Equal(secret.Name))
+
+		other := onlyJobOf(ctx, plain).Spec.Template.Spec.Containers[0]
+		Expect(other.Args).To(Equal([]string{"s3://bucket/model", MountPath}))
+		Expect(other.Env).To(BeEmpty(), "other URIs get nothing from the alias")
+	})
+
+	It("Should refuse URI formats that are not one prefix or one regex", func(ctx SpecContext) {
+		for message, format := range map[string]v1alpha1.SupportedUriFormat{
+			"set exactly one of prefix and regex": {Prefix: "a://", Regex: "^b://"},
+			"targetPrefix needs prefix":           {Regex: "^b://", TargetPrefix: "s3://"},
+		} {
+			invalid := &v1alpha1.ClusterStorageContainer{
+				ObjectMeta: metav1.ObjectMeta{Name: worker},
+				Spec: v1alpha1.StorageContainerSpec{
+					SupportedUriFormats: []v1alpha1.SupportedUriFormat{format},
+					Container:           corev1.Container{Name: "c"},
+					WorkloadType:        v1alpha1.LocalModelDownloadJob,
+				},
+			}
+			Expect(k8sClient.Create(ctx, invalid)).To(MatchError(ContainSubstring(message)))
+		}
+	})
+
 	It("Should download the other models when one cannot be downloaded", func(ctx SpecContext) {
 		// The API server rejects every Job with this container.
 		invalid := &v1alpha1.ClusterStorageContainer{

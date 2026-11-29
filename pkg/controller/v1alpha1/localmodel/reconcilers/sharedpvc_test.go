@@ -1424,3 +1424,86 @@ func TestReconcileSharedPVCConcurrentReconcilesCreateOneJob(t *testing.T) {
 		t.Fatalf("expected exactly one import Job across concurrent reconciles, got %d", len(jobs))
 	}
 }
+
+func TestBuildImportJobUsesTheURIFormat(t *testing.T) {
+	cache := &v1alpha1.LocalModelNamespaceCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "ns"},
+		Spec: v1alpha1.LocalModelNamespaceCacheSpec{
+			SourceModelUri: "s5-cmd://bucket/model",
+			ModelSize:      resource.MustParse("1Gi"),
+			PVCRef:         ptrTo("pvc"),
+		},
+	}
+	pvc := pvcWith(fsMode(), []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}, "2Gi", corev1.ClaimBound, "2Gi")
+	pvc.Name = "pvc"
+	pvc.Namespace = "ns"
+	alias := &v1alpha1.ClusterStorageContainer{
+		ObjectMeta: metav1.ObjectMeta{Name: "alias"},
+		Spec: v1alpha1.StorageContainerSpec{
+			WorkloadType: v1alpha1.LocalModelDownloadJob,
+			Container:    corev1.Container{Name: "s5"},
+			SupportedUriFormats: []v1alpha1.SupportedUriFormat{{
+				Prefix: "s5-cmd://", TargetPrefix: "s3://", ServiceAccountName: "s5-reader",
+				Env: []corev1.EnvVar{{Name: "AWS_ENDPOINT_URL", Value: "https://s5.internal"}},
+			}},
+		},
+	}
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	clientset := k8sfake.NewClientset(
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "s5-keys", Namespace: "ns",
+				// Credentials set AWS_ENDPOINT_URL too: the URI format's env must win.
+				Annotations: map[string]string{constants.APIGroupName + "/s3-endpoint": "credentials.example.com"},
+			},
+			Data: map[string][]byte{"awsAccessKeyID": []byte("id"), "awsSecretAccessKey": []byte("key")},
+		},
+		&corev1.ServiceAccount{
+			ObjectMeta: metav1.ObjectMeta{Name: "s5-reader", Namespace: "ns"},
+			Secrets:    []corev1.ObjectReference{{Name: "s5-keys"}},
+		},
+	)
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(alias).Build()
+	reconciler := &LocalModelNamespaceCacheReconciler{
+		Client: cl, Scheme: scheme, Log: logr.Discard(),
+		CredentialBuilder: credentials.NewCredentialBuilderFromConfig(cl, clientset, credentials.CredentialConfig{}),
+	}
+	configMap := &corev1.ConfigMap{Data: map[string]string{
+		"localModel":         `{"jobNamespace": "jobs"}`,
+		"storageInitializer": `{"image": "reg/init:v1"}`,
+	}}
+	localModelConfig, err := localmodelcache.NewLocalModelConfig(configMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := reconciler.buildImportJob(t.Context(), cache, "cache-import", pvc, "key", configMap, localModelConfig)
+	if err != nil {
+		t.Fatalf("buildImportJob() error = %v", err)
+	}
+	container := job.Spec.Template.Spec.Containers[0]
+	if container.Image != "reg/init:v1" {
+		t.Errorf("image = %q, want the configured one", container.Image)
+	}
+	if want := []string{"s3://bucket/model", constants.DefaultModelLocalMountPath}; !reflect.DeepEqual(container.Args, want) {
+		t.Errorf("args = %v, want %v", container.Args, want)
+	}
+	env := map[string]corev1.EnvVar{}
+	for _, variable := range container.Env {
+		env[variable.Name] = variable
+	}
+	if env["AWS_ENDPOINT_URL"].Value != "https://s5.internal" {
+		t.Errorf("env = %v, want AWS_ENDPOINT_URL of the URI format", container.Env)
+	}
+	if secret := env["AWS_SECRET_ACCESS_KEY"].ValueFrom; secret == nil || secret.SecretKeyRef.Name != "s5-keys" {
+		t.Errorf("env = %v, want the Secret of the format's service account in the cache namespace", container.Env)
+	}
+	if job.Spec.Template.Spec.ServiceAccountName != "" {
+		t.Errorf("serviceAccountName = %q, want the Pod to run as default", job.Spec.Template.Spec.ServiceAccountName)
+	}
+}
