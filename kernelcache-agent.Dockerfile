@@ -1,5 +1,7 @@
 # Build the KernelCacheNode agent.
-FROM golang:1.26.11 AS deps
+# Go runs on the build machine's platform and compiles for the target one: emulating the
+# target makes a multi-platform build many times slower.
+FROM --platform=$BUILDPLATFORM golang:1.26.11 AS deps
 
 WORKDIR /go/src/github.com/talt5/localmodelcache
 COPY go.mod go.mod
@@ -12,17 +14,22 @@ FROM deps AS builder
 
 ARG CMD=kernelcachenode
 ARG GOTAGS=""
+ARG TARGETOS TARGETARCH
 COPY cmd/${CMD}/ cmd/${CMD}/
 COPY pkg/ pkg/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=readonly go build -tags "${GOTAGS}" -o kernelcachenode-agent ./cmd/${CMD}
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOFLAGS=-mod=readonly go build -tags "${GOTAGS}" -o kernelcachenode-agent ./cmd/${CMD}
 
 FROM deps AS license
 
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     go install github.com/google/go-licenses@v1.6.0
+
+# go-licenses reads the packages of the target platform.
+ARG TARGETOS TARGETARCH
+ENV GOOS=${TARGETOS} GOARCH=${TARGETARCH}
 
 ARG CMD=kernelcachenode
 
