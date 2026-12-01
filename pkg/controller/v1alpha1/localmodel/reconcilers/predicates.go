@@ -73,20 +73,40 @@ func DeletedPredicate() predicate.Funcs {
 	}
 }
 
-// AbsentModelsChangedPredicate passes the LocalModelNodeGroup updates that change which models
-// the group keeps off its nodes: the ones it evicted and the ones that wait for room.
-func AbsentModelsChangedPredicate() predicate.Funcs {
+// ModelPlacementChangedPredicate passes the LocalModelNodeGroup updates that change where the
+// group keeps the models it lists: one that it admits, evicts or makes wait, and one that it lists
+// for the first time or no longer lists.
+func ModelPlacementChangedPredicate() predicate.Funcs {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			oldGroup := e.ObjectOld.(*v1alpha1.LocalModelNodeGroup)
 			newGroup := e.ObjectNew.(*v1alpha1.LocalModelNodeGroup)
-			return !maps.Equal(oldGroup.AbsentModels(), newGroup.AbsentModels())
+			return !maps.Equal(residency(oldGroup), residency(newGroup))
 		},
 	}
 }
 
 // NodeGroupChanged passes the LocalModelNodeGroup events that can change where models are: a
-// change to its spec, or to the models it keeps off its nodes.
+// change to its spec, or to where it keeps the models it lists.
 func NodeGroupChanged() builder.Predicates {
-	return builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, AbsentModelsChangedPredicate()))
+	return builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, ModelPlacementChangedPredicate()))
+}
+
+// residency maps each model that the status of a group that evicts lists to where it is: Idle for
+// the models on its nodes, whether Pods use them or not, and Evicted or Pending for the others. It
+// is nil while the eviction policy is None.
+func residency(nodeGroup *v1alpha1.LocalModelNodeGroup) map[string]v1alpha1.NodeGroupModelState {
+	if !nodeGroup.Spec.Evicts() {
+		return nil
+	}
+	states := make(map[string]v1alpha1.NodeGroupModelState, len(nodeGroup.Status.Models))
+	for i := range nodeGroup.Status.Models {
+		model := &nodeGroup.Status.Models[i]
+		state := model.State
+		if state.Present() {
+			state = v1alpha1.NodeGroupModelIdle
+		}
+		states[model.StorageKey] = state
+	}
+	return states
 }

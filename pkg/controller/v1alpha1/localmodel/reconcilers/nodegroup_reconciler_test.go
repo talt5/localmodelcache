@@ -216,9 +216,51 @@ func TestNodeGroupReconcilerRestoresAndWaits(t *testing.T) {
 			"hf://org/one": v1alpha1.NodeGroupModelInUse, "hf://org/two": v1alpha1.NodeGroupModelEvicted,
 		}, states(group))
 		require.Equal(t, []string{
-			"Warning WaitingForSpace No room on LocalModelNodeGroup a: the models in use or pinned leave too little of its storageLimit 8Gi",
+			"Warning WaitingForSpace No room on LocalModelNodeGroup a within its storageLimit 8Gi: its other models are in use, pinned, no older than this one, or got the room first",
 		}, recorded)
 	})
+}
+
+// The first count after eviction is turned on finds the models that the nodes hold. A cache created
+// since is new, as the webhook counted it.
+func TestNodeGroupReconcilerFirstCount(t *testing.T) {
+	onNodes := &v1alpha1.LocalModelNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "worker"},
+		Spec: v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{
+			{ModelName: "one", SourceModelUri: "hf://org/one", NodeGroup: "a"},
+			{ModelName: "two", SourceModelUri: "hf://org/two", NodeGroup: "a"},
+		}},
+	}
+	cl := newLocalModelCacheClient(t, evictingGroup(v1alpha1.EvictionPolicyLargestFirst, "10Gi"), onNodes,
+		sizedCache("one", "4Gi", 10, "a"), sizedCache("two", "2Gi", 10, "a"), sizedCache("three", "8Gi", 0, "a"))
+
+	_, group, recorded := reconcileGroup(t, cl)
+	require.Equal(t, map[string]v1alpha1.NodeGroupModelState{
+		"hf://org/one": v1alpha1.NodeGroupModelEvicted, "hf://org/two": v1alpha1.NodeGroupModelIdle, "hf://org/three": v1alpha1.NodeGroupModelIdle,
+	}, states(group), "the new model, the largest, evicts another rather than itself")
+	require.Equal(t, []string{"Normal Evicted LocalModelNodeGroup a removed the model from its nodes to make room for hf://org/three (policy LargestFirst)"}, recorded)
+}
+
+// Two caches created together reach the reconciler in two passes. The first admits one, and the
+// other waits rather than evicting it.
+func TestNodeGroupReconcilerCachesCreatedTogether(t *testing.T) {
+	objects := append(usedBy("one"),
+		evictingGroup(v1alpha1.EvictionPolicyLeastRecentlyUsed, "8Gi", groupModelStatus("one", v1alpha1.NodeGroupModelInUse, 0)),
+		sizedCache("one", "4Gi", 10, "a"), sizedCache("first", "4Gi", 0, "a"))
+	cl := newLocalModelCacheClient(t, objects...)
+	_, group, _ := reconcileGroup(t, cl)
+	require.Equal(t, map[string]v1alpha1.NodeGroupModelState{
+		"hf://org/one": v1alpha1.NodeGroupModelInUse, "hf://org/first": v1alpha1.NodeGroupModelIdle,
+	}, states(group))
+
+	require.NoError(t, cl.Create(t.Context(), sizedCache("second", "4Gi", 0, "a")))
+	_, group, recorded := reconcileGroup(t, cl)
+	require.Equal(t, map[string]v1alpha1.NodeGroupModelState{
+		"hf://org/one": v1alpha1.NodeGroupModelInUse, "hf://org/first": v1alpha1.NodeGroupModelIdle, "hf://org/second": v1alpha1.NodeGroupModelPending,
+	}, states(group), "a model never evicts one cached in the same second")
+	require.Equal(t, []string{
+		"Warning WaitingForSpace No room on LocalModelNodeGroup a within its storageLimit 8Gi: its other models are in use, pinned, no older than this one, or got the room first",
+	}, recorded)
 }
 
 func TestNodeGroupReconcilerForgetsModelsWithPolicyNone(t *testing.T) {

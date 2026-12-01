@@ -83,13 +83,14 @@ func IsPinned(cache metav1.Object) bool {
 // CheckStorageLimit returns an error when writing a cache would push a node group over its
 // storageLimit, and warnings that name the models a node group evicts to make room for it. oldUsage
 // is nil on create. uid identifies the stored copy of the cache, which is left out of the count.
-// cached reads volumes; reader reads caches, node groups and Pods.
+// cached reads volumes and LocalModelNodes; reader reads caches, node groups and Pods.
 //
 // Caches with the same source share one folder on each node, so they count once, at the
-// largest modelSize among them. A write that does not raise a group's total is always allowed,
-// so caches that already exceed a limit can still be updated. A group whose eviction policy is not
-// None counts only the models on its nodes, and refuses a write only when evicting every model
-// that no Pod uses and no cache pins would not make room.
+// largest modelSize among them. Caches that are being deleted do not count: their folders leave the
+// nodes as soon as the deletion starts. A write that does not raise a group's total is always
+// allowed, so caches that already exceed a limit can still be updated. A group whose eviction policy
+// is not None counts only the models on its nodes, and refuses a write only when evicting every
+// model that no Pod uses and no cache pins would not make room.
 func CheckStorageLimit(ctx context.Context, cached, reader client.Reader, uid types.UID, oldUsage *CacheUsage, usage CacheUsage) ([]string, error) {
 	if len(usage.NodeGroups) == 0 {
 		return nil, nil
@@ -150,8 +151,8 @@ func checkEviction(ctx context.Context, cached, reader client.Reader, nodeGroup 
 	if created {
 		asked = usage.StorageKey
 	}
-	current := GroupTotal(onNodes(before, absent, ""), nodeGroup.Name)
-	total := GroupTotal(onNodes(after, absent, asked), nodeGroup.Name)
+	current := GroupTotal(usagesOnNodes(before, absent, ""), nodeGroup.Name)
+	total := GroupTotal(usagesOnNodes(after, absent, asked), nodeGroup.Name)
 	if total.Cmp(current) <= 0 || total.Cmp(limit) <= 0 {
 		return "", nil
 	}
@@ -169,28 +170,16 @@ func checkEviction(ctx context.Context, cached, reader client.Reader, nodeGroup 
 	if err != nil {
 		return "", err
 	}
-	previous := nodeGroup.Status.Models
-	if len(previous) == 0 {
-		// The controller has not counted the models yet, so they are all on the nodes, and the
-		// model of this write is the new one.
-		for _, model := range GroupModels(before, nodeGroup.Name) {
-			previous = append(previous, v1alpha1.NodeGroupModel{
-				StorageKey: model.StorageKey, SourceModelUri: model.SourceModelUri, Size: model.Size, State: v1alpha1.NodeGroupModelIdle,
-			})
-		}
+	// The models that the status does not list yet are on the nodes if they hold them, as right
+	// after eviction was turned on. The controller decides with the same input.
+	onNodes, err := ModelsOnNodes(ctx, cached, nodeGroup.Name)
+	if err != nil {
+		return "", err
 	}
-	plan := PlanGroup(limit, nodeGroup.Spec.GetEvictionPolicy(), models, previous, inUse, metav1.Now())
+	plan := PlanGroup(limit, nodeGroup.Spec.GetEvictionPolicy(), models, nodeGroup.Status.Models, inUse, onNodes, metav1.Now())
 
 	if model := plan.Model(usage.StorageKey); model == nil || !model.State.Present() || plan.Used.Cmp(limit) > 0 {
-		var kept []string
-		for i := range plan.Models {
-			if model := &plan.Models[i]; model.State == v1alpha1.NodeGroupModelInUse || (model.Pinned && model.State.Present()) {
-				kept = append(kept, model.StorageKey)
-			}
-		}
-		size := usage.ModelSize.DeepCopy()
-		return "", fmt.Errorf("LocalModelNodeGroup %s has no room for %s (%s) within its storageLimit %s, even after evicting every model that no Pod uses and no cache pins. In use or pinned: %s",
-			nodeGroup.Name, usage.SourceModelUri, size.String(), limit.String(), plan.Describe(kept))
+		return "", noRoom(nodeGroup, &plan, usage)
 	}
 	if len(plan.Evicted) == 0 {
 		return "", nil
@@ -203,9 +192,49 @@ func checkEviction(ctx context.Context, cached, reader client.Reader, nodeGroup 
 		nodeGroup.Name, plan.Describe(evicted), nodeGroup.Spec.GetEvictionPolicy()), nil
 }
 
-// onNodes leaves out the usages of models that a group keeps off its nodes, except the one asked
-// for.
-func onNodes(usages []CacheUsage, absent map[string]v1alpha1.NodeGroupModelState, asked string) []CacheUsage {
+// noRoom explains why a node group that evicts models has no room for the model of a write: it is
+// larger than the limit, or the models in use, pinned or admitted before it take the room. A model
+// that waits for room could take it only from models cached before it.
+func noRoom(nodeGroup *v1alpha1.LocalModelNodeGroup, plan *Plan, usage CacheUsage) error {
+	limit := nodeGroup.Spec.StorageLimit
+	size := usage.ModelSize.DeepCopy()
+	victims := "every model that no Pod uses and no cache pins"
+	if model := plan.Model(usage.StorageKey); model != nil {
+		size = model.Size.DeepCopy()
+		if !model.State.Present() {
+			victims = "every model cached before it that no Pod uses and no cache pins"
+		}
+	}
+	if compareSizes(size, limit) > 0 {
+		return fmt.Errorf("LocalModelNodeGroup %s cannot hold %s (%s), which is larger than its storageLimit %s",
+			nodeGroup.Name, usage.SourceModelUri, size.String(), limit.String())
+	}
+	var kept, before []string
+	for i := range plan.Models {
+		model := &plan.Models[i]
+		if model.StorageKey != usage.StorageKey && (model.State == v1alpha1.NodeGroupModelInUse || (model.Pinned && model.State.Present())) {
+			kept = append(kept, model.StorageKey)
+		}
+	}
+	for _, key := range plan.Admitted {
+		if key != usage.StorageKey && !slices.Contains(kept, key) {
+			before = append(before, key)
+		}
+	}
+	message := fmt.Sprintf("LocalModelNodeGroup %s has no room for %s (%s) within its storageLimit %s, even after evicting %s",
+		nodeGroup.Name, usage.SourceModelUri, size.String(), limit.String(), victims)
+	if len(kept) > 0 {
+		message += ". In use or pinned: " + plan.Describe(kept)
+	}
+	if len(before) > 0 {
+		message += ". Models that waited for room before it: " + plan.Describe(before)
+	}
+	return errors.New(message)
+}
+
+// usagesOnNodes leaves out the usages of models that a group keeps off its nodes, except the one
+// asked for.
+func usagesOnNodes(usages []CacheUsage, absent map[string]v1alpha1.NodeGroupModelState, asked string) []CacheUsage {
 	return slices.DeleteFunc(slices.Clone(usages), func(usage CacheUsage) bool {
 		_, gone := absent[usage.StorageKey]
 		return gone && usage.StorageKey != asked
@@ -231,15 +260,19 @@ func ValidateModelSize(oldSize *resource.Quantity, size resource.Quantity) error
 	return fmt.Errorf("modelSize %s must not be negative", size.String())
 }
 
-// otherUsages lists the usage of every cache in the cluster except the one with the given UID.
+// otherUsages lists the usage of every cache in the cluster except the one with the given UID and
+// those that are being deleted.
 func otherUsages(ctx context.Context, reader client.Reader, uid types.UID) ([]CacheUsage, error) {
+	counts := func(cache metav1.Object) bool {
+		return (uid == "" || cache.GetUID() != uid) && cache.GetDeletionTimestamp().IsZero()
+	}
 	var usages []CacheUsage
 	caches := &v1alpha1.LocalModelCacheList{}
 	if err := reader.List(ctx, caches); err != nil {
 		return nil, err
 	}
 	for i := range caches.Items {
-		if uid == "" || caches.Items[i].UID != uid {
+		if counts(&caches.Items[i]) {
 			usages = append(usages, CacheUsageOf(&caches.Items[i]))
 		}
 	}
@@ -248,7 +281,7 @@ func otherUsages(ctx context.Context, reader client.Reader, uid types.UID) ([]Ca
 		return nil, err
 	}
 	for i := range namespaceCaches.Items {
-		if uid == "" || namespaceCaches.Items[i].UID != uid {
+		if counts(&namespaceCaches.Items[i]) {
 			usages = append(usages, NamespaceCacheUsageOf(&namespaceCaches.Items[i]))
 		}
 	}

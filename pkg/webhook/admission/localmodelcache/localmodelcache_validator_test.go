@@ -270,5 +270,5 @@ func TestLocalModelCacheValidatorWarnsAboutEvictions(t *testing.T) {
 	grown := stored.DeepCopy()
 	grown.Spec.ModelSize = resource.MustParse("11Gi")
 	_, err = validator.ValidateUpdate(t.Context(), &stored, grown)
-	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("has no room for " + storageURI + " (11Gi)")))
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("cannot hold " + storageURI + " (11Gi), which is larger than its storageLimit 10Gi")))
 }
