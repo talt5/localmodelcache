@@ -46,8 +46,87 @@ If the nodes are tainted, set `localmodelcache.localmodelnode.controller.tolerat
 the node agent and to the download Jobs.
 
 `storageLimit` caps the group. A cache is refused when the `modelSize` of all its caches, counting
-each source once, would exceed it. The check trusts `modelSize` and counts each group on
+each source once, would exceed it, unless the group evicts models (see
+[Evict unused models](#evict-unused-models)). The check trusts `modelSize` and counts each group on
 its own, so also give the models their own disk: PV and PVC sizes do not limit a `local` volume.
+`kubectl get localmodelnodegroups` shows the limit and the space in use.
+
+## Evict unused models
+
+A full group refuses new caches. With an eviction policy, it makes room for a new model instead,
+by removing models that no Pod uses from its nodes:
+
+```yaml
+apiVersion: local.cache.ai/v1alpha1
+kind: LocalModelNodeGroup
+metadata:
+  name: gpu
+spec:
+  storageLimit: 200Gi
+  eviction:
+    policy: LeastRecentlyUsed
+  persistentVolumeSpec: ...
+```
+
+| `policy` | Evicts first |
+| --- | --- |
+| `None` (default) | Nothing: a cache that does not fit is refused. |
+| `LeastRecentlyUsed` | The model whose last Pod stopped longest ago. A model no Pod used counts from the creation of its newest cache. |
+| `LeastFrequentlyUsed` | The model that Pods started to use the fewest times. A new model has no uses, so it goes early. |
+| `OldestFirst` | The model whose newest cache was created first. |
+| `LargestFirst` | The largest model, so that the fewest models go. |
+
+The other policies break ties by recency. A model is in use while a Pod that has not finished, a
+`Pending` one included, mounts a claim of it on the group: the claims the controller creates, or a
+PersistentVolume of your own of the model's folder. Models in use are never evicted, and neither
+are the models of caches labelled `local.cache.ai/pinned: "true"`. Only the models needed go: when
+the policy takes a small model and then a large one that makes enough room alone, the small one
+stays. When evicting every other model would still leave no room, the cache is refused, and the
+error lists the models in use or pinned. A cache that fits after evicting is accepted with a warning
+that names the models to evict.
+
+An evicted model leaves every node of the group, and the node agent deletes its folder. Its caches
+and their claims stay. Their `status.nodeStatus` shows `NodeEvicted` for those nodes, and they get an
+`Evicted` event. The model is downloaded again, evicting other models if needed, when:
+
+- a Pod mounts its claim. The Pod waits in `ContainerCreating` for the folder, and may start before
+  the download ends, as on a node that never had the model.
+- a new cache of the model is created.
+- one of its caches is pinned.
+
+Without room, it stays evicted and its caches get `WaitingForSpace` events. The group checks every
+minute which models Pods use. Its status lists every model of its caches:
+
+```sh
+kubectl get localmodelnodegroup gpu -o yaml
+```
+
+```yaml
+status:
+  used: 156Gi
+  available: 44Gi
+  models:
+    - sourceModelUri: hf://meta-llama/Llama-3.1-70B-Instruct
+      storageKey: 9c1f0a7b3e2d4c5a
+      size: 140Gi
+      state: InUse            # InUse, Idle, Evicted, or Pending while a new model waits for room
+      lastUsedTime: "2026-12-01T09:12:00Z"
+      useCount: 4
+    - sourceModelUri: hf://google/gemma-3-27b-it
+      storageKey: 77aa01c2d3e4f5b6
+      size: 54Gi
+      state: Evicted
+      evictionTime: "2026-12-01T10:02:11Z"
+```
+
+Lowering `storageLimit`, or a cache growing its `modelSize`, evicts models until the group fits. If
+the models in use alone exceed the limit, nothing is evicted and new caches are refused. Setting the
+policy back to `None` downloads the evicted models again, even beyond the limit. Usage is counted
+from the time eviction is turned on.
+
+Eviction cannot see Pods that mount a volume of the whole node path, rather than of a model's folder,
+and a Pod that starts at the moment its model is evicted loses its files until the model downloads
+again.
 
 ## Cache the model and mount it
 

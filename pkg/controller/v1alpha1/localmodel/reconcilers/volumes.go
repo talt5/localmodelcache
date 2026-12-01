@@ -37,6 +37,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	"github.com/talt5/localmodelcache/pkg/localmodelcache"
 )
 
 // cacheVolumes creates, repairs and deletes the PersistentVolumes and PersistentVolumeClaims of
@@ -104,7 +105,7 @@ func (v *cacheVolumes) inOrder(ctx context.Context, cached client.Reader, name s
 	return claim.DeletionTimestamp.IsZero() && volume.DeletionTimestamp.IsZero() &&
 		claim.Spec.VolumeName == name &&
 		ref != nil && ref.Namespace == claimKey.Namespace && ref.Name == claimKey.Name && (ref.UID == "" || ref.UID == claim.UID) &&
-		nodePath(volume.Spec.PersistentVolumeSource) == nodePath(spec.PersistentVolumeSource) &&
+		localmodelcache.NodePath(volume.Spec.PersistentVolumeSource) == localmodelcache.NodePath(spec.PersistentVolumeSource) &&
 		!v.adoptable(volume) && !v.adoptable(claim) &&
 		!v.mark(volume.DeepCopy()) && (!v.created(claim) || !v.mark(claim.DeepCopy()))
 }
@@ -215,7 +216,7 @@ func (v *cacheVolumes) ensureVolume(ctx context.Context, name string, spec *core
 	if !volume.DeletionTimestamp.IsZero() {
 		return nil, fmt.Errorf("PersistentVolume %s is being deleted", name)
 	}
-	if got, want := nodePath(volume.Spec.PersistentVolumeSource), nodePath(spec.PersistentVolumeSource); got != want {
+	if got, want := localmodelcache.NodePath(volume.Spec.PersistentVolumeSource), localmodelcache.NodePath(spec.PersistentVolumeSource); got != want {
 		return nil, fmt.Errorf("PersistentVolume %s exposes %q instead of %q: delete it, or delete and recreate the cache %s",
 			name, got, want, client.ObjectKeyFromObject(v.owner))
 	}
@@ -394,22 +395,11 @@ func servingVolumeSpec(nodeGroup *v1alpha1.LocalModelNodeGroup, subPath string) 
 		return nil, fmt.Errorf("LocalModelNodeGroup %s: persistentVolumeSpec must be a local or hostPath volume", nodeGroup.Name)
 	}
 	spec.PersistentVolumeSource = corev1.PersistentVolumeSource{HostPath: &corev1.HostPathVolumeSource{
-		Path: path.Join(nodePath(spec.PersistentVolumeSource), subPath),
+		Path: path.Join(localmodelcache.NodePath(spec.PersistentVolumeSource), subPath),
 		Type: ptr.To(corev1.HostPathDirectory),
 	}}
 	spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimRetain
 	// The kubelet rejects mount options on a hostPath volume.
 	spec.MountOptions = nil
 	return spec, nil
-}
-
-// nodePath is the node directory a local or hostPath volume exposes.
-func nodePath(source corev1.PersistentVolumeSource) string {
-	switch {
-	case source.Local != nil:
-		return path.Clean(source.Local.Path)
-	case source.HostPath != nil:
-		return path.Clean(source.HostPath.Path)
-	}
-	return ""
 }

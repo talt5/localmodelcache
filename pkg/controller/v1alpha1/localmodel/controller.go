@@ -15,6 +15,7 @@ limitations under the License.
 */
 
 // +kubebuilder:rbac:groups=local.cache.ai,resources=localmodelnodegroups,verbs=get;list;watch
+// +kubebuilder:rbac:groups=local.cache.ai,resources=localmodelnodegroups/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=local.cache.ai,resources=localmodelcaches,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=local.cache.ai,resources=localmodelcaches/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=local.cache.ai,resources=localmodelcaches/finalizers,verbs=update
@@ -34,6 +35,7 @@ limitations under the License.
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
 // +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 package localmodel
 
 import (
@@ -45,4 +47,5 @@ type (
 	LocalModelReconciler               = reconcilers.LocalModelReconciler
 	LocalModelNamespaceCacheReconciler = reconcilers.LocalModelNamespaceCacheReconciler
 	NodeModelsReconciler               = reconcilers.NodeModelsReconciler
+	NodeGroupReconciler                = reconcilers.NodeGroupReconciler
 )

@@ -54,9 +54,14 @@ type mockFileSystem struct {
 	FileSystemInterface
 	// represents the dirs under models root
 	subDirs []os.DirEntry
+	// onRemove, if set, is called before a model folder is removed.
+	onRemove func(model string)
 }
 
 func (f *mockFileSystem) removeModel(model string) error {
+	if f.onRemove != nil {
+		f.onRemove(model)
+	}
 	newEntries := []os.DirEntry{}
 	for _, dirEntry := range f.subDirs {
 		if dirEntry.Name() != model {

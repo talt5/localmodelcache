@@ -52,6 +52,7 @@ var localModelCacheValidatorLogger = logf.Log.WithName("localmodelcache-v1alpha1
 type LocalModelCacheValidator struct {
 	client.Client
 	// Reader lists caches for the storage limit, and volumes and Pods for the in-use checks. Set it to the manager's APIReader.
+	// The Client lists the volumes for the Pods that keep a node group from evicting their models.
 	Reader client.Reader
 }
 
@@ -79,7 +80,8 @@ func (v *LocalModelCacheValidator) ValidateCreate(ctx context.Context, localMode
 	if err := v.validateUniqueObjects(ctx, localModelCache, claims); err != nil {
 		return nil, err
 	}
-	return nil, localmodelcache.CheckStorageLimit(ctx, v.reader(), "", nil, localmodelcache.CacheUsageOf(localModelCache))
+	warnings, err := localmodelcache.CheckStorageLimit(ctx, v.Client, v.reader(), "", nil, localmodelcache.CacheUsageOf(localModelCache))
+	return admission.Warnings(warnings), err
 }
 
 // ValidateUpdate implements webhook.Validator so a webhook will be registered for the type
@@ -116,7 +118,8 @@ func (v *LocalModelCacheValidator) ValidateUpdate(ctx context.Context, oldCache,
 		return nil, err
 	}
 	oldUsage := localmodelcache.CacheUsageOf(oldCache)
-	return nil, localmodelcache.CheckStorageLimit(ctx, v.reader(), localModelCache.UID, &oldUsage, localmodelcache.CacheUsageOf(localModelCache))
+	warnings, err := localmodelcache.CheckStorageLimit(ctx, v.Client, v.reader(), localModelCache.UID, &oldUsage, localmodelcache.CacheUsageOf(localModelCache))
+	return admission.Warnings(warnings), err
 }
 
 // ValidateDelete denies deleting a cache while a Pod mounts one of its claims. The node agent

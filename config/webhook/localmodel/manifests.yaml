@@ -36,6 +36,8 @@ webhooks:
         path: /validate-local-cache-ai-v1alpha1-localmodelnamespacecache
     failurePolicy: Fail
     name: localmodelnamespacecache-validator.webhook.local.cache.ai
+    # A node group that evicts models looks for the Pods that use them in every namespace.
+    timeoutSeconds: 30
     sideEffects: None
     admissionReviewVersions: ["v1"]
     rules:

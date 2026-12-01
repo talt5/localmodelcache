@@ -1,5 +1,16 @@
 # Upgrade
 
+## From v0.4.1 to v0.5
+
+Upgrade the CRD chart first, then `localmodelcache`. A `LocalModelNodeGroup` can now evict models
+that no Pod uses to make room for new ones; see [Evict unused models](model-cache.md#evict-unused-models).
+Its `eviction.policy` is `None` by default, so nothing changes until you set one. The node groups now
+have a status subresource, and the controller writes `status.used` and `status.available`. The
+controller needs to create Events (`events.k8s.io`), which the chart's role grants.
+
+Before you roll back, set the policies back to `None`: the older controller does not read the
+status, so it downloads every evicted model again.
+
 ## From v0.4.0 to v0.4.1
 
 Upgrade the CRD chart first, then `localmodelcache`.

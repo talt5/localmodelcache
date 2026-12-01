@@ -13,7 +13,20 @@ spec:
     singular: localmodelnodegroup
   scope: Cluster
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.storageLimit
+      name: Limit
+      type: string
+    - jsonPath: .status.used
+      name: Used
+      type: string
+    - jsonPath: .spec.eviction.policy
+      name: Eviction
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         properties:
@@ -34,3 +47,5 @@ spec:
         type: object
     served: true
     storage: true
+    subresources:
+      status: {}

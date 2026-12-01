@@ -154,6 +154,7 @@ spec:
                   - NodeDownloading
                   - NodeDownloaded
                   - NodeDownloadError
+                  - NodeEvicted
                   type: string
                 type: object
               persistentVolumeClaims:

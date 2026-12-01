@@ -13,6 +13,10 @@ metadata:
   name: gpu
 spec:
   storageLimit: 200Gi
+  # To make room for a new model by evicting the models that no Pod uses, set a policy:
+  # LeastRecentlyUsed, LeastFrequentlyUsed, OldestFirst or LargestFirst.
+  eviction:
+    policy: None
   persistentVolumeSpec:
     accessModes: [ReadWriteOnce]
     capacity:
