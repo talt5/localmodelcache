@@ -53,6 +53,11 @@ func (p *LocalModelParams) key() types.NamespacedName {
 	return types.NamespacedName{Namespace: p.Namespace, Name: p.Name}
 }
 
+// storageKey names the folder of the cache's model on the nodes.
+func (p *LocalModelParams) storageKey() string {
+	return v1alpha1.GetStorageKey(p.SourceModelUri, p.Storage)
+}
+
 // modelInfo returns the LocalModelNode entry of the cache. The node agent uses nodeGroupName to
 // find the claim its download Job mounts.
 func (p *LocalModelParams) modelInfo(nodeGroupName string) v1alpha1.LocalModelInfo {
@@ -187,7 +192,8 @@ func ReconcileCacheStatus(
 }
 
 // nodeStatusOfCache returns the state of the model on every node that is in one of the node
-// groups now, so nodes that left a group or the cluster are not counted.
+// groups now, so nodes that left a group or the cluster are not counted. A node that does not hold
+// the model because each of its groups evicted it is NodeEvicted.
 func nodeStatusOfCache(ctx context.Context, reader client.Reader, log logr.Logger, params *LocalModelParams, nodeGroups []v1alpha1.LocalModelNodeGroup) (map[string]v1alpha1.NodeStatus, error) {
 	nodes := &corev1.NodeList{}
 	if err := reader.List(ctx, nodes); err != nil {
@@ -199,16 +205,24 @@ func nodeStatusOfCache(ctx context.Context, reader client.Reader, log logr.Logge
 	}
 	modelStatus := make(map[string]v1alpha1.ModelStatus, len(localModelNodes.Items))
 	for i := range localModelNodes.Items {
-		modelStatus[localModelNodes.Items[i].Name] = modelStatusOnNode(&localModelNodes.Items[i], params)
+		if status, listed := modelStatusOnNode(&localModelNodes.Items[i], params); listed {
+			modelStatus[localModelNodes.Items[i].Name] = status
+		}
 	}
 
 	nodeStatus := map[string]v1alpha1.NodeStatus{}
 	for i := range nodes.Items {
 		node := &nodes.Items[i]
-		if matchingNodeGroups(log, nodeGroups, node).Len() == 0 {
+		groups := matchingNodeGroups(log, nodeGroups, node)
+		if groups.Len() == 0 {
 			continue
 		}
-		status := NodeStatusFromLocalModelStatus(modelStatus[node.Name])
+		reported, listed := modelStatus[node.Name]
+		if !listed && evictedFromAll(nodeGroups, groups, params.storageKey()) {
+			nodeStatus[node.Name] = v1alpha1.NodeEvicted
+			continue
+		}
+		status := NodeStatusFromLocalModelStatus(reported)
 		// The files of a finished download survive a node that is down for a while.
 		if !IsNodeReady(*node) && status != v1alpha1.NodeDownloaded {
 			status = v1alpha1.NodeNotReady
@@ -218,18 +232,27 @@ func nodeStatusOfCache(ctx context.Context, reader client.Reader, log logr.Logge
 	return nodeStatus, nil
 }
 
-// modelStatusOnNode returns the state the node agent reported for the cache. A state reported
-// before the node was told to hold this model, for example for an earlier cache of the same
-// name, does not count.
-func modelStatusOnNode(localModelNode *v1alpha1.LocalModelNode, params *LocalModelParams) v1alpha1.ModelStatus {
+// modelStatusOnNode returns the state the node agent reported for the cache, and whether the node
+// is told to hold it. A state reported before the node was told to hold this model, for example for
+// an earlier cache of the same name, does not count.
+func modelStatusOnNode(localModelNode *v1alpha1.LocalModelNode, params *LocalModelParams) (v1alpha1.ModelStatus, bool) {
 	for i := range localModelNode.Spec.LocalModels {
 		info := &localModelNode.Spec.LocalModels[i]
-		if info.ModelName == params.Name && info.Namespace == params.Namespace &&
-			info.StorageKey() == v1alpha1.GetStorageKey(params.SourceModelUri, params.Storage) {
-			return localModelNode.Status.ModelStatus[info.GetStatusKey()]
+		if info.ModelName == params.Name && info.Namespace == params.Namespace && info.StorageKey() == params.storageKey() {
+			return localModelNode.Status.ModelStatus[info.GetStatusKey()], true
 		}
 	}
-	return ""
+	return "", false
+}
+
+// evictedFromAll reports whether each of the named groups evicted the model.
+func evictedFromAll(nodeGroups []v1alpha1.LocalModelNodeGroup, names sets.Set[string], storageKey string) bool {
+	for i := range nodeGroups {
+		if names.Has(nodeGroups[i].Name) && nodeGroups[i].AbsentModels()[storageKey] != v1alpha1.NodeGroupModelEvicted {
+			return false
+		}
+	}
+	return true
 }
 
 func countCopies(nodeStatus map[string]v1alpha1.NodeStatus) *v1alpha1.ModelCopies {

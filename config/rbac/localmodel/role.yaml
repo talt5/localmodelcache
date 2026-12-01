@@ -66,6 +66,13 @@ rules:
   - update
   - watch
 - apiGroups:
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
   - local.cache.ai
   resources:
   - clusterstoragecontainers
@@ -96,6 +103,7 @@ rules:
   resources:
   - localmodelcaches/status
   - localmodelnamespacecaches/status
+  - localmodelnodegroups/status
   verbs:
   - get
   - patch

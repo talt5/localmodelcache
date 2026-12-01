@@ -14,7 +14,20 @@ spec:
     singular: localmodelnodegroup
   scope: Cluster
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.storageLimit
+      name: Limit
+      type: string
+    - jsonPath: .status.used
+      name: Used
+      type: string
+    - jsonPath: .spec.eviction.policy
+      name: Eviction
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         properties:
@@ -26,6 +39,19 @@ spec:
             type: object
           spec:
             properties:
+              eviction:
+                default: {}
+                properties:
+                  policy:
+                    default: None
+                    enum:
+                    - None
+                    - LeastRecentlyUsed
+                    - LeastFrequentlyUsed
+                    - OldestFirst
+                    - LargestFirst
+                    type: string
+                type: object
               persistentVolumeClaimSpec:
                 properties:
                   accessModes:
@@ -680,6 +706,47 @@ spec:
                 - type: string
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
+              models:
+                items:
+                  properties:
+                    evictionTime:
+                      format: date-time
+                      type: string
+                    lastUsedTime:
+                      format: date-time
+                      type: string
+                    pinned:
+                      type: boolean
+                    size:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    sourceModelUri:
+                      type: string
+                    state:
+                      enum:
+                      - InUse
+                      - Idle
+                      - Evicted
+                      - Pending
+                      type: string
+                    storageKey:
+                      type: string
+                    useCount:
+                      format: int64
+                      type: integer
+                  required:
+                  - size
+                  - sourceModelUri
+                  - state
+                  - storageKey
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - storageKey
+                x-kubernetes-list-type: map
               used:
                 anyOf:
                 - type: integer
@@ -690,3 +757,5 @@ spec:
         type: object
     served: true
     storage: true
+    subresources:
+      status: {}

@@ -234,3 +234,41 @@ func TestLocalModelCacheValidatorSource(t *testing.T) {
 	_, err = validator.ValidateUpdate(t.Context(), stored, relabeled)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 }
+
+func TestLocalModelCacheValidatorWarnsAboutEvictions(t *testing.T) {
+	g := gomega.NewGomegaWithT(t)
+	s := runtime.NewScheme()
+	g.Expect(corev1.AddToScheme(s)).To(gomega.Succeed())
+	g.Expect(v1alpha1.AddToScheme(s)).To(gomega.Succeed())
+	stored := makeTestLocalModelCache()
+	stored.UID = "stored"
+	stored.Spec.ModelSize = resource.MustParse("8Gi")
+	nodeGroup := v1alpha1.LocalModelNodeGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu1"},
+		Spec: v1alpha1.LocalModelNodeGroupSpec{
+			StorageLimit: resource.MustParse("10Gi"),
+			Eviction:     &v1alpha1.LocalModelEviction{Policy: v1alpha1.EvictionPolicyLeastRecentlyUsed},
+			PersistentVolumeSpec: corev1.PersistentVolumeSpec{
+				PersistentVolumeSource: corev1.PersistentVolumeSource{Local: &corev1.LocalVolumeSource{Path: "/mnt/models"}},
+			},
+		},
+		Status: v1alpha1.LocalModelNodeGroupStatus{Models: []v1alpha1.NodeGroupModel{{
+			StorageKey: stored.Spec.StorageKey(), SourceModelUri: stored.Spec.SourceModelUri,
+			Size: resource.MustParse("8Gi"), State: v1alpha1.NodeGroupModelIdle,
+		}}},
+	}
+	validator := LocalModelCacheValidator{Client: fake.NewClientBuilder().WithObjects(&nodeGroup, &stored).WithScheme(s).Build()}
+
+	added := makeTestLocalModelCache()
+	added.Name = "added"
+	added.Spec.SourceModelUri = "gs://testbucket/other"
+	added.Spec.ModelSize = resource.MustParse("4Gi")
+	warnings, err := validator.ValidateCreate(t.Context(), &added)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(warnings).To(gomega.ConsistOf(gomega.ContainSubstring("evicts " + storageURI + " (8Gi)")))
+
+	grown := stored.DeepCopy()
+	grown.Spec.ModelSize = resource.MustParse("11Gi")
+	_, err = validator.ValidateUpdate(t.Context(), &stored, grown)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("has no room for " + storageURI + " (11Gi)")))
+}

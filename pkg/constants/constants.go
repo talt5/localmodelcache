@@ -60,6 +60,13 @@ const (
 	ModelsNamespaceLabelValue = "enabled"
 )
 
+// A cache with this label pins its model: a node group never evicts it, and downloads it again if it
+// was evicted.
+const (
+	PinnedLabelKey   = APIGroupName + "/pinned"
+	PinnedLabelValue = "true"
+)
+
 // Internal annotations
 var (
 	InternalAnnotationsPrefix = "internal." + APIGroupName

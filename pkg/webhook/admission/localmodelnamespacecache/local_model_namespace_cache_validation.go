@@ -48,7 +48,8 @@ var localModelNamespaceCacheValidatorLogger = logf.Log.WithName("localmodelnames
 type LocalModelNamespaceCacheValidator struct {
 	client.Client
 	// Reader reads claims and Pods for the checks on claims, and caches for the storage limit. Set it
-	// to the manager's APIReader.
+	// to the manager's APIReader. The Client lists the volumes for the Pods that keep a node group
+	// from evicting their models.
 	Reader client.Reader
 }
 
@@ -81,7 +82,8 @@ func (v *LocalModelNamespaceCacheValidator) ValidateCreate(ctx context.Context, 
 		return nil, err
 	}
 
-	return nil, localmodelcache.CheckStorageLimit(ctx, v.reader(), "", nil, localmodelcache.NamespaceCacheUsageOf(localModelNamespaceCache))
+	warnings, err := localmodelcache.CheckStorageLimit(ctx, v.Client, v.reader(), "", nil, localmodelcache.NamespaceCacheUsageOf(localModelNamespaceCache))
+	return admission.Warnings(warnings), err
 }
 
 // ValidateUpdate implements webhook.Validator so a webhook will be registered for the type
@@ -128,8 +130,9 @@ func (v *LocalModelNamespaceCacheValidator) ValidateUpdate(ctx context.Context, 
 	}
 
 	oldUsage := localmodelcache.NamespaceCacheUsageOf(oldCache)
-	return nil, localmodelcache.CheckStorageLimit(ctx, v.reader(), localModelNamespaceCache.UID, &oldUsage,
+	warnings, err := localmodelcache.CheckStorageLimit(ctx, v.Client, v.reader(), localModelNamespaceCache.UID, &oldUsage,
 		localmodelcache.NamespaceCacheUsageOf(localModelNamespaceCache))
+	return admission.Warnings(warnings), err
 }
 
 // ValidateDelete denies deleting a node-local cache while a Pod in its namespace mounts one of

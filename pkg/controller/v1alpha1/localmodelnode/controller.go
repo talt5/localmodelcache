@@ -417,16 +417,17 @@ func (c *LocalModelNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return reconcile.Result{}, err
 	}
 
-	// 5. Download models not present locally
-	downloadErr := c.downloadModels(ctx, &localModelNode)
-	if downloadErr != nil {
-		c.Log.Error(downloadErr, "Model download err")
-	}
-
-	// 6. Delete models that are not in the spec
+	// 5. Delete models that are not in the spec. A node group that evicts a model for another
+	// changes both at once, and the disk must be free before the new download fills it.
 	deleteErr := c.deleteModels(localModelNode)
 	if deleteErr != nil {
 		c.Log.Error(deleteErr, "Model deletion err")
+	}
+
+	// 6. Download models not present locally
+	downloadErr := c.downloadModels(ctx, &localModelNode)
+	if downloadErr != nil {
+		c.Log.Error(downloadErr, "Model download err")
 	}
 	if err := errors.Join(downloadErr, deleteErr); err != nil {
 		return reconcile.Result{}, err

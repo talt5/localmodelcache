@@ -79,7 +79,11 @@ func (c *NodeModelsReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	models := modelsForNode(matchingNodeGroups(c.Log, nodeGroups.Items, node), caches, localModelNode.Spec.LocalModels)
+	absent := make(map[string]map[string]v1alpha1.NodeGroupModelState, len(nodeGroups.Items))
+	for i := range nodeGroups.Items {
+		absent[nodeGroups.Items[i].Name] = nodeGroups.Items[i].AbsentModels()
+	}
+	models := modelsForNode(matchingNodeGroups(c.Log, nodeGroups.Items, node), caches, localModelNode.Spec.LocalModels, absent)
 
 	if !exists {
 		if len(models) == 0 {
@@ -113,12 +117,13 @@ func (c *NodeModelsReconciler) deleteForRemovedNode(ctx context.Context, localMo
 }
 
 // modelsForNode returns the models a node must hold, given the node groups it is in and the
-// models it holds now.
+// models it holds now. absent maps each group to the models it keeps off its nodes: those it
+// evicted, and those that wait for room.
 //
 // A node that left a node group, for example because its label was removed, keeps the models it
 // already has until their cache is deleted or no longer names the group: Pods that started
 // before may still read the files.
-func modelsForNode(nodeGroups sets.Set[string], caches []LocalModelParams, current []v1alpha1.LocalModelInfo) []v1alpha1.LocalModelInfo {
+func modelsForNode(nodeGroups sets.Set[string], caches []LocalModelParams, current []v1alpha1.LocalModelInfo, absent map[string]map[string]v1alpha1.NodeGroupModelState) []v1alpha1.LocalModelInfo {
 	held := make(map[types.NamespacedName]string, len(current))
 	for i := range current {
 		held[types.NamespacedName{Namespace: current[i].Namespace, Name: current[i].ModelName}] = current[i].NodeGroup
@@ -126,9 +131,14 @@ func modelsForNode(nodeGroups sets.Set[string], caches []LocalModelParams, curre
 	// Never nil: the API requires the list to be present.
 	models := []v1alpha1.LocalModelInfo{}
 	for _, cache := range caches {
-		index := slices.IndexFunc(cache.NodeGroups, nodeGroups.Has)
+		storageKey := cache.storageKey()
+		present := func(group string) bool {
+			_, gone := absent[group][storageKey]
+			return !gone
+		}
+		index := slices.IndexFunc(cache.NodeGroups, func(group string) bool { return nodeGroups.Has(group) && present(group) })
 		if index < 0 {
-			if group, ok := held[cache.key()]; ok {
+			if group, ok := held[cache.key()]; ok && present(group) {
 				index = slices.Index(cache.NodeGroups, group)
 			}
 		}
@@ -219,7 +229,7 @@ func (c *NodeModelsReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.LocalModelNode{}, specChanged).
 		Watches(&corev1.Node{}, &handler.EnqueueRequestForObject{}, builder.WithPredicates(NodeChangedPredicate())).
-		Watches(&v1alpha1.LocalModelNodeGroup{}, handler.EnqueueRequestsFromMapFunc(c.allNodes), specChanged).
+		Watches(&v1alpha1.LocalModelNodeGroup{}, handler.EnqueueRequestsFromMapFunc(c.allNodes), NodeGroupChanged()).
 		Watches(&v1alpha1.LocalModelCache{}, handler.EnqueueRequestsFromMapFunc(c.allNodes), specChanged).
 		Watches(&v1alpha1.LocalModelNamespaceCache{}, handler.EnqueueRequestsFromMapFunc(c.allNodes), specChanged).
 		Complete(c)

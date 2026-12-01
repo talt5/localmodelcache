@@ -58,7 +58,7 @@ func newLocalModelCacheClient(t *testing.T, objs ...client.Object) client.Client
 	}
 	return fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithStatusSubresource(&v1alpha1.LocalModelCache{}, &v1alpha1.LocalModelNode{}).
+		WithStatusSubresource(&v1alpha1.LocalModelCache{}, &v1alpha1.LocalModelNode{}, &v1alpha1.LocalModelNodeGroup{}).
 		WithObjects(objs...).
 		Build()
 }
@@ -208,6 +208,65 @@ func TestReconcileCacheStatusCountsOnlyNodesInItsGroups(t *testing.T) {
 		t.Fatalf("Status.NodeStatus = %#v, want %#v", persisted.Status.NodeStatus, want)
 	}
 	if got, want := *persisted.Status.ModelCopies, (v1alpha1.ModelCopies{Total: 6, Available: 2, Failed: 1}); got != want {
+		t.Fatalf("Status.ModelCopies = %+v, want %+v", got, want)
+	}
+}
+
+func TestReconcileCacheStatusReportsEvictedNodes(t *testing.T) {
+	cache := &v1alpha1.LocalModelCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "cache"},
+		Spec:       v1alpha1.LocalModelCacheSpec{SourceModelUri: testSourceModelUri, NodeGroups: []string{"a", "b", "c", "d"}},
+	}
+	key := v1alpha1.GetStorageKey(testSourceModelUri, nil)
+	withModel := func(name string, policy v1alpha1.EvictionPolicy, state v1alpha1.NodeGroupModelState) *v1alpha1.LocalModelNodeGroup {
+		group := testNodeGroup(name)
+		group.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: policy}
+		group.Status.Models = []v1alpha1.NodeGroupModel{{StorageKey: key, State: state}}
+		return group
+	}
+	params := ExtractLocalModelParams(cache, nil)
+	holds := func(node string) *v1alpha1.LocalModelNode {
+		return &v1alpha1.LocalModelNode{
+			ObjectMeta: metav1.ObjectMeta{Name: node},
+			Spec:       v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{params.modelInfo("a")}},
+			Status:     v1alpha1.LocalModelNodeStatus{ModelStatus: map[string]v1alpha1.ModelStatus{"cache": v1alpha1.ModelDownloaded}},
+		}
+	}
+	groups := []v1alpha1.LocalModelNodeGroup{
+		*withModel("a", v1alpha1.EvictionPolicyLeastRecentlyUsed, v1alpha1.NodeGroupModelEvicted),
+		*withModel("b", v1alpha1.EvictionPolicyLeastRecentlyUsed, v1alpha1.NodeGroupModelPending),
+		// A status left from before the policy was set back to None does not count.
+		*withModel("c", v1alpha1.EvictionPolicyNone, v1alpha1.NodeGroupModelEvicted),
+		*testNodeGroup("d"),
+	}
+	cl := newLocalModelCacheClient(t, cache,
+		testNode("evicted", "a", corev1.ConditionTrue),
+		testNode("evicted-down", "a", corev1.ConditionUnknown),
+		// The node agent has not caught up yet: its state counts.
+		testNode("still-held", "a", corev1.ConditionTrue), holds("still-held"),
+		testNode("waiting", "b", corev1.ConditionTrue),
+		testNode("none", "c", corev1.ConditionTrue),
+		testNode("held", "d", corev1.ConditionTrue), holds("held"),
+	)
+	if err := ReconcileCacheStatus(t.Context(), cl, logr.Discard(), cache, nil, groups, nil, ""); err != nil {
+		t.Fatalf("ReconcileCacheStatus() error = %v", err)
+	}
+	persisted := &v1alpha1.LocalModelCache{}
+	if err := cl.Get(t.Context(), types.NamespacedName{Name: "cache"}, persisted); err != nil {
+		t.Fatalf("get cache: %v", err)
+	}
+	want := map[string]v1alpha1.NodeStatus{
+		"evicted":      v1alpha1.NodeEvicted,
+		"evicted-down": v1alpha1.NodeEvicted,
+		"still-held":   v1alpha1.NodeDownloaded,
+		"waiting":      v1alpha1.NodeDownloadPending,
+		"none":         v1alpha1.NodeDownloadPending,
+		"held":         v1alpha1.NodeDownloaded,
+	}
+	if !reflect.DeepEqual(persisted.Status.NodeStatus, want) {
+		t.Fatalf("Status.NodeStatus = %#v, want %#v", persisted.Status.NodeStatus, want)
+	}
+	if got, want := *persisted.Status.ModelCopies, (v1alpha1.ModelCopies{Total: 6, Available: 2}); got != want {
 		t.Fatalf("Status.ModelCopies = %+v, want %+v", got, want)
 	}
 }

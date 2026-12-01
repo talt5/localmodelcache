@@ -17,9 +17,12 @@ limitations under the License.
 package reconcilers
 
 import (
+	"maps"
 	"reflect"
 
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
@@ -68,4 +71,22 @@ func DeletedPredicate() predicate.Funcs {
 		UpdateFunc:  func(event.UpdateEvent) bool { return false },
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
+}
+
+// AbsentModelsChangedPredicate passes the LocalModelNodeGroup updates that change which models
+// the group keeps off its nodes: the ones it evicted and the ones that wait for room.
+func AbsentModelsChangedPredicate() predicate.Funcs {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldGroup := e.ObjectOld.(*v1alpha1.LocalModelNodeGroup)
+			newGroup := e.ObjectNew.(*v1alpha1.LocalModelNodeGroup)
+			return !maps.Equal(oldGroup.AbsentModels(), newGroup.AbsentModels())
+		},
+	}
+}
+
+// NodeGroupChanged passes the LocalModelNodeGroup events that can change where models are: a
+// change to its spec, or to the models it keeps off its nodes.
+func NodeGroupChanged() builder.Predicates {
+	return builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, AbsentModelsChangedPredicate()))
 }

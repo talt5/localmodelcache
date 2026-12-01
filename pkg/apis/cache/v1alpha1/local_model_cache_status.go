@@ -79,7 +79,7 @@ type NamespacedName struct {
 }
 
 // NodeStatus enum
-// +kubebuilder:validation:Enum="";NodeNotReady;NodeDownloadPending;NodeDownloading;NodeDownloaded;NodeDownloadError;
+// +kubebuilder:validation:Enum="";NodeNotReady;NodeDownloadPending;NodeDownloading;NodeDownloaded;NodeDownloadError;NodeEvicted;
 type NodeStatus string
 
 // NodeStatus Enum values
@@ -89,6 +89,8 @@ const (
 	NodeDownloading     NodeStatus = "NodeDownloading"
 	NodeDownloaded      NodeStatus = "NodeDownloaded"
 	NodeDownloadError   NodeStatus = "NodeDownloadError"
+	// NodeEvicted means the node group removed the model from the node to make room for another.
+	NodeEvicted NodeStatus = "NodeEvicted"
 )
 
 type ModelCopies struct {
