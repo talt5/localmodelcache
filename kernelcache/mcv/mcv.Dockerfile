@@ -176,20 +176,21 @@ RUN mkdir -p /etc/containers && \
  printf '[storage]\ndriver="vfs"\nrunroot="/home/appuser/.local/share/containers/runroot"\ngraphroot="/home/appuser/.local/share/containers/storage"\n' \
    > /etc/containers/storage.conf
 
-# Install hl-smi via Habana apt repo (pattern from HabanaAI/Setup_and_Install).
-# HABANA_SIGNING_FP must match the canonical fingerprint published in Intel/Habana
-# documentation (https://docs.habana.ai) — update it whenever the signing key rotates.
-ARG HABANA_SIGNING_FP="6D4D7C0F52A263F383D782791E676CE836A2DE65"
-RUN wget -q -O /tmp/habana-key.asc https://vault.habana.ai/artifactory/api/gpg/key/public && \
+# Install hl-smi from Intel's Gaudi apt repository, the one that
+# habanalabs-installer.sh sets up (vault.habana.ai no longer resolves).
+# HABANA_SIGNING_FP is the key that signs the repository ("Gaudi3 Package
+# signing PGP Keys"): update it whenever Intel rotates the key.
+ARG HABANA_SIGNING_FP="DEE60A35F728007CCBB0E447910EA37BA2D18D0C"
+RUN wget -nv -O /tmp/habana-key.asc https://repositories.intel.com/gaudisw/gaudi-general/keyPairs/primary/public && \
     gpg --dearmor < /tmp/habana-key.asc > /tmp/habana-key.gpg && \
     actual=$(gpg --no-default-keyring --keyring /tmp/habana-key.gpg --fingerprint 2>/dev/null \
              | awk '/^      /{gsub(/ /,"",$0); print}' | head -1) && \
     expected=$(printf '%s' "${HABANA_SIGNING_FP}" | tr -d ' :') && \
-    [ "$actual" = "$expected" ] || { echo "Habana GPG key fingerprint mismatch: got $actual expected $expected"; exit 1; } && \
+    { [ "$actual" = "$expected" ] || { echo "Habana GPG key fingerprint mismatch: got $actual expected $expected"; exit 1; }; } && \
     mv /tmp/habana-key.gpg /usr/share/keyrings/habana-artifactory.gpg && \
     rm /tmp/habana-key.asc && \
     chmod 644 /usr/share/keyrings/habana-artifactory.gpg && \
-    echo "deb [signed-by=/usr/share/keyrings/habana-artifactory.gpg] https://vault.habana.ai/artifactory/debian noble main" \
+    echo "deb [signed-by=/usr/share/keyrings/habana-artifactory.gpg] https://repositories.intel.com/gaudisw/debian noble main" \
         > /etc/apt/sources.list.d/habana.list && \
     apt-get update && \
     apt-get install -y --no-install-recommends habanalabs-firmware-tools && \
@@ -293,8 +294,8 @@ ARG AMDGPU_VERSION=7.0.1.70001
 ARG OPT_ROCM_VERSION=7.0.1
 # SHA-256 of amdgpu-install .deb from repo.radeon.com — update when bumping AMDGPU_VERSION
 ARG AMDGPU_INSTALLER_SHA256=f4cec24612039c03271e6ab494bc1e18cb5647d59188755aa8e31b6d74bb06df
-# Canonical fingerprint from Intel/Habana documentation (https://docs.habana.ai)
-ARG HABANA_SIGNING_FP="6D4D7C0F52A263F383D782791E676CE836A2DE65"
+# The key that signs Intel's Gaudi apt repository (see mcv-gaudi)
+ARG HABANA_SIGNING_FP="DEE60A35F728007CCBB0E447910EA37BA2D18D0C"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -323,16 +324,16 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then \
         amd-smi-lib rocm-smi-lib libdrm2 && \
     ln -s /opt/rocm-${OPT_ROCM_VERSION}/bin/amd-smi /usr/bin/amd-smi && \
     ln -s /opt/rocm-${OPT_ROCM_VERSION}/bin/rocm-smi /usr/bin/rocm-smi && \
-    wget -q -O /tmp/habana-key.asc https://vault.habana.ai/artifactory/api/gpg/key/public && \
+    wget -nv -O /tmp/habana-key.asc https://repositories.intel.com/gaudisw/gaudi-general/keyPairs/primary/public && \
     gpg --dearmor < /tmp/habana-key.asc > /tmp/habana-key.gpg && \
     actual=$(gpg --no-default-keyring --keyring /tmp/habana-key.gpg --fingerprint 2>/dev/null \
              | awk '/^      /{gsub(/ /,"",$0); print}' | head -1) && \
     expected=$(printf '%s' "${HABANA_SIGNING_FP}" | tr -d ' :') && \
-    [ "$actual" = "$expected" ] || { echo "Habana GPG key fingerprint mismatch: got $actual expected $expected"; exit 1; } && \
+    { [ "$actual" = "$expected" ] || { echo "Habana GPG key fingerprint mismatch: got $actual expected $expected"; exit 1; }; } && \
     mv /tmp/habana-key.gpg /usr/share/keyrings/habana-artifactory.gpg && \
     rm /tmp/habana-key.asc && \
     chmod 644 /usr/share/keyrings/habana-artifactory.gpg && \
-    echo "deb [signed-by=/usr/share/keyrings/habana-artifactory.gpg] https://vault.habana.ai/artifactory/debian noble main" \
+    echo "deb [signed-by=/usr/share/keyrings/habana-artifactory.gpg] https://repositories.intel.com/gaudisw/debian noble main" \
         > /etc/apt/sources.list.d/habana.list && \
     apt-get update && \
     apt-get install -y --no-install-recommends habanalabs-firmware-tools && \
