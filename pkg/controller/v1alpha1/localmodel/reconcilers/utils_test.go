@@ -108,7 +108,7 @@ func TestReconcileCacheStatusRecordsMountReferencesWithoutNodeGroups(t *testing.
 }
 
 func TestReconcileCacheStatusKeepsNodesAndRecordsMountReferencesOnError(t *testing.T) {
-	known := map[string]v1alpha1.NodeStatus{"worker": v1alpha1.NodeDownloaded}
+	known := map[string]v1alpha1.NodeStatus{"worker": v1alpha1.NodeModelDownloaded}
 	cache := &v1alpha1.LocalModelCache{
 		ObjectMeta: metav1.ObjectMeta{Name: "cache"},
 		Spec:       v1alpha1.LocalModelCacheSpec{SourceModelUri: testSourceModelUri},
@@ -161,8 +161,8 @@ func TestReconcileCacheStatusCountsOnlyNodesInItsGroups(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "cache"},
 		Spec:       v1alpha1.LocalModelCacheSpec{SourceModelUri: testSourceModelUri, NodeGroups: []string{"a", "b"}},
 		Status: v1alpha1.LocalModelCacheStatus{NodeStatus: map[string]v1alpha1.NodeStatus{
-			"deleted":   v1alpha1.NodeDownloaded,
-			"unlabeled": v1alpha1.NodeDownloaded,
+			"deleted":   v1alpha1.NodeModelDownloaded,
+			"unlabeled": v1alpha1.NodeModelDownloaded,
 		}},
 	}
 	params := ExtractLocalModelParams(cache, nil)
@@ -197,58 +197,52 @@ func TestReconcileCacheStatusCountsOnlyNodesInItsGroups(t *testing.T) {
 		t.Fatalf("get cache: %v", err)
 	}
 	want := map[string]v1alpha1.NodeStatus{
-		"done-a":    v1alpha1.NodeDownloaded,
-		"failed-b":  v1alpha1.NodeDownloadError,
-		"down-done": v1alpha1.NodeDownloaded,
+		"done-a":    v1alpha1.NodeModelDownloaded,
+		"failed-b":  v1alpha1.NodeModelDownloadError,
+		"down-done": v1alpha1.NodeModelDownloaded,
 		"down-busy": v1alpha1.NodeNotReady,
-		"new":       v1alpha1.NodeDownloadPending,
-		"stale":     v1alpha1.NodeDownloadPending,
+		"new":       v1alpha1.NodeModelOnDemand,
+		"stale":     v1alpha1.NodeModelOnDemand,
 	}
 	if !reflect.DeepEqual(persisted.Status.NodeStatus, want) {
 		t.Fatalf("Status.NodeStatus = %#v, want %#v", persisted.Status.NodeStatus, want)
 	}
-	if got, want := *persisted.Status.ModelCopies, (v1alpha1.ModelCopies{Total: 6, Available: 2, Failed: 1}); got != want {
+	if got, want := *persisted.Status.ModelCopies, (v1alpha1.ModelCopies{Total: 4, Available: 2, Failed: 1}); got != want {
 		t.Fatalf("Status.ModelCopies = %+v, want %+v", got, want)
 	}
 }
 
-func TestReconcileCacheStatusReportsEvictedNodes(t *testing.T) {
+func TestReconcileCacheStatusReportsModelsOnDemand(t *testing.T) {
 	cache := &v1alpha1.LocalModelCache{
 		ObjectMeta: metav1.ObjectMeta{Name: "cache"},
-		Spec:       v1alpha1.LocalModelCacheSpec{SourceModelUri: testSourceModelUri, NodeGroups: []string{"a", "b", "c", "d"}},
+		Spec:       v1alpha1.LocalModelCacheSpec{SourceModelUri: testSourceModelUri, NodeGroups: []string{"a", "b"}},
 	}
+	// Another cache of the same model pins it on b.
+	pinner := pin(&v1alpha1.LocalModelNamespaceCache{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "pinner"},
+		Spec:       v1alpha1.LocalModelNamespaceCacheSpec{SourceModelUri: testSourceModelUri, NodeGroups: []string{"b"}},
+	})
 	key := v1alpha1.GetStorageKey(testSourceModelUri, nil)
-	withModel := func(name string, policy v1alpha1.EvictionPolicy, state v1alpha1.NodeGroupModelState) *v1alpha1.LocalModelNodeGroup {
-		group := testNodeGroup(name)
-		group.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: policy}
-		group.Status.Models = []v1alpha1.NodeGroupModel{{StorageKey: key, State: state}}
-		return group
-	}
 	params := ExtractLocalModelParams(cache, nil)
-	holds := func(node string) *v1alpha1.LocalModelNode {
-		return &v1alpha1.LocalModelNode{
-			ObjectMeta: metav1.ObjectMeta{Name: node},
-			Spec:       v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{params.modelInfo("a")}},
-			Status:     v1alpha1.LocalModelNodeStatus{ModelStatus: map[string]v1alpha1.ModelStatus{"cache": v1alpha1.ModelDownloaded}},
+	node := func(name string, listed bool, pods int32) *v1alpha1.LocalModelNode {
+		localModelNode := &v1alpha1.LocalModelNode{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		if listed {
+			localModelNode.Spec.LocalModels = []v1alpha1.LocalModelInfo{params.modelInfo("a")}
+			localModelNode.Status.ModelStatus = map[string]v1alpha1.ModelStatus{"cache": v1alpha1.ModelDownloaded}
 		}
+		localModelNode.Status.ModelUsage = []v1alpha1.ModelUsage{{StorageKey: key, Pods: pods}}
+		return localModelNode
 	}
-	groups := []v1alpha1.LocalModelNodeGroup{
-		*withModel("a", v1alpha1.EvictionPolicyLeastRecentlyUsed, v1alpha1.NodeGroupModelEvicted),
-		*withModel("b", v1alpha1.EvictionPolicyLeastRecentlyUsed, v1alpha1.NodeGroupModelPending),
-		// A status left from before the policy was set back to None does not count.
-		*withModel("c", v1alpha1.EvictionPolicyNone, v1alpha1.NodeGroupModelEvicted),
-		*testNodeGroup("d"),
-	}
-	cl := newLocalModelCacheClient(t, cache,
-		testNode("evicted", "a", corev1.ConditionTrue),
-		testNode("evicted-down", "a", corev1.ConditionUnknown),
-		// The node agent has not caught up yet: its state counts.
-		testNode("still-held", "a", corev1.ConditionTrue), holds("still-held"),
-		testNode("waiting", "b", corev1.ConditionTrue),
-		testNode("none", "c", corev1.ConditionTrue),
-		testNode("held", "d", corev1.ConditionTrue), holds("held"),
+	cl := newLocalModelCacheClient(t, cache, pinner,
+		testNode("held", "a", corev1.ConditionTrue), node("held", true, 0),
+		testNode("on-demand", "a", corev1.ConditionTrue), node("on-demand", false, 0),
+		testNode("on-demand-down", "a", corev1.ConditionUnknown),
+		testNode("a-pod-waits", "a", corev1.ConditionTrue), node("a-pod-waits", false, 1),
+		testNode("a-pod-waits-down", "a", corev1.ConditionUnknown), node("a-pod-waits-down", false, 2),
+		testNode("pinned-on-b", "b", corev1.ConditionTrue),
 	)
-	if err := ReconcileCacheStatus(t.Context(), cl, logr.Discard(), cache, nil, groups, nil, ""); err != nil {
+	if err := ReconcileCacheStatus(t.Context(), cl, logr.Discard(), cache, nil,
+		[]v1alpha1.LocalModelNodeGroup{*testNodeGroup("a"), *testNodeGroup("b")}, nil, ""); err != nil {
 		t.Fatalf("ReconcileCacheStatus() error = %v", err)
 	}
 	persisted := &v1alpha1.LocalModelCache{}
@@ -256,17 +250,17 @@ func TestReconcileCacheStatusReportsEvictedNodes(t *testing.T) {
 		t.Fatalf("get cache: %v", err)
 	}
 	want := map[string]v1alpha1.NodeStatus{
-		"evicted":      v1alpha1.NodeEvicted,
-		"evicted-down": v1alpha1.NodeEvicted,
-		"still-held":   v1alpha1.NodeDownloaded,
-		"waiting":      v1alpha1.NodeDownloadPending,
-		"none":         v1alpha1.NodeDownloadPending,
-		"held":         v1alpha1.NodeDownloaded,
+		"held":             v1alpha1.NodeModelDownloaded,
+		"on-demand":        v1alpha1.NodeModelOnDemand,
+		"on-demand-down":   v1alpha1.NodeModelOnDemand,
+		"a-pod-waits":      v1alpha1.NodeModelDownloadPending,
+		"a-pod-waits-down": v1alpha1.NodeNotReady,
+		"pinned-on-b":      v1alpha1.NodeModelDownloadPending,
 	}
 	if !reflect.DeepEqual(persisted.Status.NodeStatus, want) {
 		t.Fatalf("Status.NodeStatus = %#v, want %#v", persisted.Status.NodeStatus, want)
 	}
-	if got, want := *persisted.Status.ModelCopies, (v1alpha1.ModelCopies{Total: 6, Available: 2}); got != want {
+	if got, want := *persisted.Status.ModelCopies, (v1alpha1.ModelCopies{Total: 4, Available: 1}); got != want {
 		t.Fatalf("Status.ModelCopies = %+v, want %+v", got, want)
 	}
 }

@@ -22,7 +22,8 @@ import (
 )
 
 type LocalModelCacheStatus struct {
-	// Status of the model on a node, like NodeDownloaded or NodeNotReady
+	// State of the model on each node of its node groups, like ModelDownloaded, ModelOnDemand or
+	// NodeNotReady.
 	NodeStatus map[string]NodeStatus `json:"nodeStatus,omitempty"`
 
 	// How many nodes have the model available locally
@@ -78,24 +79,33 @@ type NamespacedName struct {
 	Name      string `json:"name,omitempty"`
 }
 
-// NodeStatus enum
-// +kubebuilder:validation:Enum="";NodeNotReady;NodeDownloadPending;NodeDownloading;NodeDownloaded;NodeDownloadError;NodeEvicted;
+// NodeStatus is the state of a cache's model on one node of its node groups.
+// +kubebuilder:validation:Enum="";NodeNotReady;ModelDownloadPending;ModelDownloading;ModelDownloaded;ModelDownloadError;ModelOnDemand
 type NodeStatus string
 
-// NodeStatus Enum values
+// NodeStatus values. Apart from NodeNotReady, they describe the model, which is downloaded on the
+// node.
 const (
-	NodeNotReady        NodeStatus = "NodeNotReady"
-	NodeDownloadPending NodeStatus = "NodeDownloadPending"
-	NodeDownloading     NodeStatus = "NodeDownloading"
-	NodeDownloaded      NodeStatus = "NodeDownloaded"
-	NodeDownloadError   NodeStatus = "NodeDownloadError"
-	// NodeEvicted means the node group removed the model from the node to make room for another.
-	NodeEvicted NodeStatus = "NodeEvicted"
+	// NodeNotReady means the node is not ready and the model is not known to be on it.
+	NodeNotReady NodeStatus = "NodeNotReady"
+	// NodeModelDownloadPending means the model must go to the node and its download has not started:
+	// it waits for its Job, or for room on the node.
+	NodeModelDownloadPending NodeStatus = "ModelDownloadPending"
+	// NodeModelDownloading means the model is being downloaded to the node.
+	NodeModelDownloading NodeStatus = "ModelDownloading"
+	// NodeModelDownloaded means the model is on the node.
+	NodeModelDownloaded NodeStatus = "ModelDownloaded"
+	// NodeModelDownloadError means the download to the node failed.
+	NodeModelDownloadError NodeStatus = "ModelDownloadError"
+	// NodeModelOnDemand means the model is not on the node, and is downloaded there when a Pod on the
+	// node mounts it. Only pinned models go to every node.
+	NodeModelOnDemand NodeStatus = "ModelOnDemand"
 )
 
 type ModelCopies struct {
 	Available int `json:"available,omitempty"`
-	// Total number of nodes that we expect the model to be downloaded. Including nodes that are not ready
+	// Total number of nodes that hold the model or must download it, those that are not ready
+	// included. Nodes where it is ModelOnDemand are not counted.
 	Total int `json:"total,omitempty"`
 	// Download Failed
 	Failed int `json:"failed,omitempty"`

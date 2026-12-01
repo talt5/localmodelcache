@@ -28,6 +28,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/constants"
 )
 
 func TestNextDownload(t *testing.T) {
@@ -277,6 +278,46 @@ func TestReplacedJobs(t *testing.T) {
 			}
 			if wait != tc.wait {
 				t.Errorf("wait = %v, want %v", wait, tc.wait)
+			}
+		})
+	}
+}
+
+func TestFinishedInStaging(t *testing.T) {
+	var minute int
+	job := func(subPath string, status batchv1.JobStatus) batchv1.Job {
+		minute++
+		return batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(time.Date(2026, 1, 1, 0, minute, 0, 0, time.UTC))},
+			Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+				VolumeMounts: []corev1.VolumeMount{{Name: constants.PvcSourceMountName, SubPath: subPath}},
+			}}}}},
+			Status: status,
+		}
+	}
+	const staged, inPlace = ".partial/1a2b", "models/1a2b"
+	succeeded := batchv1.JobStatus{Succeeded: 1}
+	failed := batchv1.JobStatus{Failed: 7, Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}}
+	running := batchv1.JobStatus{Active: 1}
+
+	tests := map[string]struct {
+		jobs []batchv1.Job
+		want bool
+	}{
+		"no Job":                               {},
+		"a download that succeeded":            {jobs: []batchv1.Job{job(staged, succeeded)}, want: true},
+		"a download that runs":                 {jobs: []batchv1.Job{job(staged, running)}},
+		"a download that failed":               {jobs: []batchv1.Job{job(staged, failed)}},
+		"an earlier version wrote in place":    {jobs: []batchv1.Job{job(inPlace, succeeded)}},
+		"a newer download failed":              {jobs: []batchv1.Job{job(staged, succeeded), job(staged, failed)}},
+		"a newer download succeeded":           {jobs: []batchv1.Job{job(staged, failed), job(staged, succeeded)}, want: true},
+		"another download still runs":          {jobs: []batchv1.Job{job(staged, running), job(staged, succeeded)}},
+		"a download in place, then one staged": {jobs: []batchv1.Job{job(inPlace, succeeded), job(staged, succeeded)}, want: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := finishedInStaging(tc.jobs); got != tc.want {
+				t.Fatalf("finishedInStaging() = %v, want %v", got, tc.want)
 			}
 		})
 	}

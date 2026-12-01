@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/localmodelcache"
 )
 
 var (
@@ -46,6 +47,10 @@ type LocalModelParams struct {
 	ServiceAccountName string
 	ImagePullSecrets   []corev1.LocalObjectReference
 	Storage            *v1alpha1.LocalModelStorageSpec
+	// Usage is what the cache asks of its node groups: size, pin and creation time.
+	Usage localmodelcache.CacheUsage
+	// Object is the cache, for events.
+	Object client.Object
 }
 
 // key identifies the cache among the models of a LocalModelNode.
@@ -84,6 +89,8 @@ func ExtractLocalModelParams(localModelCache *v1alpha1.LocalModelCache, localMod
 			ServiceAccountName: localModelCache.Spec.ServiceAccountName,
 			ImagePullSecrets:   localModelCache.Spec.ImagePullSecrets,
 			Storage:            localModelCache.Spec.Storage,
+			Usage:              localmodelcache.CacheUsageOf(localModelCache),
+			Object:             localModelCache,
 		}
 	}
 	if localModelNamespaceCache != nil {
@@ -95,6 +102,8 @@ func ExtractLocalModelParams(localModelCache *v1alpha1.LocalModelCache, localMod
 			ServiceAccountName: localModelNamespaceCache.Spec.ServiceAccountName,
 			ImagePullSecrets:   localModelNamespaceCache.Spec.ImagePullSecrets,
 			Storage:            localModelNamespaceCache.Spec.Storage,
+			Usage:              localmodelcache.NamespaceCacheUsageOf(localModelNamespaceCache),
+			Object:             localModelNamespaceCache,
 		}
 	}
 	return LocalModelParams{}
@@ -114,15 +123,15 @@ func IsNodeReady(node corev1.Node) bool {
 func NodeStatusFromLocalModelStatus(modelStatus v1alpha1.ModelStatus) v1alpha1.NodeStatus {
 	switch modelStatus {
 	case v1alpha1.ModelDownloadPending:
-		return v1alpha1.NodeDownloadPending
+		return v1alpha1.NodeModelDownloadPending
 	case v1alpha1.ModelDownloading:
-		return v1alpha1.NodeDownloading
+		return v1alpha1.NodeModelDownloading
 	case v1alpha1.ModelDownloadError:
-		return v1alpha1.NodeDownloadError
+		return v1alpha1.NodeModelDownloadError
 	case v1alpha1.ModelDownloaded:
-		return v1alpha1.NodeDownloaded
+		return v1alpha1.NodeModelDownloaded
 	}
-	return v1alpha1.NodeDownloadPending
+	return v1alpha1.NodeModelDownloadPending
 }
 
 // setMountReferences records where workloads find the model: the claims that expose it and,
@@ -192,8 +201,9 @@ func ReconcileCacheStatus(
 }
 
 // nodeStatusOfCache returns the state of the model on every node that is in one of the node
-// groups now, so nodes that left a group or the cluster are not counted. A node that does not hold
-// the model because each of its groups evicted it is NodeEvicted.
+// groups now, so nodes that left a group or the cluster are not counted. On a node that does not
+// list the cache, the model is ModelDownloadPending when it must go there, because a cache pins it
+// on one of the node's groups or a Pod on the node uses it, and ModelOnDemand otherwise.
 func nodeStatusOfCache(ctx context.Context, reader client.Reader, log logr.Logger, params *LocalModelParams, nodeGroups []v1alpha1.LocalModelNodeGroup) (map[string]v1alpha1.NodeStatus, error) {
 	nodes := &corev1.NodeList{}
 	if err := reader.List(ctx, nodes); err != nil {
@@ -203,10 +213,20 @@ func nodeStatusOfCache(ctx context.Context, reader client.Reader, log logr.Logge
 	if err := reader.List(ctx, localModelNodes); err != nil {
 		return nil, err
 	}
+	pinnedOn, err := groupsPinning(ctx, reader, params)
+	if err != nil {
+		return nil, err
+	}
 	modelStatus := make(map[string]v1alpha1.ModelStatus, len(localModelNodes.Items))
+	usedOn := sets.New[string]()
 	for i := range localModelNodes.Items {
-		if status, listed := modelStatusOnNode(&localModelNodes.Items[i], params); listed {
-			modelStatus[localModelNodes.Items[i].Name] = status
+		localModelNode := &localModelNodes.Items[i]
+		if status, listed := modelStatusOnNode(localModelNode, params); listed {
+			modelStatus[localModelNode.Name] = status
+		}
+		_, usage, _ := localmodelcache.NodeState(localModelNode)
+		if use := usage[params.storageKey()]; use.InUse() {
+			usedOn.Insert(localModelNode.Name)
 		}
 	}
 
@@ -218,18 +238,36 @@ func nodeStatusOfCache(ctx context.Context, reader client.Reader, log logr.Logge
 			continue
 		}
 		reported, listed := modelStatus[node.Name]
-		if !listed && evictedFromAll(nodeGroups, groups, params.storageKey()) {
-			nodeStatus[node.Name] = v1alpha1.NodeEvicted
+		if !listed && !usedOn.Has(node.Name) && !groups.HasAny(sets.List(pinnedOn)...) {
+			nodeStatus[node.Name] = v1alpha1.NodeModelOnDemand
 			continue
 		}
 		status := NodeStatusFromLocalModelStatus(reported)
 		// The files of a finished download survive a node that is down for a while.
-		if !IsNodeReady(*node) && status != v1alpha1.NodeDownloaded {
+		if !IsNodeReady(*node) && status != v1alpha1.NodeModelDownloaded {
 			status = v1alpha1.NodeNotReady
 		}
 		nodeStatus[node.Name] = status
 	}
 	return nodeStatus, nil
+}
+
+// groupsPinning returns the node groups of the cache on which a cache of its model is pinned.
+func groupsPinning(ctx context.Context, reader client.Reader, params *LocalModelParams) (sets.Set[string], error) {
+	if params.Usage.Pinned {
+		return sets.New(params.NodeGroups...), nil
+	}
+	caches, err := listNodeLocalCaches(ctx, reader)
+	if err != nil {
+		return nil, err
+	}
+	pinnedOn := sets.New[string]()
+	for i := range caches {
+		if caches[i].Usage.Pinned && caches[i].storageKey() == params.storageKey() {
+			pinnedOn.Insert(caches[i].NodeGroups...)
+		}
+	}
+	return pinnedOn.Intersection(sets.New(params.NodeGroups...)), nil
 }
 
 // modelStatusOnNode returns the state the node agent reported for the cache, and whether the node
@@ -245,27 +283,32 @@ func modelStatusOnNode(localModelNode *v1alpha1.LocalModelNode, params *LocalMod
 	return "", false
 }
 
-// evictedFromAll reports whether each of the named groups evicted the model.
-func evictedFromAll(nodeGroups []v1alpha1.LocalModelNodeGroup, names sets.Set[string], storageKey string) bool {
-	for i := range nodeGroups {
-		if names.Has(nodeGroups[i].Name) && nodeGroups[i].AbsentModels()[storageKey] != v1alpha1.NodeGroupModelEvicted {
-			return false
-		}
-	}
-	return true
-}
-
+// countCopies counts the nodes that hold the model or must download it.
 func countCopies(nodeStatus map[string]v1alpha1.NodeStatus) *v1alpha1.ModelCopies {
-	copies := &v1alpha1.ModelCopies{Total: len(nodeStatus)}
+	copies := &v1alpha1.ModelCopies{}
 	for _, status := range nodeStatus {
 		switch status {
-		case v1alpha1.NodeDownloaded:
+		case v1alpha1.NodeModelOnDemand:
+			continue
+		case v1alpha1.NodeModelDownloaded:
 			copies.Available++
-		case v1alpha1.NodeDownloadError:
+		case v1alpha1.NodeModelDownloadError:
 			copies.Failed++
 		}
+		copies.Total++
 	}
 	return copies
+}
+
+// modelsInUse returns the storage keys of the models that Pods on the node of a LocalModelNode use.
+func modelsInUse(localModelNode *v1alpha1.LocalModelNode) sets.Set[string] {
+	used := sets.New[string]()
+	for i := range localModelNode.Status.ModelUsage {
+		if use := &localModelNode.Status.ModelUsage[i]; use.InUse() {
+			used.Insert(use.StorageKey)
+		}
+	}
+	return used
 }
 
 // affectedByNode reports whether a change to a node can change the status of a cache: the node

@@ -162,11 +162,11 @@ spec:
                   enum:
                   - ""
                   - NodeNotReady
-                  - NodeDownloadPending
-                  - NodeDownloading
-                  - NodeDownloaded
-                  - NodeDownloadError
-                  - NodeEvicted
+                  - ModelDownloadPending
+                  - ModelDownloading
+                  - ModelDownloaded
+                  - ModelDownloadError
+                  - ModelOnDemand
                   type: string
                 type: object
               persistentVolumeClaims:

@@ -11,7 +11,7 @@ fix(localmodelnode): start downloads on tainted nodes
 
 **What this PR does / why we need it**:
 
-On a tainted GPU node a cache stays at `NodeDownloadPending` forever, without an error.
+On a tainted GPU node a cache stays at `ModelDownloadPending` forever, without an error.
 
 The node agent tolerates the taint through the chart's `tolerations`, but the download Jobs it creates do not, so the scheduler never places them. The Jobs now get the same tolerations.
 

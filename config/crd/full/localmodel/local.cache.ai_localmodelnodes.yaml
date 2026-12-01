@@ -81,6 +81,30 @@ spec:
                   - ModelDownloadError
                   type: string
                 type: object
+              modelUsage:
+                items:
+                  properties:
+                    lastUsedTime:
+                      format: date-time
+                      type: string
+                    pods:
+                      format: int32
+                      type: integer
+                    storageKey:
+                      type: string
+                    useCount:
+                      format: int64
+                      type: integer
+                  required:
+                  - storageKey
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - storageKey
+                x-kubernetes-list-type: map
+              usageObservedTime:
+                format: date-time
+                type: string
             type: object
         type: object
     served: true

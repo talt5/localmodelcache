@@ -2,14 +2,35 @@
 
 ## From v0.4.1 to v0.5
 
-Upgrade the CRD chart first, then `localmodelcache`. A `LocalModelNodeGroup` can now evict models
-that no Pod uses to make room for new ones; see [Evict unused models](model-cache.md#evict-unused-models).
-Its `eviction.policy` is `None` by default, so nothing changes until you set one. The node groups now
-have a status subresource, and the controller writes `status.used` and `status.available`. The
-controller needs to create Events (`events.k8s.io`), which the chart's role grants.
+Upgrade the CRD chart first, then `localmodelcache`.
 
-Before you roll back, set the policies back to `None`: the older controller does not read the
-status, so it downloads every evicted model again.
+**Action required:** only the caches labelled `local.cache.ai/pinned: "true"` now download to every
+node of their groups. Any other model downloads to a node once a Pod that mounts it runs there, and
+the Pod waits in `ContainerCreating` until the download ends. The upgrade deletes nothing: each node
+keeps the models it holds. Pin the caches that must be on every node before a Pod needs them, for
+example those of Deployments that scale out quickly:
+
+```sh
+kubectl label localmodelcache <name> local.cache.ai/pinned=true
+```
+
+`storageLimit` now counts the models on each node. A full node evicts the models that no Pod on it
+uses, by `eviction.policy`, which is `LeastRecentlyUsed` unless you set it. Set `policy: None` to
+keep each model on a node until its cache is deleted. See
+[Where models download](model-cache.md#where-models-download).
+
+**Action required:** the values of a cache's `status.nodeStatus` changed. `NodeDownloadPending`,
+`NodeDownloading`, `NodeDownloaded` and `NodeDownloadError` are now `ModelDownloadPending`,
+`ModelDownloading`, `ModelDownloaded` and `ModelDownloadError`, and `ModelOnDemand` is new.
+`NodeNotReady` stays. Update the scripts and alerts that read them.
+
+Downloads now write to `<hostPath>/.partial` and move into the model's folder once they finish, so
+Pods no longer start on a model that is half downloaded. The node agent now watches the Pods of its
+own node and reads PersistentVolumeClaims and PersistentVolumes, which the chart's role grants. The
+node groups have a status subresource, and the controller creates Events (`events.k8s.io`).
+
+After a rollback, the older version downloads every model to every node again, and leaves the
+`.partial` folders on the nodes: remove them.
 
 ## From v0.4.0 to v0.4.1
 

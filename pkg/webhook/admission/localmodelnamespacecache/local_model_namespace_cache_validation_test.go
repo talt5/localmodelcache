@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/constants"
 )
 
 var storageURI = "gs://testbucket/testmodel"
@@ -390,8 +391,10 @@ func TestLocalModelNamespaceCacheValidatorEnforcesStorageLimit(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "gpu1"},
 		Spec:       v1alpha1.LocalModelNodeGroupSpec{StorageLimit: resource.MustParse("10Gi")},
 	}
+	// Every node holds the pinned model, so another model must fit next to it.
 	stored := makeTestLocalModelNamespaceCache()
 	stored.UID = "stored"
+	stored.Labels = map[string]string{constants.PinnedLabelKey: constants.PinnedLabelValue}
 	reader := fake.NewClientBuilder().WithObjects(&nodeGroup, &stored).WithScheme(s).Build()
 	validator := LocalModelNamespaceCacheValidator{Client: reader}
 
@@ -513,7 +516,7 @@ func TestLocalModelNamespaceCacheValidatorKeepsTheSource(t *testing.T) {
 	}
 }
 
-func TestLocalModelNamespaceCacheValidatorWarnsAboutEvictions(t *testing.T) {
+func TestLocalModelNamespaceCacheValidatorKeepsRoomForPinnedModels(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	s := runtime.NewScheme()
 	g.Expect(corev1.AddToScheme(s)).To(gomega.Succeed())
@@ -521,22 +524,22 @@ func TestLocalModelNamespaceCacheValidatorWarnsAboutEvictions(t *testing.T) {
 	stored := makeTestLocalModelNamespaceCache()
 	stored.UID = "stored"
 	stored.Spec.ModelSize = resource.MustParse("8Gi")
+	stored.Labels = map[string]string{constants.PinnedLabelKey: constants.PinnedLabelValue}
 	nodeGroup := makeTestLocalModelNodeGroup("gpu1")
 	nodeGroup.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: v1alpha1.EvictionPolicyLargestFirst}
 	nodeGroup.Spec.PersistentVolumeSpec.PersistentVolumeSource = corev1.PersistentVolumeSource{Local: &corev1.LocalVolumeSource{Path: "/mnt/models"}}
-	nodeGroup.Status.Models = []v1alpha1.NodeGroupModel{{
-		StorageKey: stored.Spec.StorageKey(), SourceModelUri: stored.Spec.SourceModelUri,
-		Size: resource.MustParse("8Gi"), State: v1alpha1.NodeGroupModelIdle,
-	}}
 	validator := LocalModelNamespaceCacheValidator{Client: fake.NewClientBuilder().WithObjects(&nodeGroup, &stored).WithScheme(s).Build()}
 
 	added := makeTestLocalModelNamespaceCache()
 	added.Name = "added"
 	added.Spec.SourceModelUri = "gs://testbucket/other"
-	added.Spec.ModelSize = resource.MustParse("4Gi")
+	added.Spec.ModelSize = resource.MustParse("2Gi")
 	warnings, err := validator.ValidateCreate(t.Context(), &added)
-	g.Expect(err).NotTo(gomega.HaveOccurred())
-	g.Expect(warnings).To(gomega.ConsistOf(gomega.ContainSubstring("evicts " + storageURI + " (8Gi) to make room (policy LargestFirst)")))
+	g.Expect(err).NotTo(gomega.HaveOccurred(), "a model that fits next to the pinned one")
+	g.Expect(warnings).To(gomega.BeEmpty())
+	added.Spec.ModelSize = resource.MustParse("4Gi")
+	_, err = validator.ValidateCreate(t.Context(), &added)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("next to its pinned models, which take 8Gi of its storageLimit 10Gi on every node")))
 
 	grown := stored.DeepCopy()
 	grown.Spec.ModelSize = resource.MustParse("11Gi")

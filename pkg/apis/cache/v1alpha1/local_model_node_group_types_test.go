@@ -27,11 +27,11 @@ func TestEvicts(t *testing.T) {
 		eviction *LocalModelEviction
 		want     bool
 	}{
-		"left out":          {},
-		"empty":             {eviction: &LocalModelEviction{}},
-		"None":              {eviction: &LocalModelEviction{Policy: EvictionPolicyNone}},
-		"an unknown policy": {eviction: &LocalModelEviction{Policy: "none"}},
-		"LeastRecentlyUsed": {eviction: &LocalModelEviction{Policy: EvictionPolicyLeastRecentlyUsed}, want: true},
+		"left out, the default": {want: true},
+		"empty, the default":    {eviction: &LocalModelEviction{}, want: true},
+		"None":                  {eviction: &LocalModelEviction{Policy: EvictionPolicyNone}},
+		"an unknown policy":     {eviction: &LocalModelEviction{Policy: "none"}},
+		"LeastRecentlyUsed":     {eviction: &LocalModelEviction{Policy: EvictionPolicyLeastRecentlyUsed}, want: true},
 		"LeastFrequentlyUsed": {
 			eviction: &LocalModelEviction{Policy: EvictionPolicyLeastFrequentlyUsed}, want: true,
 		},
@@ -46,18 +46,8 @@ func TestEvicts(t *testing.T) {
 	}
 }
 
-func TestAbsentModels(t *testing.T) {
-	group := &LocalModelNodeGroup{
-		Spec: LocalModelNodeGroupSpec{Eviction: &LocalModelEviction{Policy: EvictionPolicyLeastRecentlyUsed}},
-		Status: LocalModelNodeGroupStatus{Models: []NodeGroupModel{
-			{StorageKey: "used", State: NodeGroupModelInUse},
-			{StorageKey: "idle", State: NodeGroupModelIdle},
-			{StorageKey: "evicted", State: NodeGroupModelEvicted},
-			{StorageKey: "pending", State: NodeGroupModelPending},
-		}},
-	}
-	require.Equal(t, map[string]NodeGroupModelState{"evicted": NodeGroupModelEvicted, "pending": NodeGroupModelPending}, group.AbsentModels())
-
-	group.Spec.Eviction.Policy = EvictionPolicyNone
-	require.Empty(t, group.AbsentModels(), "with policy None every model is on the nodes")
+func TestGetEvictionPolicy(t *testing.T) {
+	require.Equal(t, EvictionPolicyLeastRecentlyUsed, (&LocalModelNodeGroupSpec{}).GetEvictionPolicy(), "a client that does not apply the API defaults")
+	require.Equal(t, EvictionPolicyLeastRecentlyUsed, (&LocalModelNodeGroupSpec{Eviction: &LocalModelEviction{}}).GetEvictionPolicy())
+	require.Equal(t, EvictionPolicyNone, (&LocalModelNodeGroupSpec{Eviction: &LocalModelEviction{Policy: EvictionPolicyNone}}).GetEvictionPolicy())
 }

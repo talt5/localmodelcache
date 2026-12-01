@@ -196,22 +196,23 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Setup the controller that writes the LocalModelNodes.
+	// Setup the controller that writes the LocalModelNodes: which models each node downloads or
+	// evicts.
 	setupLog.Info("Setting up v1alpha1 LocalModelNode controller")
 	if err = (&localmodelcontroller.NodeModelsReconciler{
-		Client: mgr.GetClient(),
-		Log:    ctrl.Log.WithName("v1alpha1Controllers").WithName("NodeModels"),
+		Client:   mgr.GetClient(),
+		Recorder: mgr.GetEventRecorder("localmodelcache-controller"),
+		Log:      ctrl.Log.WithName("v1alpha1Controllers").WithName("NodeModels"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "v1alpha1Controllers", "LocalModelNode")
 		os.Exit(1)
 	}
 
-	// Setup the controller that writes the status of node groups and evicts their models.
+	// Setup the controller that writes the status of node groups.
 	setupLog.Info("Setting up v1alpha1 LocalModelNodeGroup controller")
 	if err = (&localmodelcontroller.NodeGroupReconciler{
-		Client:   mgr.GetClient(),
-		Recorder: mgr.GetEventRecorder("localmodelcache-controller"),
-		Log:      ctrl.Log.WithName("v1alpha1Controllers").WithName("LocalModelNodeGroup"),
+		Client: mgr.GetClient(),
+		Log:    ctrl.Log.WithName("v1alpha1Controllers").WithName("LocalModelNodeGroup"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "v1alpha1Controllers", "LocalModelNodeGroup")
 		os.Exit(1)

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -54,8 +55,56 @@ type mockFileSystem struct {
 	FileSystemInterface
 	// represents the dirs under models root
 	subDirs []os.DirEntry
+	// staged are the staging folders of downloads. The reconciler and the specs read them at once.
+	staged     map[string]bool
+	stagedLock sync.Mutex
 	// onRemove, if set, is called before a model folder is removed.
 	onRemove func(model string)
+}
+
+func (f *mockFileSystem) prepareStaging(model string) error {
+	f.stagedLock.Lock()
+	defer f.stagedLock.Unlock()
+	f.staged[model] = true
+	return nil
+}
+
+func (f *mockFileSystem) hasStagedModel(model string) (bool, error) {
+	f.stagedLock.Lock()
+	defer f.stagedLock.Unlock()
+	return f.staged[model], nil
+}
+
+// publishModel moves a staged download into place, as a finished download Job leaves it.
+func (f *mockFileSystem) publishModel(model string) error {
+	f.stagedLock.Lock()
+	delete(f.staged, model)
+	f.stagedLock.Unlock()
+	f.mockModel(&MockFileInfo{name: model, isDir: true})
+	return nil
+}
+
+func (f *mockFileSystem) getStagedFolders() ([]os.DirEntry, error) {
+	f.stagedLock.Lock()
+	defer f.stagedLock.Unlock()
+	entries := make([]os.DirEntry, 0, len(f.staged))
+	for model := range f.staged {
+		entries = append(entries, &MockFileInfo{name: model, isDir: true})
+	}
+	return entries, nil
+}
+
+func (f *mockFileSystem) removeStaged(model string) error {
+	f.stagedLock.Lock()
+	defer f.stagedLock.Unlock()
+	delete(f.staged, model)
+	return nil
+}
+
+// isStaged reports whether a download of the model waits in its staging folder.
+func (f *mockFileSystem) isStaged(model string) bool {
+	staged, _ := f.hasStagedModel(model)
+	return staged
 }
 
 func (f *mockFileSystem) removeModel(model string) error {
@@ -100,11 +149,15 @@ func (f *mockFileSystem) ensureModelRootFolderExists() error {
 
 func (f *mockFileSystem) clear() {
 	f.subDirs = []os.DirEntry{}
+	f.stagedLock.Lock()
+	f.staged = map[string]bool{}
+	f.stagedLock.Unlock()
 }
 
 func newMockFileSystem() *mockFileSystem {
 	return &mockFileSystem{
 		subDirs: []os.DirEntry{},
+		staged:  map[string]bool{},
 	}
 }
 
@@ -377,7 +430,7 @@ var _ = Describe("LocalModelNode controller", func() {
 			Expect(job.Spec.Template.Spec.Containers).To(HaveLen(1))
 			container := job.Spec.Template.Spec.Containers[0]
 			Expect(container.VolumeMounts).To(HaveLen(1))
-			Expect(container.VolumeMounts[0].SubPath).To(Equal("models/"+storageKey),
+			Expect(container.VolumeMounts[0].SubPath).To(Equal(".partial/"+storageKey),
 				"Download job SubPath must use storageKey hash, not modelName, for storage deduplication. "+
 					"storageKey=%s, modelName=%s", storageKey, modelName)
 		})

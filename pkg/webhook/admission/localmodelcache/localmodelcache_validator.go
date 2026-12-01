@@ -51,8 +51,8 @@ var localModelCacheValidatorLogger = logf.Log.WithName("localmodelcache-v1alpha1
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type LocalModelCacheValidator struct {
 	client.Client
-	// Reader lists caches for the storage limit, and volumes and Pods for the in-use checks. Set it to the manager's APIReader.
-	// The Client lists the volumes for the Pods that keep a node group from evicting their models.
+	// Reader lists caches and node groups for the storage limit, and volumes and Pods for the in-use checks. Set it to the
+	// manager's APIReader. The Client reads the Nodes and LocalModelNodes, which tell what room a pinned model finds.
 	Reader client.Reader
 }
 

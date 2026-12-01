@@ -17,10 +17,10 @@ limitations under the License.
 package reconcilers
 
 import (
-	"maps"
 	"reflect"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -73,40 +73,27 @@ func DeletedPredicate() predicate.Funcs {
 	}
 }
 
-// ModelPlacementChangedPredicate passes the LocalModelNodeGroup updates that change where the
-// group keeps the models it lists: one that it admits, evicts or makes wait, and one that it lists
-// for the first time or no longer lists.
-func ModelPlacementChangedPredicate() predicate.Funcs {
+// ModelUsageChangedPredicate passes the LocalModelNode updates that change what its node agent
+// reports about the Pods on the node, from which the controller places and evicts models.
+func ModelUsageChangedPredicate() predicate.Funcs {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			oldGroup := e.ObjectOld.(*v1alpha1.LocalModelNodeGroup)
-			newGroup := e.ObjectNew.(*v1alpha1.LocalModelNodeGroup)
-			return !maps.Equal(residency(oldGroup), residency(newGroup))
+			oldNode := e.ObjectOld.(*v1alpha1.LocalModelNode)
+			newNode := e.ObjectNew.(*v1alpha1.LocalModelNode)
+			return !equality.Semantic.DeepEqual(oldNode.Status.ModelUsage, newNode.Status.ModelUsage) ||
+				(oldNode.Status.UsageObservedTime == nil) != (newNode.Status.UsageObservedTime == nil)
 		},
 	}
 }
 
 // NodeGroupChanged passes the LocalModelNodeGroup events that can change where models are: a
-// change to its spec, or to where it keeps the models it lists.
+// change to its spec.
 func NodeGroupChanged() builder.Predicates {
-	return builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, ModelPlacementChangedPredicate()))
+	return builder.WithPredicates(predicate.GenerationChangedPredicate{})
 }
 
-// residency maps each model that the status of a group that evicts lists to where it is: Idle for
-// the models on its nodes, whether Pods use them or not, and Evicted or Pending for the others. It
-// is nil while the eviction policy is None.
-func residency(nodeGroup *v1alpha1.LocalModelNodeGroup) map[string]v1alpha1.NodeGroupModelState {
-	if !nodeGroup.Spec.Evicts() {
-		return nil
-	}
-	states := make(map[string]v1alpha1.NodeGroupModelState, len(nodeGroup.Status.Models))
-	for i := range nodeGroup.Status.Models {
-		model := &nodeGroup.Status.Models[i]
-		state := model.State
-		if state.Present() {
-			state = v1alpha1.NodeGroupModelIdle
-		}
-		states[model.StorageKey] = state
-	}
-	return states
+// CacheChanged passes the cache events that can change where its model is: a change to its spec
+// or to its labels, one of which pins it.
+func CacheChanged() builder.Predicates {
+	return builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, predicate.LabelChangedPredicate{}))
 }

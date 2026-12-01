@@ -19,162 +19,156 @@ package reconcilers
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/constants"
+	"github.com/talt5/localmodelcache/pkg/localmodelcache"
 )
 
-func TestModelsForNode(t *testing.T) {
-	cache := func(namespace, name string, groups ...string) LocalModelParams {
-		return LocalModelParams{Namespace: namespace, Name: name, SourceModelUri: "hf://org/" + name, NodeGroups: groups}
+// groupsWithLimit returns node groups with these names and a storageLimit, ordered as given.
+func groupsWithLimit(limit string, names ...string) []*v1alpha1.LocalModelNodeGroup {
+	groups := make([]*v1alpha1.LocalModelNodeGroup, 0, len(names))
+	for _, name := range names {
+		group := testNodeGroup(name)
+		group.Spec.StorageLimit = resource.MustParse(limit)
+		groups = append(groups, group)
+	}
+	return groups
+}
+
+func TestPlaceModels(t *testing.T) {
+	cache := func(namespace, name, size string, pinned bool, groups ...string) LocalModelParams {
+		uri := "hf://org/" + strings.TrimSuffix(name, "-copy")
+		return LocalModelParams{
+			Namespace: namespace, Name: name, SourceModelUri: uri, NodeGroups: groups,
+			Usage: localmodelcache.CacheUsage{ModelSize: resource.MustParse(size), Pinned: pinned},
+		}
 	}
 	info := func(namespace, name, group string) v1alpha1.LocalModelInfo {
-		return v1alpha1.LocalModelInfo{Namespace: namespace, ModelName: name, SourceModelUri: "hf://org/" + name, NodeGroup: group}
+		return v1alpha1.LocalModelInfo{Namespace: namespace, ModelName: name, SourceModelUri: "hf://org/" + strings.TrimSuffix(name, "-copy"), NodeGroup: group}
 	}
-	// evicting is a group that evicts models, whose status lists the models of the caches with
-	// these names and states, in pairs.
-	evicting := func(group string, namesAndStates ...string) map[string]placement {
-		residency := map[string]v1alpha1.NodeGroupModelState{}
-		for i := 0; i < len(namesAndStates); i += 2 {
-			residency[v1alpha1.GetStorageKey("hf://org/"+namesAndStates[i], nil)] = v1alpha1.NodeGroupModelState(namesAndStates[i+1])
+	key := func(name string) string { return v1alpha1.GetStorageKey("hf://org/"+name, nil) }
+	// node is a LocalModelNode that holds these models, and whose agent reports usage when observed.
+	node := func(observed bool, usage []v1alpha1.ModelUsage, models ...v1alpha1.LocalModelInfo) *v1alpha1.LocalModelNode {
+		localModelNode := &v1alpha1.LocalModelNode{Spec: v1alpha1.LocalModelNodeSpec{LocalModels: models}}
+		localModelNode.Status.ModelUsage = usage
+		if observed {
+			localModelNode.Status.UsageObservedTime = ptr.To(metav1.Now())
 		}
-		return map[string]placement{group: {evicts: true, residency: residency}}
+		return localModelNode
 	}
-	const (
-		idle    = string(v1alpha1.NodeGroupModelIdle)
-		evicted = string(v1alpha1.NodeGroupModelEvicted)
-		pending = string(v1alpha1.NodeGroupModelPending)
-	)
+	usedBy := func(name string, pods int32) v1alpha1.ModelUsage {
+		return v1alpha1.ModelUsage{StorageKey: key(name), Pods: pods}
+	}
 	tests := map[string]struct {
-		nodeGroups []string
+		nodeGroups []*v1alpha1.LocalModelNodeGroup
 		caches     []LocalModelParams
-		current    []v1alpha1.LocalModelInfo
-		placements map[string]placement
+		node       *v1alpha1.LocalModelNode
 		want       []v1alpha1.LocalModelInfo
 	}{
-		"every cache of the node's groups": {
-			nodeGroups: []string{"a", "b"},
-			caches:     []LocalModelParams{cache("", "one", "a"), cache("ns", "two", "b"), cache("ns", "three", "c")},
-			want:       []v1alpha1.LocalModelInfo{info("", "one", "a"), info("ns", "two", "b")},
+		"only the pinned models go to a new node": {
+			nodeGroups: groupsWithLimit("10Gi", "a"),
+			caches:     []LocalModelParams{cache("", "pinned", "4Gi", true, "a"), cache("", "other", "4Gi", false, "a")},
+			want:       []v1alpha1.LocalModelInfo{info("", "pinned", "a")},
 		},
-		"any of the cache's groups, in spec order": {
-			nodeGroups: []string{"a", "b"},
-			caches:     []LocalModelParams{cache("", "one", "c", "b", "a")},
-			want:       []v1alpha1.LocalModelInfo{info("", "one", "b")},
+		"the model of a Pod on the node goes to it": {
+			nodeGroups: groupsWithLimit("10Gi", "a"),
+			caches:     []LocalModelParams{cache("", "used", "4Gi", false, "a"), cache("", "other", "4Gi", false, "a")},
+			node:       node(true, []v1alpha1.ModelUsage{usedBy("used", 1)}),
+			want:       []v1alpha1.LocalModelInfo{info("", "used", "a")},
 		},
-		"a deleted cache is dropped": {
-			nodeGroups: []string{"a"},
-			current:    []v1alpha1.LocalModelInfo{info("", "gone", "a")},
+		"the node keeps what it holds": {
+			nodeGroups: groupsWithLimit("10Gi", "a"),
+			caches:     []LocalModelParams{cache("", "held", "4Gi", false, "a"), cache("", "other", "4Gi", false, "a")},
+			node:       node(true, nil, info("", "held", "a")),
+			want:       []v1alpha1.LocalModelInfo{info("", "held", "a")},
+		},
+		"the models of other groups stay off": {
+			nodeGroups: groupsWithLimit("10Gi", "a"),
+			caches:     []LocalModelParams{cache("", "elsewhere", "4Gi", true, "b")},
+			node:       node(true, []v1alpha1.ModelUsage{usedBy("elsewhere", 1)}),
 			want:       []v1alpha1.LocalModelInfo{},
 		},
-		"a node that left the group keeps its models": {
-			caches:  []LocalModelParams{cache("", "one", "a"), cache("", "never-held", "a")},
-			current: []v1alpha1.LocalModelInfo{info("", "one", "a")},
-			want:    []v1alpha1.LocalModelInfo{info("", "one", "a")},
+		"a cache counts in the first of its groups that the node is in": {
+			nodeGroups: groupsWithLimit("10Gi", "a", "b"),
+			caches:     []LocalModelParams{cache("", "both", "4Gi", true, "c", "b", "a")},
+			want:       []v1alpha1.LocalModelInfo{info("", "both", "b")},
 		},
-		"a group removed from the cache drops its models": {
-			caches:  []LocalModelParams{cache("", "one", "b")},
-			current: []v1alpha1.LocalModelInfo{info("", "one", "a")},
-			want:    []v1alpha1.LocalModelInfo{},
+		"a node that left a group keeps what it holds for it": {
+			caches: []LocalModelParams{cache("", "kept", "4Gi", false, "a"), cache("", "moved", "4Gi", false, "b")},
+			node:   node(true, nil, info("", "kept", "a"), info("", "moved", "a")),
+			want:   []v1alpha1.LocalModelInfo{info("", "kept", "a")},
 		},
-		"an evicted model leaves the nodes of the group": {
-			nodeGroups: []string{"a"},
-			caches:     []LocalModelParams{cache("", "one", "a"), cache("ns", "two", "a")},
-			current:    []v1alpha1.LocalModelInfo{info("", "one", "a"), info("ns", "two", "a")},
-			placements: evicting("a", "one", evicted, "two", idle),
-			want:       []v1alpha1.LocalModelInfo{info("ns", "two", "a")},
+		"every cache of a model on the node is listed": {
+			nodeGroups: groupsWithLimit("10Gi", "a"),
+			caches:     []LocalModelParams{cache("", "model", "4Gi", true, "a"), cache("team", "model-copy", "2Gi", false, "a")},
+			want:       []v1alpha1.LocalModelInfo{info("", "model", "a"), info("team", "model-copy", "a")},
 		},
-		"a model that waits for room is not placed": {
-			nodeGroups: []string{"a"},
-			caches:     []LocalModelParams{cache("", "one", "a")},
-			placements: evicting("a", "one", pending),
+		"the model of a deleted cache leaves": {
+			nodeGroups: groupsWithLimit("10Gi", "a"),
+			node:       node(true, []v1alpha1.ModelUsage{usedBy("ghost", 1)}, info("", "ghost", "a")),
 			want:       []v1alpha1.LocalModelInfo{},
 		},
-		"a model evicted from one group stays for another": {
-			nodeGroups: []string{"a", "b"},
-			caches:     []LocalModelParams{cache("", "one", "a", "b")},
-			current:    []v1alpha1.LocalModelInfo{info("", "one", "a")},
-			placements: evicting("a", "one", evicted),
-			want:       []v1alpha1.LocalModelInfo{info("", "one", "b")},
+		"a Pod's model takes the room of an idle one": {
+			nodeGroups: groupsWithLimit("4Gi", "a"),
+			caches:     []LocalModelParams{cache("", "idle", "4Gi", false, "a"), cache("", "used", "4Gi", false, "a")},
+			node:       node(true, []v1alpha1.ModelUsage{usedBy("used", 1)}, info("", "idle", "a")),
+			want:       []v1alpha1.LocalModelInfo{info("", "used", "a")},
 		},
-		"a node that left the group loses an evicted model": {
-			caches:     []LocalModelParams{cache("", "one", "a")},
-			current:    []v1alpha1.LocalModelInfo{info("", "one", "a")},
-			placements: evicting("a", "one", evicted),
-			want:       []v1alpha1.LocalModelInfo{},
+		"nothing is evicted before the node agent reports usage": {
+			nodeGroups: groupsWithLimit("4Gi", "a"),
+			caches:     []LocalModelParams{cache("", "idle", "4Gi", false, "a"), cache("", "pinned", "4Gi", true, "a")},
+			node:       node(false, nil, info("", "idle", "a")),
+			want:       []v1alpha1.LocalModelInfo{info("", "idle", "a")},
 		},
-		"a model that the group admitted is placed": {
-			nodeGroups: []string{"a"},
-			caches:     []LocalModelParams{cache("", "one", "a"), cache("", "two", "a")},
-			placements: evicting("a", "one", idle, "two", string(v1alpha1.NodeGroupModelInUse)),
-			want:       []v1alpha1.LocalModelInfo{info("", "one", "a"), info("", "two", "a")},
-		},
-		"a new model waits until the group admits it": {
-			nodeGroups: []string{"a"},
-			caches:     []LocalModelParams{cache("", "one", "a"), cache("", "two", "a")},
-			current:    []v1alpha1.LocalModelInfo{info("", "one", "a")},
-			placements: evicting("a", "one", idle),
-			want:       []v1alpha1.LocalModelInfo{info("", "one", "a")},
-		},
-		"a model that the status does not list stays on a node that holds it": {
-			nodeGroups: []string{"a"},
-			caches:     []LocalModelParams{cache("", "one", "a"), cache("ns", "one", "a"), cache("", "two", "a")},
-			current:    []v1alpha1.LocalModelInfo{info("", "one", "a"), info("", "two", "a")},
-			placements: evicting("a"),
-			want:       []v1alpha1.LocalModelInfo{info("", "one", "a"), info("ns", "one", "a"), info("", "two", "a")},
-		},
-		"a model that waits in one group is placed by another": {
-			nodeGroups: []string{"a", "b"},
-			caches:     []LocalModelParams{cache("", "one", "a", "b")},
-			placements: evicting("a"),
-			want:       []v1alpha1.LocalModelInfo{info("", "one", "b")},
-		},
-		"caches of the same name do not mix": {
-			nodeGroups: []string{"b"},
-			caches:     []LocalModelParams{cache("", "one", "a"), cache("ns", "one", "b")},
-			current:    []v1alpha1.LocalModelInfo{info("ns", "one", "b")},
-			want:       []v1alpha1.LocalModelInfo{info("ns", "one", "b")},
+		"groups count on their own": {
+			nodeGroups: groupsWithLimit("4Gi", "a", "b"),
+			caches:     []LocalModelParams{cache("", "one", "4Gi", true, "a"), cache("", "two", "4Gi", true, "b")},
+			want:       []v1alpha1.LocalModelInfo{info("", "one", "a"), info("", "two", "b")},
 		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			got := modelsForNode(sets.New(tc.nodeGroups...), tc.caches, tc.current, tc.placements)
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("modelsForNode() = %+v, want %+v", got, tc.want)
+			got := placeModels(tc.nodeGroups, tc.caches, tc.node)
+			if !reflect.DeepEqual(got.models, tc.want) {
+				t.Fatalf("placeModels() = %+v, want %+v", got.models, tc.want)
 			}
 		})
 	}
 }
 
-func TestModelsForNodeCopiesCredentials(t *testing.T) {
+func TestPlaceModelsCopiesCredentials(t *testing.T) {
 	cache := LocalModelParams{
 		Name: "cache", SourceModelUri: "oci://registry.example/model:v1", NodeGroups: []string{"a"},
 		ServiceAccountName: "downloader",
 		ImagePullSecrets:   []corev1.LocalObjectReference{{Name: "reg-cred-b"}},
 		Storage:            &v1alpha1.LocalModelStorageSpec{StorageKey: ptr.To("key")},
 	}
-	current := []v1alpha1.LocalModelInfo{{
+	current := &v1alpha1.LocalModelNode{Spec: v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{{
 		ModelName: "cache", SourceModelUri: cache.SourceModelUri, NodeGroup: "a",
 		ImagePullSecrets: []corev1.LocalObjectReference{{Name: "reg-cred-a"}},
-	}}
-	got := modelsForNode(sets.New("a"), []LocalModelParams{cache}, current, nil)
+	}}}}
+	got := placeModels(groupsWithLimit("10Gi", "a"), []LocalModelParams{cache}, current)
 	want := []v1alpha1.LocalModelInfo{{
 		ModelName: "cache", SourceModelUri: cache.SourceModelUri, NodeGroup: "a",
 		ServiceAccountName: "downloader", ImagePullSecrets: cache.ImagePullSecrets, Storage: cache.Storage,
 	}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("modelsForNode() = %+v, want %+v", got, want)
+	if !reflect.DeepEqual(got.models, want) {
+		t.Fatalf("placeModels() = %+v, want %+v", got.models, want)
 	}
 }
 
@@ -183,6 +177,17 @@ func testCache(name string, groups ...string) *v1alpha1.LocalModelCache {
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec:       v1alpha1.LocalModelCacheSpec{SourceModelUri: "hf://org/" + name, NodeGroups: groups},
 	}
+}
+
+// pin labels a cache so that its model goes to every node of its groups.
+func pin[T client.Object](cache T) T {
+	labels := cache.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[constants.PinnedLabelKey] = constants.PinnedLabelValue
+	cache.SetLabels(labels)
+	return cache
 }
 
 // reconcileWorker reconciles the LocalModelNode "worker".
@@ -223,7 +228,8 @@ func TestNodeModelsReconcilerCreatesTheWholeList(t *testing.T) {
 	invalid.Spec.PersistentVolumeSpec.NodeAffinity.Required.NodeSelectorTerms[0].MatchExpressions[0].Operator = "Nonsense"
 
 	cl := newLocalModelCacheClient(t, testNodeGroup("a"), invalid, testNode("worker", "a", corev1.ConditionTrue),
-		testCache("zulu", "a"), testCache("elsewhere", "b"), testCache("broken", "invalid"), deleting, shared, namespaced)
+		pin(testCache("zulu", "a")), pin(testCache("elsewhere", "b")), pin(testCache("broken", "invalid")), testCache("unpinned", "a"),
+		pin(deleting), shared, pin(namespaced))
 	if err := reconcileWorker(t, cl, cl); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
@@ -232,14 +238,26 @@ func TestNodeModelsReconcilerCreatesTheWholeList(t *testing.T) {
 	}
 }
 
-func TestNodeModelsReconcilerSkipsNodesWithoutModels(t *testing.T) {
-	cl := newLocalModelCacheClient(t, testNodeGroup("a"), testNode("worker", "other", corev1.ConditionTrue), testCache("one", "a"))
+func TestNodeModelsReconcilerSkipsNodesOutsideTheGroups(t *testing.T) {
+	cl := newLocalModelCacheClient(t, testNodeGroup("a"), testNode("worker", "other", corev1.ConditionTrue), pin(testCache("one", "a")))
 	if err := reconcileWorker(t, cl, cl); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 	err := cl.Get(t.Context(), types.NamespacedName{Name: "worker"}, &v1alpha1.LocalModelNode{})
 	if !apierr.IsNotFound(err) {
 		t.Fatalf("get LocalModelNode: %v, want not found", err)
+	}
+}
+
+// A node of a group needs its LocalModelNode before it holds a model: its node agent reports there
+// the Pods that wait for one.
+func TestNodeModelsReconcilerCreatesAnEmptyListForANodeOfAGroup(t *testing.T) {
+	cl := newLocalModelCacheClient(t, testNodeGroup("a"), testNode("worker", "a", corev1.ConditionTrue), testCache("on-demand", "a"))
+	if err := reconcileWorker(t, cl, cl); err != nil {
+		t.Fatalf("Reconcile() error = %v", err)
+	}
+	if got := heldByWorker(t, cl); len(got) != 0 {
+		t.Fatalf("models = %v, want none", got)
 	}
 }
 
@@ -279,7 +297,7 @@ func TestNodeModelsReconcilerNeverOverwritesANewerList(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "worker"},
 		Spec:       v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{}},
 	}
-	cl := newLocalModelCacheClient(t, testNodeGroup("a"), testNode("worker", "a", corev1.ConditionTrue), testCache("one", "a"), held)
+	cl := newLocalModelCacheClient(t, testNodeGroup("a"), testNode("worker", "a", corev1.ConditionTrue), pin(testCache("one", "a")), held)
 	stale := &v1alpha1.LocalModelNode{}
 	if err := cl.Get(t.Context(), types.NamespacedName{Name: "worker"}, stale); err != nil {
 		t.Fatalf("get LocalModelNode: %v", err)
@@ -327,97 +345,83 @@ func TestNodeModelsReconcilerRemovedNode(t *testing.T) {
 	})
 }
 
-func TestNodeModelsReconcilerLeavesOutEvictedModels(t *testing.T) {
-	evicting := testNodeGroup("a")
-	evicting.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: v1alpha1.EvictionPolicyLeastRecentlyUsed}
-	evicting.Status.Models = []v1alpha1.NodeGroupModel{
-		{StorageKey: v1alpha1.GetStorageKey("hf://org/evicted", nil), State: v1alpha1.NodeGroupModelEvicted},
-		{StorageKey: v1alpha1.GetStorageKey("hf://org/kept", nil), State: v1alpha1.NodeGroupModelIdle},
+func TestNodeModelsReconcilerEvictsFromTheNode(t *testing.T) {
+	group := testNodeGroup("a")
+	group.Spec.StorageLimit = resource.MustParse("4Gi")
+	sized := func(cache *v1alpha1.LocalModelCache) *v1alpha1.LocalModelCache {
+		cache.Spec.ModelSize = resource.MustParse("4Gi")
+		return cache
 	}
-	cl := newLocalModelCacheClient(t, evicting, testNode("worker", "a", corev1.ConditionTrue),
-		testCache("evicted", "a"), testCache("kept", "a"), testCache("new", "a"))
-	if err := reconcileWorker(t, cl, cl); err != nil {
+	held := &v1alpha1.LocalModelNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "worker"},
+		Spec: v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{
+			{ModelName: "idle", SourceModelUri: "hf://org/idle", NodeGroup: "a"},
+		}},
+		Status: v1alpha1.LocalModelNodeStatus{
+			ModelUsage:        []v1alpha1.ModelUsage{{StorageKey: v1alpha1.GetStorageKey("hf://org/used", nil), Pods: 1}},
+			UsageObservedTime: ptr.To(metav1.Now()),
+		},
+	}
+	cl := newLocalModelCacheClient(t, group, testNode("worker", "a", corev1.ConditionTrue),
+		sized(testCache("idle", "a")), sized(testCache("used", "a")), sized(testCache("waits", "a")), held)
+	recorder := events.NewFakeRecorder(10)
+	reconciler := &NodeModelsReconciler{Client: cl, APIReader: cl, Recorder: recorder, Log: logr.Discard()}
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "worker"}}); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
-	if got, want := heldByWorker(t, cl), []string{"kept"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("models = %v, want %v: a model the status does not list yet waits until the group admits it", got, want)
-	}
-
-	// A lost status leaves the models where they are.
-	evicting.Status.Models = nil
-	if err := cl.Status().Update(t.Context(), evicting); err != nil {
-		t.Fatalf("update node group status: %v", err)
-	}
-	if err := reconcileWorker(t, cl, cl); err != nil {
-		t.Fatalf("Reconcile() error = %v", err)
-	}
-	if got, want := heldByWorker(t, cl), []string{"kept"}; !reflect.DeepEqual(got, want) {
+	if got, want := heldByWorker(t, cl), []string{"used"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("models = %v, want %v", got, want)
 	}
-
-	// With policy None the status no longer decides.
-	evicting.Spec.Eviction.Policy = v1alpha1.EvictionPolicyNone
-	if err := cl.Update(t.Context(), evicting); err != nil {
-		t.Fatalf("update node group: %v", err)
+	if got, want := <-recorder.Events, "Normal Evicted Removed from node worker to make room for hf://org/used (4Gi) (LocalModelNodeGroup a, policy LeastRecentlyUsed)"; got != want {
+		t.Fatalf("event = %q, want %q", got, want)
 	}
-	if err := reconcileWorker(t, cl, cl); err != nil {
+
+	// A second Pod waits for another model while the first one uses its own.
+	localModelNode := &v1alpha1.LocalModelNode{}
+	if err := cl.Get(t.Context(), types.NamespacedName{Name: "worker"}, localModelNode); err != nil {
+		t.Fatalf("get LocalModelNode: %v", err)
+	}
+	localModelNode.Status.ModelUsage = append(localModelNode.Status.ModelUsage, v1alpha1.ModelUsage{StorageKey: v1alpha1.GetStorageKey("hf://org/waits", nil), Pods: 1})
+	if err := cl.Status().Update(t.Context(), localModelNode); err != nil {
+		t.Fatalf("update LocalModelNode status: %v", err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "worker"}}); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
-	if got, want := heldByWorker(t, cl), []string{"evicted", "kept", "new"}; !reflect.DeepEqual(got, want) {
+	if got, want := heldByWorker(t, cl), []string{"used"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("models = %v, want %v", got, want)
+	}
+	if got, want := <-recorder.Events, "Warning WaitingForSpace No room on node worker within the storageLimit 4Gi of LocalModelNodeGroup a. In use or pinned there: hf://org/used (4Gi)"; got != want {
+		t.Fatalf("event = %q, want %q", got, want)
 	}
 }
 
-func TestNodeGroupChangedPredicate(t *testing.T) {
-	key := func(name string) string { return v1alpha1.GetStorageKey("hf://org/"+name, nil) }
-	group := func(policy v1alpha1.EvictionPolicy, models ...v1alpha1.NodeGroupModel) *v1alpha1.LocalModelNodeGroup {
-		nodeGroup := testNodeGroup("a")
-		nodeGroup.Generation = 1
-		nodeGroup.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: policy}
-		nodeGroup.Status.Models = models
-		return nodeGroup
+func TestModelUsageChangedPredicate(t *testing.T) {
+	node := func(observed bool, usage ...v1alpha1.ModelUsage) *v1alpha1.LocalModelNode {
+		localModelNode := &v1alpha1.LocalModelNode{Status: v1alpha1.LocalModelNodeStatus{ModelUsage: usage}}
+		if observed {
+			localModelNode.Status.UsageObservedTime = ptr.To(metav1.Now())
+		}
+		return localModelNode
 	}
-	model := func(name string, state v1alpha1.NodeGroupModelState, useCount int64) v1alpha1.NodeGroupModel {
-		return v1alpha1.NodeGroupModel{StorageKey: key(name), State: state, UseCount: useCount}
-	}
-	lru := v1alpha1.EvictionPolicyLeastRecentlyUsed
 	tests := map[string]struct {
-		old, new *v1alpha1.LocalModelNodeGroup
+		old, new *v1alpha1.LocalModelNode
 		want     bool
 	}{
-		"a model is admitted": {
-			old:  group(lru, model("one", v1alpha1.NodeGroupModelIdle, 0)),
-			new:  group(lru, model("one", v1alpha1.NodeGroupModelIdle, 0), model("two", v1alpha1.NodeGroupModelIdle, 0)),
-			want: true,
-		},
-		"the first count": {
-			old:  group(lru),
-			new:  group(lru, model("one", v1alpha1.NodeGroupModelIdle, 0)),
-			want: true,
-		},
-		"a model is evicted": {
-			old:  group(lru, model("one", v1alpha1.NodeGroupModelIdle, 0)),
-			new:  group(lru, model("one", v1alpha1.NodeGroupModelEvicted, 0)),
-			want: true,
-		},
-		"a waiting model is admitted": {
-			old:  group(lru, model("one", v1alpha1.NodeGroupModelPending, 0)),
-			new:  group(lru, model("one", v1alpha1.NodeGroupModelIdle, 0)),
-			want: true,
-		},
-		"a Pod starts to use a model": {
-			old: group(lru, model("one", v1alpha1.NodeGroupModelIdle, 0)),
-			new: group(lru, model("one", v1alpha1.NodeGroupModelInUse, 1)),
-		},
-		"a group without eviction": {
-			old: group(v1alpha1.EvictionPolicyNone),
-			new: group(v1alpha1.EvictionPolicyNone, model("one", v1alpha1.NodeGroupModelIdle, 0)),
-		},
+		"a Pod starts to use a model":     {old: node(true), new: node(true, v1alpha1.ModelUsage{StorageKey: "a", Pods: 1, UseCount: 1}), want: true},
+		"the last Pod stops":              {old: node(true, v1alpha1.ModelUsage{StorageKey: "a", Pods: 1}), new: node(true, v1alpha1.ModelUsage{StorageKey: "a"}), want: true},
+		"the node agent starts to report": {old: node(false), new: node(true), want: true},
+		"the time of a report changes":    {old: node(true), new: node(true)},
+		"another status change": {old: node(true), new: func() *v1alpha1.LocalModelNode {
+			n := node(true)
+			n.Status.ModelStatus = map[string]v1alpha1.ModelStatus{"a": v1alpha1.ModelDownloaded}
+			return n
+		}()},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			if got := ModelPlacementChangedPredicate().Update(event.UpdateEvent{ObjectOld: tc.old, ObjectNew: tc.new}); got != tc.want {
-				t.Fatalf("ModelPlacementChangedPredicate() = %v, want %v", got, tc.want)
+			if got := ModelUsageChangedPredicate().Update(event.UpdateEvent{ObjectOld: tc.old, ObjectNew: tc.new}); got != tc.want {
+				t.Fatalf("ModelUsageChangedPredicate() = %v, want %v", got, tc.want)
 			}
 		})
 	}

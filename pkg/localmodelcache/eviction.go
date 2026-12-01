@@ -30,14 +30,15 @@ import (
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 )
 
-// GroupModel is a model that caches place on the nodes of a node group: one folder, which caches
-// with the same source share.
+// GroupModel is a model that the caches of a node group may place on its nodes: one folder, which
+// caches with the same source share.
 type GroupModel struct {
 	StorageKey     string
 	SourceModelUri string
 	// Size is the largest modelSize among its caches.
 	Size resource.Quantity
-	// Requested is when the newest of its caches was created. A new cache of a model asks for it.
+	// Requested is when the newest of its caches was created. LeastRecentlyUsed counts a model that
+	// no Pod on a node used from then, and OldestFirst evicts by it.
 	Requested metav1.Time
 	// Pinned is true when one of its caches is pinned.
 	Pinned bool
@@ -45,7 +46,7 @@ type GroupModel struct {
 	Caches []types.NamespacedName
 }
 
-// GroupModels returns the models that the caches place on the node group, ordered by storage key.
+// GroupModels returns the models of the caches that name the node group, ordered by storage key.
 func GroupModels(usages []CacheUsage, nodeGroup string) []GroupModel {
 	byKey := map[string]*GroupModel{}
 	for i := range usages {
@@ -78,215 +79,130 @@ func GroupModels(usages []CacheUsage, nodeGroup string) []GroupModel {
 	return models
 }
 
-// Eviction is a model that a plan evicts, and the model it makes room for. For is empty when the
-// eviction brings the group within its storageLimit, which was lowered or which a model outgrew.
+// Eviction is a model that a plan evicts from a node, and the model it makes room for. For is empty
+// when the eviction brings the node within its storageLimit, which was lowered or which a model
+// outgrew.
 type Eviction struct {
 	StorageKey string
 	For        string
 }
 
-// Plan is what a node group that evicts models does next.
-type Plan struct {
-	// Models is the next status.models, ordered by storage key.
-	Models []v1alpha1.NodeGroupModel
-	// Used is the size of the models on the nodes.
+// NodePlan is what a node does next with the models of one of its node groups.
+type NodePlan struct {
+	// Kept are the models on the node, ordered by storage key: those it holds and keeps, and those
+	// that get room now.
+	Kept []string
+	// Used is the size of the kept models.
 	Used resource.Quantity
-	// Evicted are the models that leave the nodes now.
+	// Evicted are the models that leave the node now.
 	Evicted []Eviction
-	// Admitted are the models that get room now, in the order they got it: new ones, and evicted
-	// ones that come back.
+	// Admitted are the models that get room on the node now, in the order they got it.
 	Admitted []string
-	// Restored are the evicted models that come back now.
-	Restored []string
-	// Waiting are the models that want room and did not get it.
+	// Waiting are the models that want room on the node and did not get it.
 	Waiting []string
+	// Blocking are the kept models that the waiting ones could not take room from: those that Pods on
+	// the node use and the pinned ones, or all of them when nothing may be evicted from the node.
+	Blocking []string
 }
 
-// Model returns the planned state of a model, or nil.
-func (p *Plan) Model(storageKey string) *v1alpha1.NodeGroupModel {
-	i, found := slices.BinarySearchFunc(p.Models, storageKey, func(model v1alpha1.NodeGroupModel, key string) int {
-		return cmp.Compare(model.StorageKey, key)
-	})
-	if !found {
-		return nil
-	}
-	return &p.Models[i]
-}
-
-// Describe names the models, with their sizes, in the order of their URIs, for messages.
-func (p *Plan) Describe(storageKeys []string) string {
-	names := make([]string, 0, len(storageKeys))
-	for _, key := range storageKeys {
-		if model := p.Model(key); model != nil {
-			size := model.Size.DeepCopy()
-			names = append(names, model.SourceModelUri+" ("+size.String()+")")
-		}
-	}
-	slices.Sort(names)
-	return strings.Join(names, ", ")
-}
-
-// plannedModel is a model while PlanGroup decides about it.
+// plannedModel is a model while PlanNode decides about it.
 type plannedModel struct {
 	model  GroupModel
-	status v1alpha1.NodeGroupModel
-	inUse  bool
-	// protected models are not evicted in this round: those admitted in it, and those that grew,
-	// which would otherwise be evicted to make room for themselves.
-	protected bool
+	usage  v1alpha1.ModelUsage
+	onNode bool
 }
 
-// PlanGroup decides which models of a node group that evicts models are on its nodes.
+// PlanNode decides which models of a node group a node holds.
 //
-// models are those of the group's caches, previous is the group's status.models, inUse the storage
-// keys that Pods use now, and onNodes those that the LocalModelNodes list for the group. A model
-// that previous does not list is on the nodes if they hold it, as when eviction was just turned on
-// or the status was lost. Otherwise it is new, and waits for room.
+// models are those of the group's caches that the node may hold, held the storage keys of those it
+// holds or downloads now, and usage what its node agent reports about the Pods on it. observed is
+// false until the node agent reports usage: nothing is evicted from the node before.
 //
-// It counts the uses, then admits the models that want room: those Pods wait for, the pinned ones,
-// then by the creation time of their newest cache those that wait and the evicted ones that a newer
-// cache asks for. Each takes the room it needs from Idle models that no cache pins and that were
-// asked for before it, in the order of the policy, or waits. A group over its storageLimit, which
-// was lowered or which a model outgrew, evicts until it fits. Nothing is evicted when that is not
-// enough.
-func PlanGroup(limit resource.Quantity, policy v1alpha1.EvictionPolicy, models []GroupModel, previous []v1alpha1.NodeGroupModel, inUse, onNodes sets.Set[string], now metav1.Time) Plan {
-	known := make(map[string]*v1alpha1.NodeGroupModel, len(previous))
-	for i := range previous {
-		known[previous[i].StorageKey] = &previous[i]
-	}
-
+// A model that the node does not hold is wanted when a Pod on the node uses it or a cache pins it.
+// Those that Pods wait for get room first, then the pinned ones, each in the order of its newest
+// cache. Each takes the room it needs from held models that no Pod on the node uses and no cache
+// pins, in the order of the policy, or waits. A node over its storageLimit, which was lowered or
+// which a model outgrew, evicts until it fits. Nothing is evicted when that is not enough.
+func PlanNode(limit resource.Quantity, policy v1alpha1.EvictionPolicy, models []GroupModel, held sets.Set[string], usage map[string]v1alpha1.ModelUsage, observed bool) NodePlan {
 	planned := make([]*plannedModel, 0, len(models))
 	var candidates []*plannedModel
 	for _, model := range models {
-		p := &plannedModel{model: model, inUse: inUse.Has(model.StorageKey)}
-		switch old, ok := known[model.StorageKey]; {
-		case ok:
-			p.status = *old.DeepCopy()
-			p.protected = old.State.Present() && compareSizes(model.Size, old.Size) > 0
-		case onNodes.Has(model.StorageKey):
-			p.status.State = v1alpha1.NodeGroupModelIdle
-		default:
-			p.status.State = v1alpha1.NodeGroupModelPending
-		}
-		p.status.StorageKey, p.status.SourceModelUri = model.StorageKey, model.SourceModelUri
-		p.status.Size, p.status.Pinned = model.Size, model.Pinned
-		if p.status.State.Present() {
-			p.setUse(now)
-		} else if p.wanted() {
+		p := &plannedModel{model: model, usage: usage[model.StorageKey], onNode: held.Has(model.StorageKey)}
+		planned = append(planned, p)
+		if !p.onNode && p.wanted() {
 			candidates = append(candidates, p)
 		}
-		planned = append(planned, p)
 	}
-	slices.SortStableFunc(planned, func(a, b *plannedModel) int { return cmp.Compare(a.model.StorageKey, b.model.StorageKey) })
-
-	plan := Plan{}
-	used := usedBy(planned)
+	slices.SortFunc(planned, func(a, b *plannedModel) int { return cmp.Compare(a.model.StorageKey, b.model.StorageKey) })
 	slices.SortFunc(candidates, func(a, b *plannedModel) int {
-		return cmp.Or(compareTrueFirst(a.inUse, b.inUse), compareTrueFirst(a.model.Pinned, b.model.Pinned),
+		return cmp.Or(compareTrueFirst(a.inUse(), b.inUse()), compareTrueFirst(a.model.Pinned, b.model.Pinned),
 			a.model.Requested.Compare(b.model.Requested.Time), cmp.Compare(a.model.StorageKey, b.model.StorageKey))
 	})
+	evictable := func(p *plannedModel) bool {
+		return observed && policy.Evicts() && p.onNode && !p.model.Pinned && !p.inUse()
+	}
+
+	plan := NodePlan{}
 	for _, candidate := range candidates {
-		need := used.DeepCopy()
+		need := usedBy(planned)
 		need.Add(nonNegative(candidate.model.Size))
 		need.Sub(limit)
-		asked := candidate.askedAt(now)
-		victims, ok := chooseVictims(need, planned, policy, func(p *plannedModel) bool { return p.model.Requested.Time.Before(asked) })
+		victims, ok := chooseVictims(need, planned, policy, evictable)
 		if !ok {
 			plan.Waiting = append(plan.Waiting, candidate.model.StorageKey)
 			continue
 		}
 		for _, victim := range victims {
-			victim.evict(now)
+			victim.onNode = false
 			plan.Evicted = append(plan.Evicted, Eviction{StorageKey: victim.model.StorageKey, For: candidate.model.StorageKey})
 		}
+		candidate.onNode = true
 		plan.Admitted = append(plan.Admitted, candidate.model.StorageKey)
-		if candidate.status.State == v1alpha1.NodeGroupModelEvicted {
-			plan.Restored = append(plan.Restored, candidate.model.StorageKey)
-		}
-		candidate.status.State, candidate.status.EvictionTime = v1alpha1.NodeGroupModelIdle, nil
-		candidate.setUse(now)
-		candidate.protected = true
-		used = usedBy(planned)
 	}
 
-	over := used.DeepCopy()
+	over := usedBy(planned)
 	over.Sub(limit)
-	if over.Sign() > 0 {
-		victims, _ := chooseVictims(over, planned, policy, nil)
+	if victims, ok := chooseVictims(over, planned, policy, evictable); ok {
 		for _, victim := range victims {
-			victim.evict(now)
+			victim.onNode = false
 			plan.Evicted = append(plan.Evicted, Eviction{StorageKey: victim.model.StorageKey})
 		}
 	}
 
-	plan.Models = make([]v1alpha1.NodeGroupModel, 0, len(planned))
 	for _, p := range planned {
-		plan.Models = append(plan.Models, p.status)
+		if !p.onNode {
+			continue
+		}
+		plan.Kept = append(plan.Kept, p.model.StorageKey)
+		if len(plan.Waiting) > 0 && !evictable(p) {
+			plan.Blocking = append(plan.Blocking, p.model.StorageKey)
+		}
 	}
 	plan.Used = usedBy(planned)
 	return plan
 }
 
-// wanted reports whether a model that is not on the nodes asks for room: a new model, or an evicted
-// one that a Pod waits for, a cache pins, or a cache created after the eviction asks for. The API
-// stores both times to the second, so a cache created in the second of the eviction asks for it too.
+// inUse reports whether a Pod on the node uses the model.
+func (p *plannedModel) inUse() bool {
+	return p.usage.InUse()
+}
+
+// wanted reports whether a model that the node does not hold asks for room on it: a Pod on the
+// node uses it, or a cache pins it.
 func (p *plannedModel) wanted() bool {
-	switch p.status.State {
-	case v1alpha1.NodeGroupModelPending:
-		return true
-	case v1alpha1.NodeGroupModelEvicted:
-		evicted := p.status.EvictionTime
-		return p.inUse || p.model.Pinned || (evicted != nil && !p.model.Requested.Time.Before(evicted.Time))
-	}
-	return false
-}
-
-// askedAt is when a model that wants room asked for it: now when a Pod waits for it or a cache pins
-// it, and otherwise when its newest cache was created. It takes room only from models asked for
-// before then, so that of two caches created together, which the webhook admits without seeing each
-// other, the one that comes second waits rather than evicting the first.
-func (p *plannedModel) askedAt(now metav1.Time) time.Time {
-	if p.inUse || p.model.Pinned {
-		return now.Time
-	}
-	return p.model.Requested.Time
-}
-
-// setUse sets the state of a model on the nodes from its use, and counts a use that starts.
-func (p *plannedModel) setUse(now metav1.Time) {
-	switch {
-	case p.inUse && p.status.State != v1alpha1.NodeGroupModelInUse:
-		p.status.UseCount++
-		p.status.State = v1alpha1.NodeGroupModelInUse
-	case !p.inUse && p.status.State == v1alpha1.NodeGroupModelInUse:
-		stopped := now
-		p.status.LastUsedTime = &stopped
-		p.status.State = v1alpha1.NodeGroupModelIdle
-	case !p.inUse:
-		p.status.State = v1alpha1.NodeGroupModelIdle
-	}
-}
-
-func (p *plannedModel) evict(now metav1.Time) {
-	evicted := now
-	p.status.State, p.status.EvictionTime = v1alpha1.NodeGroupModelEvicted, &evicted
-}
-
-// evictable reports whether the policy may evict the model now.
-func (p *plannedModel) evictable() bool {
-	return p.status.State == v1alpha1.NodeGroupModelIdle && !p.model.Pinned && !p.protected
+	return p.inUse() || p.model.Pinned
 }
 
 // chooseVictims returns the models to evict to free need, in the order of the policy, or false
-// when all of them together cannot. Only evictable models for which eligible, unless nil, is true
-// are victims. A victim that the others make unnecessary is left out.
-func chooseVictims(need resource.Quantity, planned []*plannedModel, policy v1alpha1.EvictionPolicy, eligible func(*plannedModel) bool) ([]*plannedModel, bool) {
+// when all the evictable ones together cannot. A victim that the others make unnecessary is left
+// out.
+func chooseVictims(need resource.Quantity, planned []*plannedModel, policy v1alpha1.EvictionPolicy, evictable func(*plannedModel) bool) ([]*plannedModel, bool) {
 	if need.Sign() <= 0 {
 		return nil, true
 	}
 	var order []*plannedModel
 	for _, p := range planned {
-		if p.evictable() && (eligible == nil || eligible(p)) {
+		if evictable(p) {
 			order = append(order, p)
 		}
 	}
@@ -320,7 +236,7 @@ func evictionOrder(policy v1alpha1.EvictionPolicy) func(a, b *plannedModel) int 
 	switch policy {
 	case v1alpha1.EvictionPolicyLeastFrequentlyUsed:
 		return func(a, b *plannedModel) int {
-			return cmp.Or(cmp.Compare(a.status.UseCount, b.status.UseCount), byRecency(a, b))
+			return cmp.Or(cmp.Compare(a.usage.UseCount, b.usage.UseCount), byRecency(a, b))
 		}
 	case v1alpha1.EvictionPolicyOldestFirst:
 		return func(a, b *plannedModel) int {
@@ -341,24 +257,39 @@ func byRecency(a, b *plannedModel) int {
 		cmp.Compare(a.model.StorageKey, b.model.StorageKey))
 }
 
-// lastUse is when a Pod last used the model, or when its newest cache was created if that is later.
+// lastUse is when a Pod on the node last used the model, or when its newest cache was created if
+// that is later.
 func (p *plannedModel) lastUse() time.Time {
 	last := p.model.Requested.Time
-	if used := p.status.LastUsedTime; used != nil && used.After(last) {
+	if used := p.usage.LastUsedTime; used != nil && used.After(last) {
 		last = used.Time
 	}
 	return last
 }
 
-// usedBy sums the sizes of the models on the nodes.
+// usedBy sums the sizes of the models on the node.
 func usedBy(planned []*plannedModel) resource.Quantity {
 	used := resource.Quantity{Format: resource.BinarySI}
 	for _, p := range planned {
-		if p.status.State.Present() {
+		if p.onNode {
 			used.Add(nonNegative(p.model.Size))
 		}
 	}
 	return used
+}
+
+// Describe names the models with these storage keys, with their sizes, in the order of their URIs,
+// for messages.
+func Describe(models []GroupModel, storageKeys []string) string {
+	names := make([]string, 0, len(storageKeys))
+	for _, key := range storageKeys {
+		if i := slices.IndexFunc(models, func(model GroupModel) bool { return model.StorageKey == key }); i >= 0 {
+			size := models[i].Size.DeepCopy()
+			names = append(names, models[i].SourceModelUri+" ("+size.String()+")")
+		}
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
 }
 
 // nonNegative counts the negative size of a cache created before ValidateModelSize as zero.

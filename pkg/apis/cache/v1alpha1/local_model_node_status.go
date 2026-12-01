@@ -16,9 +16,43 @@ limitations under the License.
 
 package v1alpha1
 
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 type LocalModelNodeStatus struct {
 	// Status of each local model
 	ModelStatus map[string]ModelStatus `json:"modelStatus,omitempty"`
+	// ModelUsage lists the model folders that Pods on the node use, or used while the model was on
+	// the node. The node agent writes it, and the controller places and evicts models with it.
+	// +optional
+	// +listType=map
+	// +listMapKey=storageKey
+	ModelUsage []ModelUsage `json:"modelUsage,omitempty"`
+	// UsageObservedTime is when the node agent last changed modelUsage, or started to report it. The
+	// controller evicts nothing from a node before it is set, since an older node agent does not
+	// report the Pods that use its models.
+	// +optional
+	UsageObservedTime *metav1.Time `json:"usageObservedTime,omitempty"`
+}
+
+// ModelUsage is how the Pods on a node use a model folder.
+type ModelUsage struct {
+	// StorageKey names the model folder.
+	StorageKey string `json:"storageKey"`
+	// Pods counts the Pods on the node that have not finished and mount the model, Pending ones
+	// included.
+	// +optional
+	Pods int32 `json:"pods,omitempty"`
+	// LastUsedTime is when the last Pod on the node that used the model stopped.
+	// +optional
+	LastUsedTime *metav1.Time `json:"lastUsedTime,omitempty"`
+	// UseCount counts the times a Pod on the node started to use the model while no other did.
+	// +optional
+	UseCount int64 `json:"useCount,omitempty"`
+}
+
+// InUse reports whether a Pod on the node uses the model.
+func (in *ModelUsage) InUse() bool {
+	return in.Pods > 0
 }
 
 // ModelStatus enum

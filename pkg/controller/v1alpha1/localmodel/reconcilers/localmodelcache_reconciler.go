@@ -250,7 +250,8 @@ func (c *LocalModelReconciler) requestsFor(ctx context.Context, include func(*v1
 	return requests
 }
 
-// Given a LocalModelNode object, reconcile all cluster-scoped LocalModelCache CRs that are referenced in it.
+// Given a LocalModelNode object, reconcile all cluster-scoped LocalModelCache CRs that are referenced in it,
+// and those of the models that Pods on the node use, which may wait for room there.
 func (c *LocalModelReconciler) localmodelNodeFunc(ctx context.Context, obj client.Object) []reconcile.Request {
 	localmodelNode := obj.(*v1alpha1.LocalModelNode)
 	requests := []reconcile.Request{}
@@ -263,6 +264,11 @@ func (c *LocalModelReconciler) localmodelNodeFunc(ctx context.Context, obj clien
 				},
 			})
 		}
+	}
+	if used := modelsInUse(localmodelNode); used.Len() > 0 {
+		requests = append(requests, c.requestsFor(ctx, func(model *v1alpha1.LocalModelCache) bool {
+			return used.Has(model.Spec.StorageKey())
+		})...)
 	}
 	return requests
 }

@@ -181,7 +181,7 @@ var _ = Describe("Download Jobs", func() {
 		Expect(container.Image).To(Equal("initializer"), "an empty image is the configured one")
 		Expect(container.Resources.Limits).To(HaveKey(corev1.ResourceMemory))
 		Expect(container.Args).To(Equal([]string{"s3://bucket/model", MountPath}))
-		Expect(container.VolumeMounts[0].SubPath).To(Equal("models/"+v1alpha1.GetStorageKey(model.SourceModelUri, nil)),
+		Expect(container.VolumeMounts[0].SubPath).To(Equal(".partial/"+v1alpha1.GetStorageKey(model.SourceModelUri, nil)),
 			"the folder is keyed by the URI of the cache")
 		env := map[string]corev1.EnvVar{}
 		for _, variable := range container.Env {
