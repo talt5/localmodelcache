@@ -18,6 +18,7 @@ package localmodel
 
 import (
 	"fmt"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -26,7 +27,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -142,6 +145,47 @@ var _ = Describe("Node groups that evict models", func() {
 		}
 	}
 
+	// afterTheSecondOf waits until the second in which the object was created has passed. A model
+	// takes room only from models cached in an earlier second.
+	afterTheSecondOf := func(ctx SpecContext, obj client.Object) {
+		GinkgoHelper()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+		next := obj.GetCreationTimestamp().Add(time.Second)
+		Eventually(func() bool { return time.Now().After(next) }, 2*time.Second, 10*time.Millisecond).Should(BeTrue())
+	}
+	// record watches the LocalModelNode of a node, and returns the models of each version of it since.
+	record := func(ctx SpecContext, node string) func() [][]string {
+		GinkgoHelper()
+		watcher, err := client.NewWithWatch(cfg, client.Options{Scheme: testScheme})
+		Expect(err).NotTo(HaveOccurred())
+		events, err := watcher.Watch(ctx, &v1alpha1.LocalModelNodeList{}, client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("metadata.name", node)})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(events.Stop)
+		var lock sync.Mutex
+		versions := [][]string{}
+		go func() {
+			defer GinkgoRecover()
+			for event := range events.ResultChan() {
+				localModelNode, ok := event.Object.(*v1alpha1.LocalModelNode)
+				if !ok || (event.Type != watch.Added && event.Type != watch.Modified) {
+					continue
+				}
+				names := []string{}
+				for i := range localModelNode.Spec.LocalModels {
+					names = append(names, localModelNode.Spec.LocalModels[i].GetStatusKey())
+				}
+				lock.Lock()
+				versions = append(versions, names)
+				lock.Unlock()
+			}
+		}()
+		return func() [][]string {
+			lock.Lock()
+			defer lock.Unlock()
+			return append([][]string{}, versions...)
+		}
+	}
+
 	It("Should default to policy None and report the used space", func(ctx SpecContext) {
 		group, worker, namespace := unique("default"), unique("worker"), unique("ns")
 		create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})
@@ -178,6 +222,7 @@ var _ = Describe("Node groups that evict models", func() {
 		Eventually(stateOf(ctx, group, used), timeout, interval).Should(Equal(v1alpha1.NodeGroupModelInUse))
 		Eventually(stateOf(ctx, group, idle), timeout, interval).Should(Equal(v1alpha1.NodeGroupModelIdle))
 
+		afterTheSecondOf(ctx, used)
 		added := namespaceCache(namespace, "added", group)
 		create(ctx, added)
 		Eventually(held(ctx, worker), timeout, interval).Should(Equal([]string{namespace + "/added", namespace + "/pinned", namespace + "/used"}),
@@ -191,5 +236,108 @@ var _ = Describe("Node groups that evict models", func() {
 			"a Pod that mounts the evicted model brings it back, in place of the model nothing uses")
 		Expect(stateOf(ctx, group, added)()).To(Equal(v1alpha1.NodeGroupModelEvicted))
 		Eventually(nodesOf(ctx, idle), timeout, interval).Should(Equal(map[string]v1alpha1.NodeStatus{worker: v1alpha1.NodeDownloadPending}))
+	})
+
+	It("Should place a new model only once the model it replaces left the node", func(ctx SpecContext) {
+		group, worker, namespace := unique("swap"), unique("worker"), unique("ns")
+		create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})
+		create(ctx, nodeGroup(group, "2Gi", &v1alpha1.LocalModelEviction{Policy: v1alpha1.EvictionPolicyLeastRecentlyUsed}))
+		create(ctx, node(worker, group))
+		first, second := namespaceCache(namespace, "first", group), namespaceCache(namespace, "second", group)
+		create(ctx, first)
+		Eventually(stateOf(ctx, group, first), timeout, interval).Should(Equal(v1alpha1.NodeGroupModelIdle))
+		create(ctx, second)
+		Eventually(held(ctx, worker), timeout, interval).Should(Equal([]string{namespace + "/first", namespace + "/second"}))
+
+		versions := record(ctx, worker)
+		afterTheSecondOf(ctx, second)
+		third := namespaceCache(namespace, "third", group)
+		create(ctx, third)
+		// first and second tie on recency when they were created in the same second.
+		Eventually(held(ctx, worker), timeout, interval).Should(And(HaveLen(2), ContainElement(namespace+"/third")))
+		Expect(versions()).NotTo(ContainElement(HaveLen(3)), "the node never holds the new model next to the one it replaces")
+	})
+
+	It("Should keep a model that waits for room off the nodes", func(ctx SpecContext) {
+		group, worker, namespace := unique("full"), unique("worker"), unique("ns")
+		create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})
+		create(ctx, nodeGroup(group, "2Gi", &v1alpha1.LocalModelEviction{Policy: v1alpha1.EvictionPolicyLeastRecentlyUsed}))
+		create(ctx, node(worker, group))
+		used, pinned := namespaceCache(namespace, "used", group), namespaceCache(namespace, "pinned", group)
+		pinned.Labels = map[string]string{constants.PinnedLabelKey: constants.PinnedLabelValue}
+		create(ctx, used)
+		create(ctx, pinned)
+		create(ctx, pod(used, group))
+		Eventually(stateOf(ctx, group, used), timeout, interval).Should(Equal(v1alpha1.NodeGroupModelInUse))
+		Eventually(held(ctx, worker), timeout, interval).Should(Equal([]string{namespace + "/pinned", namespace + "/used"}))
+
+		versions := record(ctx, worker)
+		waiting := namespaceCache(namespace, "waiting", group)
+		create(ctx, waiting)
+		Eventually(stateOf(ctx, group, waiting), timeout, interval).Should(Equal(v1alpha1.NodeGroupModelPending))
+		Consistently(held(ctx, worker), 2*usageCheckInterval, interval).Should(Equal([]string{namespace + "/pinned", namespace + "/used"}))
+		Expect(versions()).NotTo(ContainElement(ContainElement(namespace+"/waiting")), "the model that waits is never placed")
+	})
+
+	It("Should make the second of two caches created together wait for room", func(ctx SpecContext) {
+		group, worker, namespace := unique("race"), unique("worker"), unique("ns")
+		create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})
+		create(ctx, nodeGroup(group, "2Gi", &v1alpha1.LocalModelEviction{Policy: v1alpha1.EvictionPolicyLeastRecentlyUsed}))
+		create(ctx, node(worker, group))
+		used := namespaceCache(namespace, "used", group)
+		create(ctx, used)
+		create(ctx, pod(used, group))
+		Eventually(stateOf(ctx, group, used), timeout, interval).Should(Equal(v1alpha1.NodeGroupModelInUse))
+
+		versions := record(ctx, worker)
+		// Both in one second, as when the webhook admits them without seeing each other.
+		Eventually(func() int { return time.Now().Nanosecond() }, 2*time.Second, time.Millisecond).Should(BeNumerically("<", int(200*time.Millisecond)))
+		first, second := namespaceCache(namespace, "first", group), namespaceCache(namespace, "second", group)
+		create(ctx, first)
+		create(ctx, second)
+		Expect(first.CreationTimestamp).To(Equal(second.CreationTimestamp), "the caches were created in the same second")
+
+		states := func() []v1alpha1.NodeGroupModelState {
+			return []v1alpha1.NodeGroupModelState{stateOf(ctx, group, first)(), stateOf(ctx, group, second)()}
+		}
+		Eventually(states, timeout, interval).Should(ConsistOf(v1alpha1.NodeGroupModelIdle, v1alpha1.NodeGroupModelPending))
+		Consistently(states, 2*usageCheckInterval, interval).Should(ConsistOf(v1alpha1.NodeGroupModelIdle, v1alpha1.NodeGroupModelPending),
+			"neither evicts the other")
+		Eventually(held(ctx, worker), timeout, interval).Should(HaveLen(2))
+		for _, version := range versions() {
+			Expect(version).NotTo(ContainElements(namespace+"/first", namespace+"/second"), "the node never holds both: %v", versions())
+		}
+	})
+
+	It("Should count the models on the nodes when eviction is turned on", func(ctx SpecContext) {
+		group, worker, namespace := unique("on"), unique("worker"), unique("ns")
+		create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})
+		created := nodeGroup(group, "2Gi", nil)
+		create(ctx, created)
+		create(ctx, node(worker, group))
+		caches := []*v1alpha1.LocalModelNamespaceCache{
+			namespaceCache(namespace, "one", group), namespaceCache(namespace, "two", group), namespaceCache(namespace, "three", group),
+		}
+		for _, cache := range caches {
+			create(ctx, cache)
+		}
+		Eventually(held(ctx, worker), timeout, interval).Should(HaveLen(3), "without eviction the node holds every model")
+
+		versions := record(ctx, worker)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(created), created)).To(Succeed())
+		created.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: v1alpha1.EvictionPolicyLeastRecentlyUsed}
+		Expect(k8sClient.Update(ctx, created)).To(Succeed())
+		Eventually(held(ctx, worker), timeout, interval).Should(HaveLen(2), "one model leaves to bring the group within its limit")
+		Eventually(func(g Gomega) {
+			states := make([]v1alpha1.NodeGroupModelState, 0, len(caches))
+			for _, cache := range caches {
+				states = append(states, stateOf(ctx, group, cache)())
+			}
+			g.Expect(states).To(ConsistOf(v1alpha1.NodeGroupModelEvicted, v1alpha1.NodeGroupModelIdle, v1alpha1.NodeGroupModelIdle))
+		}, timeout, interval).Should(Succeed())
+		Consistently(held(ctx, worker), 2*usageCheckInterval, interval).Should(HaveLen(2))
+		for _, version := range versions() {
+			Expect(len(version)).To(BeNumerically(">=", 2), "the models stay on the node until the group counted them: %v", versions())
+		}
 	})
 })

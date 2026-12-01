@@ -106,7 +106,7 @@ func (r *NodeGroupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 // plan decides which models of a group that evicts models are on its nodes, with the Pods that use
-// them now.
+// them now and the models that the nodes hold.
 func (r *NodeGroupReconciler) plan(ctx context.Context, nodeGroup *v1alpha1.LocalModelNodeGroup, models []localmodelcache.GroupModel) (*localmodelcache.Plan, error) {
 	keys := sets.New[string]()
 	for i := range models {
@@ -120,8 +120,12 @@ func (r *NodeGroupReconciler) plan(ctx context.Context, nodeGroup *v1alpha1.Loca
 	if err != nil {
 		return nil, err
 	}
+	onNodes, err := localmodelcache.ModelsOnNodes(ctx, r.Client, nodeGroup.Name)
+	if err != nil {
+		return nil, err
+	}
 	plan := localmodelcache.PlanGroup(nodeGroup.Spec.StorageLimit, nodeGroup.Spec.GetEvictionPolicy(), models,
-		nodeGroup.Status.Models, inUse, metav1.NewTime(r.clock().Now()))
+		nodeGroup.Status.Models, inUse, onNodes, metav1.NewTime(r.clock().Now()))
 	for _, eviction := range plan.Evicted {
 		r.Log.Info("Evicting model", "nodeGroup", nodeGroup.Name, "storageKey", eviction.StorageKey, "for", eviction.For)
 	}
@@ -180,7 +184,8 @@ func (r *NodeGroupReconciler) recordWaiting(nodeGroup *v1alpha1.LocalModelNodeGr
 	limit := nodeGroup.Spec.StorageLimit.DeepCopy()
 	for _, key := range plan.Waiting {
 		r.record(nodeGroup, cachesOf(key, models, caches), corev1.EventTypeWarning, "WaitingForSpace", "Admit",
-			"No room on LocalModelNodeGroup %s: the models in use or pinned leave too little of its storageLimit %s", nodeGroup.Name, limit.String())
+			"No room on LocalModelNodeGroup %s within its storageLimit %s: its other models are in use, pinned, no older than this one, or got the room first",
+			nodeGroup.Name, limit.String())
 	}
 }
 

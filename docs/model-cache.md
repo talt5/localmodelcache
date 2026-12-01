@@ -81,9 +81,11 @@ The other policies break ties by recency. A model is in use while a Pod that has
 PersistentVolume of your own of the model's folder. Models in use are never evicted, and neither
 are the models of caches labelled `local.cache.ai/pinned: "true"`. Only the models needed go: when
 the policy takes a small model and then a large one that makes enough room alone, the small one
-stays. When evicting every other model would still leave no room, the cache is refused, and the
-error lists the models in use or pinned. A cache that fits after evicting is accepted with a warning
-that names the models to evict.
+stays. A new model takes room only from models cached before it, so of two caches created in the
+same second the second one waits as `Pending` until room frees. A model that a Pod waits for, or
+that is pinned, can take room from any idle model. When evicting would still leave no room, the
+cache is refused, and the error lists the models in use, pinned or waiting before it. A cache that
+fits after evicting is accepted with a warning that names the models to evict.
 
 An evicted model leaves every node of the group, and the node agent deletes its folder. Its caches
 and their claims stay. Their `status.nodeStatus` shows `NodeEvicted` for those nodes, and they get an

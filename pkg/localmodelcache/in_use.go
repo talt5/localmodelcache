@@ -110,6 +110,24 @@ func ModelsInUse(ctx context.Context, cached, live client.Reader, group *v1alpha
 	return inUse, nil
 }
 
+// ModelsOnNodes returns the storage keys of the models that the LocalModelNodes list for the node
+// group: those on its nodes, or being downloaded to them.
+func ModelsOnNodes(ctx context.Context, reader client.Reader, nodeGroup string) (sets.Set[string], error) {
+	nodes := &v1alpha1.LocalModelNodeList{}
+	if err := reader.List(ctx, nodes); err != nil {
+		return nil, err
+	}
+	keys := sets.New[string]()
+	for i := range nodes.Items {
+		for j := range nodes.Items[i].Spec.LocalModels {
+			if model := &nodes.Items[i].Spec.LocalModels[j]; model.NodeGroup == nodeGroup {
+				keys.Insert(model.StorageKey())
+			}
+		}
+	}
+	return keys, nil
+}
+
 // modelFolder returns the storage key of the model folder that a node path is, or is inside of,
 // below the node path of a group.
 func modelFolder(nodePath, root string) (string, bool) {

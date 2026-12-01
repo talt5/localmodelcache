@@ -18,6 +18,7 @@ package localmodelcache
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -167,6 +168,7 @@ func TestCheckStorageLimitWithEviction(t *testing.T) {
 		"a model can grow into the room it has":       {uid: "uid-a", old: func() *CacheUsage { _, old := stored("a", "hf://a", "4Gi", "uid-a"); return old }(), usage: usage("a", "hf://a", "6Gi")},
 		"a model cannot grow past the models in use":  {uid: "uid-a", old: func() *CacheUsage { _, old := stored("a", "hf://a", "4Gi", "uid-a"); return old }(), usage: usage("a", "hf://a", "7Gi"), wantErr: "no room for hf://a (7Gi) within its storageLimit 10Gi"},
 		"policy None refuses as before":               {policy: v1alpha1.EvictionPolicyNone, usage: usage("c", "hf://c", "4Gi"), wantErr: "exceeds its storageLimit 10Gi"},
+		"a model larger than the limit never fits":    {usage: usage("c", "hf://c", "12Gi"), wantErr: "LocalModelNodeGroup lru cannot hold hf://c (12Gi), which is larger than its storageLimit 10Gi"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -209,7 +211,108 @@ func TestCheckStorageLimitBeforeTheFirstCount(t *testing.T) {
 		}},
 	).Build()
 	usage := CacheUsage{SourceModelUri: "hf://c", StorageKey: v1alpha1.GetStorageKey("hf://c", nil), ModelSize: resource.MustParse("8Gi"), NodeGroups: []string{"largest"}}
+
+	// The models on the nodes are those that the LocalModelNodes list for the group.
+	require.NoError(t, reader.Create(t.Context(), &v1alpha1.LocalModelNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "worker"},
+		Spec: v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{
+			{ModelName: "a", SourceModelUri: "hf://a", NodeGroup: "largest"},
+			{ModelName: "b", SourceModelUri: "hf://b", NodeGroup: "largest"},
+		}},
+	}))
 	warnings, err := CheckStorageLimit(t.Context(), reader, reader, "", nil, usage)
 	require.NoError(t, err, "the largest model is the new one, which must not be evicted for itself")
 	require.Equal(t, []string{"LocalModelNodeGroup largest evicts hf://a (4Gi) to make room (policy LargestFirst)"}, warnings)
+}
+
+// The models of caches that the nodes do not hold yet wait for room in the order of their caches.
+func TestCheckStorageLimitNamesTheModelsThatWaitedBefore(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	group := nodeGroupAt("largest", "/mnt/models")
+	group.Spec.StorageLimit = resource.MustParse("10Gi")
+	group.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: v1alpha1.EvictionPolicyLargestFirst}
+	created := metav1.NewTime(evictionEpoch)
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&group,
+		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "uid-a", CreationTimestamp: created}, Spec: v1alpha1.LocalModelCacheSpec{
+			SourceModelUri: "hf://a", ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"largest"},
+		}},
+		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "b", UID: "uid-b", CreationTimestamp: created}, Spec: v1alpha1.LocalModelCacheSpec{
+			SourceModelUri: "hf://b", ModelSize: resource.MustParse("2Gi"), NodeGroups: []string{"largest"},
+		}},
+	).Build()
+	usage := CacheUsage{SourceModelUri: "hf://c", StorageKey: v1alpha1.GetStorageKey("hf://c", nil), ModelSize: resource.MustParse("8Gi"), NodeGroups: []string{"largest"}}
+	_, err := CheckStorageLimit(t.Context(), reader, reader, "", nil, usage)
+	require.EqualError(t, err, "LocalModelNodeGroup largest has no room for hf://c (8Gi) within its storageLimit 10Gi, even after evicting every model "+
+		"cached before it that no Pod uses and no cache pins. Models that waited for room before it: hf://a (4Gi), hf://b (2Gi)")
+}
+
+// Caches created in the same second are admitted without seeing each other, so neither evicts the
+// other.
+func TestCheckStorageLimitCachesOfTheSameSecond(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	key := func(uri string) string { return v1alpha1.GetStorageKey(uri, nil) }
+	group := nodeGroupAt("lru", "/mnt/models")
+	group.Spec.StorageLimit = resource.MustParse("8Gi")
+	group.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: v1alpha1.EvictionPolicyLeastRecentlyUsed}
+	group.Status.Models = []v1alpha1.NodeGroupModel{
+		modelState(key("hf://a"), "4Gi", v1alpha1.NodeGroupModelInUse),
+		modelState(key("hf://f"), "4Gi", v1alpha1.NodeGroupModelIdle),
+	}
+	earlier, now := metav1.NewTime(evictionEpoch), metav1.NewTime(evictionEpoch.Add(time.Hour))
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&group,
+		&v1alpha1.LocalModelNamespaceCache{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", UID: "uid-a", CreationTimestamp: earlier}, Spec: v1alpha1.LocalModelNamespaceCacheSpec{
+			SourceModelUri: "hf://a", ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"lru"},
+		}},
+		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "f", UID: "uid-f", CreationTimestamp: now}, Spec: v1alpha1.LocalModelCacheSpec{
+			SourceModelUri: "hf://f", ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"lru"},
+		}},
+		volumeAt("a-lru-ns", "/mnt/models/models/"+key("hf://a"), affinityOf("lru"), "ns", "a-lru"),
+		podMounting("ns", "vllm", "a-lru", corev1.PodRunning),
+	).Build()
+	usage := CacheUsage{SourceModelUri: "hf://e", StorageKey: key("hf://e"), ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"lru"}, Created: now}
+	_, err := CheckStorageLimit(t.Context(), reader, reader, "", nil, usage)
+	require.EqualError(t, err, "LocalModelNodeGroup lru has no room for hf://e (4Gi) within its storageLimit 8Gi, even after evicting every model "+
+		"cached before it that no Pod uses and no cache pins. In use or pinned: hf://a (4Gi)")
+
+	usage.Created = metav1.NewTime(now.Add(time.Second))
+	warnings, err := CheckStorageLimit(t.Context(), reader, reader, "", nil, usage)
+	require.NoError(t, err, "a second later f was cached before e")
+	require.Equal(t, []string{"LocalModelNodeGroup lru evicts hf://f (4Gi) to make room (policy LeastRecentlyUsed)"}, warnings)
+}
+
+// A cache that is being deleted has left the nodes already.
+func TestCheckStorageLimitIgnoresCachesBeingDeleted(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	created, deleted := metav1.NewTime(evictionEpoch), metav1.NewTime(evictionEpoch.Add(time.Hour))
+	for policy, models := range map[v1alpha1.EvictionPolicy][]v1alpha1.NodeGroupModel{
+		v1alpha1.EvictionPolicyNone: nil,
+		// The controller no longer lists the model of the cache that is being deleted.
+		v1alpha1.EvictionPolicyLeastRecentlyUsed: {modelState(v1alpha1.GetStorageKey("hf://a", nil), "4Gi", v1alpha1.NodeGroupModelIdle)},
+	} {
+		t.Run(string(policy), func(t *testing.T) {
+			group := nodeGroupAt("gpu", "/mnt/models")
+			group.Spec.StorageLimit = resource.MustParse("10Gi")
+			group.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: policy}
+			group.Status.Models = models
+			reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&group,
+				&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "uid-a", CreationTimestamp: created}, Spec: v1alpha1.LocalModelCacheSpec{
+					SourceModelUri: "hf://a", ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"gpu"},
+				}},
+				&v1alpha1.LocalModelCache{
+					ObjectMeta: metav1.ObjectMeta{Name: "d", UID: "uid-d", CreationTimestamp: created, DeletionTimestamp: &deleted, Finalizers: []string{"foregroundDeletion"}},
+					Spec:       v1alpha1.LocalModelCacheSpec{SourceModelUri: "hf://d", ModelSize: resource.MustParse("8Gi"), NodeGroups: []string{"gpu"}},
+				},
+			).Build()
+			usage := CacheUsage{SourceModelUri: "hf://e", StorageKey: v1alpha1.GetStorageKey("hf://e", nil), ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"gpu"}}
+			warnings, err := CheckStorageLimit(t.Context(), reader, reader, "", nil, usage)
+			require.NoError(t, err, "a and e fit in 10Gi")
+			require.Empty(t, warnings)
+		})
+	}
 }

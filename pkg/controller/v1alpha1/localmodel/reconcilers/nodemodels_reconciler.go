@@ -79,11 +79,11 @@ func (c *NodeModelsReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	absent := make(map[string]map[string]v1alpha1.NodeGroupModelState, len(nodeGroups.Items))
+	placements := make(map[string]placement, len(nodeGroups.Items))
 	for i := range nodeGroups.Items {
-		absent[nodeGroups.Items[i].Name] = nodeGroups.Items[i].AbsentModels()
+		placements[nodeGroups.Items[i].Name] = placementOf(&nodeGroups.Items[i])
 	}
-	models := modelsForNode(matchingNodeGroups(c.Log, nodeGroups.Items, node), caches, localModelNode.Spec.LocalModels, absent)
+	models := modelsForNode(matchingNodeGroups(c.Log, nodeGroups.Items, node), caches, localModelNode.Spec.LocalModels, placements)
 
 	if !exists {
 		if len(models) == 0 {
@@ -117,28 +117,26 @@ func (c *NodeModelsReconciler) deleteForRemovedNode(ctx context.Context, localMo
 }
 
 // modelsForNode returns the models a node must hold, given the node groups it is in and the
-// models it holds now. absent maps each group to the models it keeps off its nodes: those it
-// evicted, and those that wait for room.
+// models it holds now. placements are what the node groups decide about the models of their caches.
 //
 // A node that left a node group, for example because its label was removed, keeps the models it
 // already has until their cache is deleted or no longer names the group: Pods that started
 // before may still read the files.
-func modelsForNode(nodeGroups sets.Set[string], caches []LocalModelParams, current []v1alpha1.LocalModelInfo, absent map[string]map[string]v1alpha1.NodeGroupModelState) []v1alpha1.LocalModelInfo {
+func modelsForNode(nodeGroups sets.Set[string], caches []LocalModelParams, current []v1alpha1.LocalModelInfo, placements map[string]placement) []v1alpha1.LocalModelInfo {
 	held := make(map[types.NamespacedName]string, len(current))
+	onNode := sets.New[string]()
 	for i := range current {
 		held[types.NamespacedName{Namespace: current[i].Namespace, Name: current[i].ModelName}] = current[i].NodeGroup
+		onNode.Insert(current[i].StorageKey())
 	}
 	// Never nil: the API requires the list to be present.
 	models := []v1alpha1.LocalModelInfo{}
 	for _, cache := range caches {
 		storageKey := cache.storageKey()
-		present := func(group string) bool {
-			_, gone := absent[group][storageKey]
-			return !gone
-		}
-		index := slices.IndexFunc(cache.NodeGroups, func(group string) bool { return nodeGroups.Has(group) && present(group) })
+		places := func(group string) bool { return placements[group].places(storageKey, onNode.Has(storageKey)) }
+		index := slices.IndexFunc(cache.NodeGroups, func(group string) bool { return nodeGroups.Has(group) && places(group) })
 		if index < 0 {
-			if group, ok := held[cache.key()]; ok && present(group) {
+			if group, ok := held[cache.key()]; ok && places(group) {
 				index = slices.Index(cache.NodeGroups, group)
 			}
 		}
@@ -147,6 +145,34 @@ func modelsForNode(nodeGroups sets.Set[string], caches []LocalModelParams, curre
 		}
 	}
 	return models
+}
+
+// placement is what a node group decides about the models of its caches.
+type placement struct {
+	// evicts is false while the eviction policy is None: the group places every model.
+	evicts bool
+	// residency is where the status keeps each model that it lists.
+	residency map[string]v1alpha1.NodeGroupModelState
+}
+
+func placementOf(nodeGroup *v1alpha1.LocalModelNodeGroup) placement {
+	return placement{evicts: nodeGroup.Spec.Evicts(), residency: residency(nodeGroup)}
+}
+
+// places reports whether the group places a model on a node, which holds it now or not. A group
+// that evicts places the models its status lists as InUse or Idle, and keeps the Evicted and
+// Pending ones off. A model that the status does not list yet stays where it is: on a node that
+// holds it, so that a lost status never empties the nodes, and off the others until the
+// NodeGroupReconciler admits it, so that it does not take the room of the models it evicts.
+func (p placement) places(storageKey string, held bool) bool {
+	if !p.evicts {
+		return true
+	}
+	state, listed := p.residency[storageKey]
+	if !listed {
+		return held
+	}
+	return state.Present()
 }
 
 // matchingNodeGroups returns the names of the node groups the node is in. A node group with an

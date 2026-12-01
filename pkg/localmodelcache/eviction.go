@@ -93,6 +93,9 @@ type Plan struct {
 	Used resource.Quantity
 	// Evicted are the models that leave the nodes now.
 	Evicted []Eviction
+	// Admitted are the models that get room now, in the order they got it: new ones, and evicted
+	// ones that come back.
+	Admitted []string
 	// Restored are the evicted models that come back now.
 	Restored []string
 	// Waiting are the models that want room and did not get it.
@@ -135,21 +138,22 @@ type plannedModel struct {
 
 // PlanGroup decides which models of a node group that evicts models are on its nodes.
 //
-// models are those of the group's caches, previous is the group's status.models and inUse the
-// storage keys that Pods use now. A model that previous does not know is new and waits for room,
-// except in the first round, when previous is empty: the models are on the nodes already.
+// models are those of the group's caches, previous is the group's status.models, inUse the storage
+// keys that Pods use now, and onNodes those that the LocalModelNodes list for the group. A model
+// that previous does not list is on the nodes if they hold it, as when eviction was just turned on
+// or the status was lost. Otherwise it is new, and waits for room.
 //
 // It counts the uses, then admits the models that want room: those Pods wait for, the pinned ones,
 // then by the creation time of their newest cache those that wait and the evicted ones that a newer
-// cache asks for. Each takes the room it needs from Idle models that no cache pins, in the order of
-// the policy, or waits. A group over its storageLimit, which was lowered or which a model outgrew,
-// evicts until it fits. Nothing is evicted when that is not enough.
-func PlanGroup(limit resource.Quantity, policy v1alpha1.EvictionPolicy, models []GroupModel, previous []v1alpha1.NodeGroupModel, inUse sets.Set[string], now metav1.Time) Plan {
+// cache asks for. Each takes the room it needs from Idle models that no cache pins and that were
+// asked for before it, in the order of the policy, or waits. A group over its storageLimit, which
+// was lowered or which a model outgrew, evicts until it fits. Nothing is evicted when that is not
+// enough.
+func PlanGroup(limit resource.Quantity, policy v1alpha1.EvictionPolicy, models []GroupModel, previous []v1alpha1.NodeGroupModel, inUse, onNodes sets.Set[string], now metav1.Time) Plan {
 	known := make(map[string]*v1alpha1.NodeGroupModel, len(previous))
 	for i := range previous {
 		known[previous[i].StorageKey] = &previous[i]
 	}
-	first := len(previous) == 0
 
 	planned := make([]*plannedModel, 0, len(models))
 	var candidates []*plannedModel
@@ -159,7 +163,7 @@ func PlanGroup(limit resource.Quantity, policy v1alpha1.EvictionPolicy, models [
 		case ok:
 			p.status = *old.DeepCopy()
 			p.protected = old.State.Present() && compareSizes(model.Size, old.Size) > 0
-		case first:
+		case onNodes.Has(model.StorageKey):
 			p.status.State = v1alpha1.NodeGroupModelIdle
 		default:
 			p.status.State = v1alpha1.NodeGroupModelPending
@@ -185,7 +189,8 @@ func PlanGroup(limit resource.Quantity, policy v1alpha1.EvictionPolicy, models [
 		need := used.DeepCopy()
 		need.Add(nonNegative(candidate.model.Size))
 		need.Sub(limit)
-		victims, ok := chooseVictims(need, planned, policy)
+		asked := candidate.askedAt(now)
+		victims, ok := chooseVictims(need, planned, policy, func(p *plannedModel) bool { return p.model.Requested.Time.Before(asked) })
 		if !ok {
 			plan.Waiting = append(plan.Waiting, candidate.model.StorageKey)
 			continue
@@ -194,6 +199,7 @@ func PlanGroup(limit resource.Quantity, policy v1alpha1.EvictionPolicy, models [
 			victim.evict(now)
 			plan.Evicted = append(plan.Evicted, Eviction{StorageKey: victim.model.StorageKey, For: candidate.model.StorageKey})
 		}
+		plan.Admitted = append(plan.Admitted, candidate.model.StorageKey)
 		if candidate.status.State == v1alpha1.NodeGroupModelEvicted {
 			plan.Restored = append(plan.Restored, candidate.model.StorageKey)
 		}
@@ -206,7 +212,7 @@ func PlanGroup(limit resource.Quantity, policy v1alpha1.EvictionPolicy, models [
 	over := used.DeepCopy()
 	over.Sub(limit)
 	if over.Sign() > 0 {
-		victims, _ := chooseVictims(over, planned, policy)
+		victims, _ := chooseVictims(over, planned, policy, nil)
 		for _, victim := range victims {
 			victim.evict(now)
 			plan.Evicted = append(plan.Evicted, Eviction{StorageKey: victim.model.StorageKey})
@@ -222,16 +228,28 @@ func PlanGroup(limit resource.Quantity, policy v1alpha1.EvictionPolicy, models [
 }
 
 // wanted reports whether a model that is not on the nodes asks for room: a new model, or an evicted
-// one that a Pod waits for, a cache pins, or a cache created after the eviction asks for.
+// one that a Pod waits for, a cache pins, or a cache created after the eviction asks for. The API
+// stores both times to the second, so a cache created in the second of the eviction asks for it too.
 func (p *plannedModel) wanted() bool {
 	switch p.status.State {
 	case v1alpha1.NodeGroupModelPending:
 		return true
 	case v1alpha1.NodeGroupModelEvicted:
 		evicted := p.status.EvictionTime
-		return p.inUse || p.model.Pinned || (evicted != nil && p.model.Requested.After(evicted.Time))
+		return p.inUse || p.model.Pinned || (evicted != nil && !p.model.Requested.Time.Before(evicted.Time))
 	}
 	return false
+}
+
+// askedAt is when a model that wants room asked for it: now when a Pod waits for it or a cache pins
+// it, and otherwise when its newest cache was created. It takes room only from models asked for
+// before then, so that of two caches created together, which the webhook admits without seeing each
+// other, the one that comes second waits rather than evicting the first.
+func (p *plannedModel) askedAt(now metav1.Time) time.Time {
+	if p.inUse || p.model.Pinned {
+		return now.Time
+	}
+	return p.model.Requested.Time
 }
 
 // setUse sets the state of a model on the nodes from its use, and counts a use that starts.
@@ -260,14 +278,15 @@ func (p *plannedModel) evictable() bool {
 }
 
 // chooseVictims returns the models to evict to free need, in the order of the policy, or false
-// when all of them together cannot. A victim that the others make unnecessary is left out.
-func chooseVictims(need resource.Quantity, planned []*plannedModel, policy v1alpha1.EvictionPolicy) ([]*plannedModel, bool) {
+// when all of them together cannot. Only evictable models for which eligible, unless nil, is true
+// are victims. A victim that the others make unnecessary is left out.
+func chooseVictims(need resource.Quantity, planned []*plannedModel, policy v1alpha1.EvictionPolicy, eligible func(*plannedModel) bool) ([]*plannedModel, bool) {
 	if need.Sign() <= 0 {
 		return nil, true
 	}
 	var order []*plannedModel
 	for _, p := range planned {
-		if p.evictable() {
+		if p.evictable() && (eligible == nil || eligible(p)) {
 			order = append(order, p)
 		}
 	}

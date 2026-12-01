@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -142,4 +143,24 @@ func TestNodePath(t *testing.T) {
 	require.Equal(t, "/mnt/models", NodePath(corev1.PersistentVolumeSource{Local: &corev1.LocalVolumeSource{Path: "/mnt/models/"}}))
 	require.Equal(t, "/var/mnt/models", NodePath(corev1.PersistentVolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/var/mnt//models"}}))
 	require.Empty(t, NodePath(corev1.PersistentVolumeSource{NFS: &corev1.NFSVolumeSource{Path: "/models"}}))
+}
+
+func TestModelsOnNodes(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	params := &v1alpha1.LocalModelStorageSpec{StorageKey: ptr.To("key")}
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&v1alpha1.LocalModelNode{ObjectMeta: metav1.ObjectMeta{Name: "one"}, Spec: v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{
+			{ModelName: "a", SourceModelUri: "hf://a", NodeGroup: "gpu"},
+			{ModelName: "b", SourceModelUri: "hf://b", NodeGroup: "cpu"},
+		}}},
+		&v1alpha1.LocalModelNode{ObjectMeta: metav1.ObjectMeta{Name: "two"}, Spec: v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{
+			{Namespace: "team", ModelName: "a", SourceModelUri: "hf://a", NodeGroup: "gpu"},
+			{ModelName: "c", SourceModelUri: "hf://c", NodeGroup: "gpu", Storage: params},
+		}}},
+	).Build()
+	got, err := ModelsOnNodes(t.Context(), reader, "gpu")
+	require.NoError(t, err)
+	require.Equal(t, sets.New(v1alpha1.GetStorageKey("hf://a", nil), v1alpha1.GetStorageKey("hf://c", params)), got,
+		"the models that the LocalModelNodes list for the group, by folder")
 }
