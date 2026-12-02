@@ -101,7 +101,7 @@ kubectl get events -n inference --field-selector reason=FailedMount
 ```
 
 While the model downloads, the Pod's events say
-`hostPath type check failed: /mnt/models/models/<storage key> is not a directory`. That is expected:
+`hostPath type check failed: <hostPath>/models/<storage key> is not a directory`. That is expected:
 the model's folder appears only once the download is complete, so the Pod never reads half a model.
 
 Follow the download:
@@ -121,6 +121,7 @@ minutes later. If it waits longer, see
 
 ```sh
 kubectl port-forward -n inference deployment/qwen3 8000:8000
+# In another terminal:
 curl -s localhost:8000/v1/models
 ```
 
