@@ -18,11 +18,14 @@ package localmodelnode
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -43,6 +46,22 @@ var (
 	fsMock    *mockFileSystem
 )
 
+// deniedClaims holds the claims, as namespace/name, that the node agent of the suite may not read.
+var deniedClaims sync.Map
+
+// claimDenyingReader refuses to read the claims in deniedClaims, as for a node agent without the
+// RBAC to read them.
+type claimDenyingReader struct{ client.Reader }
+
+func (r claimDenyingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+		if _, denied := deniedClaims.Load(key.String()); denied {
+			return apierrors.NewForbidden(corev1.Resource("persistentvolumeclaims"), key.Name, errors.New("denied by the spec"))
+		}
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
 func TestAPIs(t *testing.T) {
 	RegisterFailHandler(Fail)
 
@@ -61,6 +80,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 		return (&LocalModelNodeReconciler{
 			Client:    mgr.GetClient(),
+			APIReader: claimDenyingReader{Reader: mgr.GetAPIReader()},
 			Clientset: clientset,
 			Scheme:    mgr.GetScheme(),
 			Log:       ctrl.Log.WithName("v1alpha1LocalModelAgent"),

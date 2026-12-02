@@ -72,6 +72,7 @@ func TestPlanNode(t *testing.T) {
 		limit      string
 		models     []GroupModel
 		held       []string
+		found      []string
 		usage      []v1alpha1.ModelUsage
 		unobserved bool
 
@@ -126,6 +127,16 @@ func TestPlanNode(t *testing.T) {
 			wantKept:     []string{"a", "b"},
 			wantEvicted:  []Eviction{{StorageKey: "c", For: "a"}},
 			wantAdmitted: []string{"a"},
+			wantUsed:     "8Gi",
+		},
+		"a model found on the disk counts, and is not evicted before the spec lists it again": {
+			models:       []GroupModel{groupModel("a", "4Gi", 1), groupModel("b", "4Gi", 1), groupModel("c", "4Gi", 1)},
+			held:         []string{"b"},
+			found:        []string{"c"},
+			usage:        []v1alpha1.ModelUsage{use("a", pods(1)), use("b", pods(1)), use("c", lastUsed(1))},
+			wantKept:     []string{"b", "c"},
+			wantWaiting:  []string{"a"},
+			wantBlocking: []string{"b", "c"},
 			wantUsed:     "8Gi",
 		},
 		"models that Pods on the node use are never evicted": {
@@ -310,7 +321,8 @@ func TestPlanNode(t *testing.T) {
 			for _, u := range tc.usage {
 				usage[u.StorageKey] = u
 			}
-			plan := PlanNode(resource.MustParse(limit), policy, tc.models, sets.New(tc.held...), usage, !tc.unobserved)
+			node := NodeModels{Held: sets.New(tc.held...).Insert(tc.found...), Found: sets.New(tc.found...), Usage: usage, Observed: !tc.unobserved}
+			plan := PlanNode(resource.MustParse(limit), policy, tc.models, node)
 
 			require.Equal(t, tc.wantKept, plan.Kept)
 			require.Equal(t, tc.wantEvicted, plan.Evicted)

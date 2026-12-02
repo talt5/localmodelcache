@@ -158,6 +158,22 @@ var _ = Describe("Where models are downloaded", func() {
 			return k8sClient.Status().Update(ctx, localModelNode)
 		})).To(Succeed())
 	}
+	// found writes the complete model folders that the node agent of a node finds on its disk and its
+	// spec does not list.
+	found := func(ctx SpecContext, node string, keys ...string) {
+		GinkgoHelper()
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			localModelNode := &v1alpha1.LocalModelNode{}
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: node}, localModelNode); err != nil {
+				return err
+			}
+			localModelNode.Status.FoundModels = nil
+			for _, key := range keys {
+				localModelNode.Status.FoundModels = append(localModelNode.Status.FoundModels, v1alpha1.FoundModel{StorageKey: key, FoundTime: metav1.Now()})
+			}
+			return k8sClient.Status().Update(ctx, localModelNode)
+		})).To(Succeed())
+	}
 	// eventsOf reads the events of a cache with a client of its own: the suite's scheme has no events.
 	eventsOf := func(ctx SpecContext, cache *v1alpha1.LocalModelNamespaceCache, reason string) func() []string {
 		GinkgoHelper()
@@ -227,6 +243,35 @@ var _ = Describe("Where models are downloaded", func() {
 		report(ctx, first, true, map[*v1alpha1.LocalModelNamespaceCache]int32{model: 0})
 		Consistently(held(ctx, first), 2*time.Second, interval).Should(Equal([]string{namespace + "/model"}),
 			"a model stays on the node after its Pods stop")
+	})
+
+	It("Should take back the models that the node agent finds on a node that registered again", func(ctx SpecContext) {
+		group, worker, namespace := unique("gpu"), unique("worker"), unique("ns")
+		create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})
+		create(ctx, nodeGroup(group, "10Gi", nil))
+		create(ctx, node(worker, group))
+		model := namespaceCache(namespace, "model", group, false)
+		create(ctx, model)
+		report(ctx, worker, true, map[*v1alpha1.LocalModelNamespaceCache]int32{model: 1})
+		Eventually(held(ctx, worker), timeout, interval).Should(Equal([]string{namespace + "/model"}))
+		report(ctx, worker, true, map[*v1alpha1.LocalModelNamespaceCache]int32{model: 0})
+
+		// The node registered again: its LocalModelNode is new, and its disk still holds the model.
+		localModelNode := &v1alpha1.LocalModelNode{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: worker}, localModelNode)).To(Succeed())
+		previous := localModelNode.UID
+		Expect(k8sClient.Delete(ctx, localModelNode)).To(Succeed())
+		Eventually(func() types.UID {
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: worker}, localModelNode); err != nil {
+				return previous
+			}
+			return localModelNode.UID
+		}, timeout, interval).ShouldNot(Equal(previous))
+		Expect(held(ctx, worker)()).To(BeEmpty(), "nothing asks for an idle model that no cache pins")
+
+		found(ctx, worker, model.Spec.StorageKey(), "orphan")
+		Eventually(held(ctx, worker), timeout, interval).Should(Equal([]string{namespace + "/model"}),
+			"the model that the node agent found counts again, and a folder of no cache does not")
 	})
 
 	It("Should evict an idle model from the full node only", func(ctx SpecContext) {

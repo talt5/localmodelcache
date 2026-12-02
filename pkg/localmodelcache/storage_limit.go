@@ -24,7 +24,6 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -113,61 +112,69 @@ func CheckStorageLimit(ctx context.Context, cached, reader client.Reader, uid ty
 	}
 	after := append(append([]CacheUsage{}, others...), usage)
 
+	groups := &v1alpha1.LocalModelNodeGroupList{}
+	if err := reader.List(ctx, groups); err != nil {
+		return nil, err
+	}
 	var warnings []string
 	for _, name := range slices.Compact(slices.Sorted(slices.Values(usage.NodeGroups))) {
-		nodeGroup := &v1alpha1.LocalModelNodeGroup{}
-		if err := reader.Get(ctx, types.NamespacedName{Name: name}, nodeGroup); apierrors.IsNotFound(err) {
+		index := slices.IndexFunc(groups.Items, func(group v1alpha1.LocalModelNodeGroup) bool { return group.Name == name })
+		if index < 0 {
 			continue // The reconciler reports missing node groups.
-		} else if err != nil {
-			return nil, err
 		}
-		warning, err := checkNodeGroup(ctx, cached, nodeGroup, GroupModels(before, name), GroupModels(after, name), usage.StorageKey)
+		found, err := checkNodeGroup(ctx, cached, &groups.Items[index], groups.Items, before, after, usage.StorageKey)
 		if err != nil {
 			return nil, err
 		}
-		if warning != "" {
-			warnings = append(warnings, warning)
-		}
+		warnings = append(warnings, found...)
 	}
 	return warnings, nil
 }
 
-// checkNodeGroup checks a write against one node group, given its models before and after it.
-func checkNodeGroup(ctx context.Context, cached client.Reader, nodeGroup *v1alpha1.LocalModelNodeGroup, before, after []GroupModel, storageKey string) (string, error) {
+// checkNodeGroup checks a write against one node group, given the caches before and after it.
+func checkNodeGroup(ctx context.Context, cached client.Reader, nodeGroup *v1alpha1.LocalModelNodeGroup, groups []v1alpha1.LocalModelNodeGroup, beforeUsages, afterUsages []CacheUsage, storageKey string) ([]string, error) {
+	before, after := GroupModels(beforeUsages, nodeGroup.Name), GroupModels(afterUsages, nodeGroup.Name)
 	model := findModel(after, storageKey)
 	if model == nil {
-		return "", nil
+		return nil, nil
 	}
 	old := findModel(before, storageKey)
 	limit := nodeGroup.Spec.StorageLimit
 	grew := old == nil || compareSizes(model.Size, old.Size) > 0
 	if grew && compareSizes(model.Size, limit) > 0 {
-		return "", fmt.Errorf("LocalModelNodeGroup %s cannot hold %s (%s), which is larger than its storageLimit %s",
+		return nil, fmt.Errorf("LocalModelNodeGroup %s cannot hold %s (%s), which is larger than its storageLimit %s",
 			nodeGroup.Name, model.SourceModelUri, model.Size.String(), limit.String())
 	}
 	pinnedBefore, pinnedAfter := pinnedSize(before), pinnedSize(after)
 	if pinnedAfter.Cmp(pinnedBefore) > 0 && pinnedAfter.Cmp(limit) > 0 {
-		return "", fmt.Errorf("the pinned models of LocalModelNodeGroup %s go to every node and would need %s, more than its storageLimit %s: %s",
+		return nil, fmt.Errorf("the pinned models of LocalModelNodeGroup %s go to every node and would need %s, more than its storageLimit %s: %s",
 			nodeGroup.Name, pinnedAfter.String(), limit.String(), Describe(after, pinnedKeys(after)))
 	}
 	if !model.Pinned {
 		need := pinnedAfter.DeepCopy()
 		need.Add(nonNegative(model.Size))
 		if grew && need.Cmp(limit) > 0 {
-			return "", fmt.Errorf("LocalModelNodeGroup %s cannot hold %s (%s) next to its pinned models, which take %s of its storageLimit %s on every node: %s",
+			return nil, fmt.Errorf("LocalModelNodeGroup %s cannot hold %s (%s) next to its pinned models, which take %s of its storageLimit %s on every node: %s",
 				nodeGroup.Name, model.SourceModelUri, model.Size.String(), pinnedAfter.String(), limit.String(), Describe(after, pinnedKeys(after)))
 		}
-		return "", nil
+		return nil, nil
+	}
+
+	var warnings []string
+	if stranded := strandedModels(after, pinnedAfter, limit); pinnedAfter.Cmp(pinnedBefore) > 0 && len(stranded) > 0 {
+		warnings = append(warnings, fmt.Sprintf("LocalModelNodeGroup %s: its pinned models take %s of its storageLimit %s on every node, "+
+			"so these models no longer fit on any node, and the Pods that need them wait: %s",
+			nodeGroup.Name, pinnedAfter.String(), limit.String(), Describe(after, stranded)))
 	}
 	if old != nil && old.Pinned && !grew {
-		return "", nil
+		return warnings, nil
 	}
-	evicts, waits, err := placeOnNodes(ctx, cached, nodeGroup, after, storageKey)
-	if err != nil || len(waits)+len(evicts) == 0 {
-		return "", err
+	evicts, waits, err := placeOnNodes(ctx, cached, nodeGroup, groups, afterUsages, storageKey)
+	if err != nil {
+		return nil, err
 	}
 	if len(waits) > 0 && !nodeGroup.Spec.Evicts() {
-		return "", fmt.Errorf("LocalModelNodeGroup %s has no room for the pinned model %s (%s) on %s, and its eviction policy is None",
+		return nil, fmt.Errorf("LocalModelNodeGroup %s has no room for the pinned model %s (%s) on %s, and its eviction policy is None",
 			nodeGroup.Name, model.SourceModelUri, model.Size.String(), nodeNames(waits))
 	}
 	var notes []string
@@ -177,12 +184,31 @@ func checkNodeGroup(ctx context.Context, cached client.Reader, nodeGroup *v1alph
 	if len(waits) > 0 {
 		notes = append(notes, fmt.Sprintf("waits for room on %s, where Pods use or caches pin the other models", nodeNames(waits)))
 	}
-	return fmt.Sprintf("LocalModelNodeGroup %s: the pinned model %s %s", nodeGroup.Name, model.SourceModelUri, strings.Join(notes, ", and ")), nil
+	if len(notes) > 0 {
+		warnings = append(warnings, fmt.Sprintf("LocalModelNodeGroup %s: the pinned model %s %s", nodeGroup.Name, model.SourceModelUri, strings.Join(notes, ", and ")))
+	}
+	return warnings, nil
 }
 
-// placeOnNodes plans each node of the group with the models after a write, and returns the nodes
+// strandedModels returns the storage keys of the models that are not pinned and no longer fit next
+// to the pinned ones on any node.
+func strandedModels(models []GroupModel, pinned, limit resource.Quantity) []string {
+	var stranded []string
+	for i := range models {
+		need := pinned.DeepCopy()
+		need.Add(nonNegative(models[i].Size))
+		if !models[i].Pinned && need.Cmp(limit) > 0 {
+			stranded = append(stranded, models[i].StorageKey)
+		}
+	}
+	return stranded
+}
+
+// placeOnNodes plans each node of the group with the caches after a write, and returns the nodes
 // where the model with the storage key takes room from others and those where it waits for room.
-func placeOnNodes(ctx context.Context, cached client.Reader, nodeGroup *v1alpha1.LocalModelNodeGroup, models []GroupModel, storageKey string) (evicts, waits []string, err error) {
+// On each node, a cache counts in the first of its groups that the node is in, as the controller
+// counts it.
+func placeOnNodes(ctx context.Context, cached client.Reader, nodeGroup *v1alpha1.LocalModelNodeGroup, groups []v1alpha1.LocalModelNodeGroup, usages []CacheUsage, storageKey string) (evicts, waits []string, err error) {
 	nodes := &corev1.NodeList{}
 	if err := cached.List(ctx, nodes); err != nil {
 		return nil, nil, err
@@ -197,11 +223,20 @@ func placeOnNodes(ctx context.Context, cached client.Reader, nodeGroup *v1alpha1
 	}
 	for i := range nodes.Items {
 		node := &nodes.Items[i]
-		if matches, err := controllerutils.CheckNodeAffinity(&nodeGroup.Spec.PersistentVolumeSpec, *node); err != nil || !matches {
+		inGroups := sets.New[string]()
+		for j := range groups {
+			if matches, err := controllerutils.CheckNodeAffinity(&groups[j].Spec.PersistentVolumeSpec, *node); err == nil && matches {
+				inGroups.Insert(groups[j].Name)
+			}
+		}
+		if !inGroups.Has(nodeGroup.Name) {
 			continue
 		}
-		held, usage, observed := NodeState(byName[node.Name])
-		plan := PlanNode(nodeGroup.Spec.StorageLimit, nodeGroup.Spec.GetEvictionPolicy(), models, held, usage, observed)
+		models := GroupModels(CountedOnNode(usages, inGroups.Has)[nodeGroup.Name], nodeGroup.Name)
+		if findModel(models, storageKey) == nil {
+			continue // The model counts in another of the node's groups.
+		}
+		plan := PlanNode(nodeGroup.Spec.StorageLimit, nodeGroup.Spec.GetEvictionPolicy(), models, NodeState(byName[node.Name]))
 		switch {
 		case slices.Contains(plan.Waiting, storageKey):
 			waits = append(waits, node.Name)
@@ -214,22 +249,40 @@ func placeOnNodes(ctx context.Context, cached client.Reader, nodeGroup *v1alpha1
 	return evicts, waits, nil
 }
 
-// NodeState returns what a LocalModelNode tells the planner: the storage keys of the models its
-// node holds or downloads, what its node agent reports about their use, and whether it reports at
-// all. A node without a LocalModelNode holds nothing.
-func NodeState(localModelNode *v1alpha1.LocalModelNode) (sets.Set[string], map[string]v1alpha1.ModelUsage, bool) {
-	held := sets.New[string]()
-	usage := map[string]v1alpha1.ModelUsage{}
+// NodeState returns what a LocalModelNode tells the planner. A node without a LocalModelNode holds
+// nothing.
+func NodeState(localModelNode *v1alpha1.LocalModelNode) NodeModels {
+	node := NodeModels{Held: sets.New[string](), Found: sets.New[string](), Usage: map[string]v1alpha1.ModelUsage{}}
 	if localModelNode == nil {
-		return held, usage, false
+		return node
 	}
 	for i := range localModelNode.Spec.LocalModels {
-		held.Insert(localModelNode.Spec.LocalModels[i].StorageKey())
+		node.Held.Insert(localModelNode.Spec.LocalModels[i].StorageKey())
 	}
+	for _, found := range localModelNode.Status.FoundModels {
+		node.Found.Insert(found.StorageKey)
+	}
+	node.Held = node.Held.Union(node.Found)
 	for _, use := range localModelNode.Status.ModelUsage {
-		usage[use.StorageKey] = use
+		node.Usage[use.StorageKey] = use
 	}
-	return held, usage, localModelNode.Status.UsageObservedTime != nil
+	node.Observed = localModelNode.Status.UsageObservedTime != nil
+	return node
+}
+
+// CountedOnNode returns, for each node group of a node, the caches that count in it there: each
+// counts in the first of its node groups that the node is in, with that group alone in NodeGroups.
+// inGroup reports whether the node is in a group.
+func CountedOnNode(usages []CacheUsage, inGroup func(string) bool) map[string][]CacheUsage {
+	counted := map[string][]CacheUsage{}
+	for _, usage := range usages {
+		if index := slices.IndexFunc(usage.NodeGroups, inGroup); index >= 0 {
+			group := usage.NodeGroups[index]
+			usage.NodeGroups = []string{group}
+			counted[group] = append(counted[group], usage)
+		}
+	}
+	return counted
 }
 
 // nodeNames names up to five nodes, for messages.

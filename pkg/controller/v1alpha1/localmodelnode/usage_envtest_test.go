@@ -161,6 +161,12 @@ var _ = Describe("Model usage on the node", func() {
 		}
 		return out
 	}
+	observed := func(ctx SpecContext) func() bool {
+		return func() bool {
+			localModelNode := &v1alpha1.LocalModelNode{}
+			return k8sClient.Get(ctx, client.ObjectKey{Name: worker}, localModelNode) == nil && localModelNode.Status.UsageObservedTime != nil
+		}
+	}
 	hasFolder := func(storageKey string) func() bool {
 		return func() bool {
 			found, _ := fsMock.hasModelFolder(storageKey)
@@ -180,7 +186,7 @@ var _ = Describe("Model usage on the node", func() {
 		podOn(ctx, "another-node", "elsewhere", "used-gpu")
 
 		Eventually(func() []v1alpha1.ModelUsage { return withoutTimes(usage(ctx)()) }, timeout, interval).
-			Should(Equal([]v1alpha1.ModelUsage{{StorageKey: key, Pods: 1, UseCount: 1}}),
+			Should(Equal([]v1alpha1.ModelUsage{{StorageKey: key, Pods: 1, PendingPods: 1, UseCount: 1}}),
 				"one Pod uses the model through two claims; the download volume at the root, a claim that is not bound and one that is missing are not models")
 
 		finishPod(ctx, pod)
@@ -189,7 +195,29 @@ var _ = Describe("Model usage on the node", func() {
 		)), "the time the last Pod stopped is kept while the model is on the node")
 	})
 
+	// shortGrace makes the node agent delete the folders it found, and that nothing keeps, after a
+	// second rather than ten minutes.
+	shortGrace := func() {
+		previous := foundModelGracePeriod
+		foundModelGracePeriod = time.Second
+		DeferCleanup(func() { foundModelGracePeriod = previous })
+	}
+	found := func(ctx SpecContext) func() []string {
+		return func() []string {
+			localModelNode := &v1alpha1.LocalModelNode{}
+			if err := k8sClient.Get(ctx, client.ObjectKey{Name: worker}, localModelNode); err != nil {
+				return []string{err.Error()}
+			}
+			keys := []string{}
+			for _, model := range localModelNode.Status.FoundModels {
+				keys = append(keys, model.StorageKey)
+			}
+			return keys
+		}
+	}
+
 	It("Should keep the folder of a model that a Pod on the node uses until the Pod stops", func(ctx SpecContext) {
+		shortGrace()
 		key := v1alpha1.GetStorageKey("hf://org/evicted", nil)
 		fsMock.mockModel(&MockFileInfo{name: key, isDir: true})
 		claimOf(ctx, "evicted-gpu", root+"/models/"+key)
@@ -198,11 +226,86 @@ var _ = Describe("Model usage on the node", func() {
 
 		Eventually(usage(ctx), timeout, interval).Should(ContainElement(HaveField("StorageKey", key)),
 			"a model that is off the spec is reported while a Pod uses it, so that the controller puts it back")
+		Eventually(found(ctx), timeout, interval).Should(ConsistOf(key), "the controller counts the folder that stays")
 		Consistently(hasFolder(key), 2*time.Second, interval).Should(BeTrue())
 
 		finishPod(ctx, pod)
 		Eventually(hasFolder(key), timeout, interval).Should(BeFalse())
 		Eventually(usage(ctx), timeout, interval).Should(BeEmpty(), "a model that left the node and that no Pod uses is no longer reported")
+	})
+
+	It("Should delete no model folder while it cannot tell which models the Pods on the node use", func(ctx SpecContext) {
+		stale := v1alpha1.GetStorageKey("hf://org/stale", nil)
+		hold(ctx)
+		Eventually(observed(ctx), timeout, interval).Should(BeTrue())
+
+		restricted := namespace + "/restricted"
+		deniedClaims.Store(restricted, true)
+		DeferCleanup(func() { deniedClaims.Delete(restricted) })
+		pod := podOn(ctx, worker, "restricted", "restricted")
+		Eventually(observed(ctx), timeout, interval).Should(BeFalse(), "the controller evicts nothing from the node meanwhile")
+		// A folder that the spec does not list, as after the controller evicted it. Its status is
+		// empty again, but the LocalModelNode is not a new one.
+		fsMock.mockModel(&MockFileInfo{name: stale, isDir: true})
+		Consistently(hasFolder(stale), 3*time.Second, interval).Should(BeTrue(), "the Pod may use it")
+		Expect(found(ctx)()).To(BeEmpty())
+
+		deniedClaims.Delete(restricted)
+		finishPod(ctx, pod)
+		Eventually(observed(ctx), timeout, interval).Should(BeTrue())
+		Eventually(hasFolder(stale), timeout, interval).Should(BeFalse(), "the folder goes once the node agent can tell that no Pod uses it")
+	})
+
+	It("Should keep the folders it finds on a new LocalModelNode while the controller decides about them", func(ctx SpecContext) {
+		shortGrace()
+		const keptURI = "hf://org/kept"
+		kept, orphan := v1alpha1.GetStorageKey(keptURI, nil), v1alpha1.GetStorageKey("hf://org/orphan", nil)
+		// The node registered again: its disk holds models, and its LocalModelNode is new and empty.
+		fsMock.mockModel(&MockFileInfo{name: kept, isDir: true})
+		fsMock.mockModel(&MockFileInfo{name: orphan, isDir: true})
+		hold(ctx)
+		Eventually(found(ctx), timeout, interval).Should(ConsistOf(kept, orphan))
+		Expect(hasFolder(kept)()).To(BeTrue())
+		Expect(hasFolder(orphan)()).To(BeTrue())
+
+		// The controller takes back the model of a cache.
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			localModelNode := &v1alpha1.LocalModelNode{}
+			if err := k8sClient.Get(ctx, client.ObjectKey{Name: worker}, localModelNode); err != nil {
+				return err
+			}
+			localModelNode.Spec.LocalModels = []v1alpha1.LocalModelInfo{{ModelName: "kept", SourceModelUri: keptURI, NodeGroup: worker}}
+			return k8sClient.Update(ctx, localModelNode)
+		})).To(Succeed())
+		Eventually(hasFolder(orphan), timeout, interval).Should(BeFalse(), "the folder that no cache has goes after the grace period")
+		Eventually(found(ctx), timeout, interval).Should(BeEmpty())
+		Expect(hasFolder(kept)()).To(BeTrue())
+		Eventually(func() v1alpha1.ModelStatus {
+			localModelNode := &v1alpha1.LocalModelNode{}
+			if err := k8sClient.Get(ctx, client.ObjectKey{Name: worker}, localModelNode); err != nil {
+				return ""
+			}
+			return localModelNode.Status.ModelStatus["kept"]
+		}, timeout, interval).Should(Equal(v1alpha1.ModelDownloaded), "a complete folder needs no download")
+	})
+
+	It("Should trust a complete folder whose status was lost, and remove a copy that no Job vouches for", func(ctx SpecContext) {
+		const uri = "hf://org/trusted"
+		key := v1alpha1.GetStorageKey(uri, nil)
+		fsMock.mockModel(&MockFileInfo{name: key, isDir: true})
+		// A finished copy whose download Job expired while a Pod read the folder.
+		Expect(fsMock.prepareStaging(key)).To(Succeed())
+		hold(ctx, uri)
+
+		Eventually(fsMock.isStaged, timeout, interval).WithArguments(key).Should(BeFalse())
+		Consistently(func() int {
+			list := &batchv1.JobList{}
+			if err := k8sClient.List(ctx, list, client.InNamespace("localmodelcache-jobs"), client.MatchingLabels{"node": worker, storageKeyLabel: key}); err != nil {
+				return -1
+			}
+			return len(list.Items)
+		}, 2*time.Second, interval).Should(BeZero(), "the complete folder is not downloaded again")
+		Expect(hasFolder(key)()).To(BeTrue())
 	})
 
 	It("Should move a download into place only once it finished", func(ctx SpecContext) {

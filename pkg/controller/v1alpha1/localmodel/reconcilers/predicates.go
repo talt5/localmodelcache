@@ -74,13 +74,15 @@ func DeletedPredicate() predicate.Funcs {
 }
 
 // ModelUsageChangedPredicate passes the LocalModelNode updates that change what its node agent
-// reports about the Pods on the node, from which the controller places and evicts models.
+// reports about the Pods on the node and the models on its disk, from which the controller places
+// and evicts models.
 func ModelUsageChangedPredicate() predicate.Funcs {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			oldNode := e.ObjectOld.(*v1alpha1.LocalModelNode)
 			newNode := e.ObjectNew.(*v1alpha1.LocalModelNode)
 			return !equality.Semantic.DeepEqual(oldNode.Status.ModelUsage, newNode.Status.ModelUsage) ||
+				!equality.Semantic.DeepEqual(oldNode.Status.FoundModels, newNode.Status.FoundModels) ||
 				(oldNode.Status.UsageObservedTime == nil) != (newNode.Status.UsageObservedTime == nil)
 		},
 	}

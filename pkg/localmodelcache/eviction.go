@@ -101,8 +101,25 @@ type NodePlan struct {
 	// Waiting are the models that want room on the node and did not get it.
 	Waiting []string
 	// Blocking are the kept models that the waiting ones could not take room from: those that Pods on
-	// the node use and the pinned ones, or all of them when nothing may be evicted from the node.
+	// the node use, the pinned ones and those found on the disk, or all of them when nothing may be
+	// evicted from the node.
 	Blocking []string
+}
+
+// NodeModels is what the LocalModelNode of a node tells PlanNode.
+type NodeModels struct {
+	// Held are the storage keys of the models that the node holds or downloads, and of those that its
+	// node agent found on its disk.
+	Held sets.Set[string]
+	// Found are those that the node agent reports it found on the disk while the spec did not list
+	// them. It keeps their folders for a while, even once the spec drops them, so they are not evicted
+	// while it reports them: it stops once it sees the spec list them.
+	Found sets.Set[string]
+	// Usage is what the node agent reports about the Pods on the node.
+	Usage map[string]v1alpha1.ModelUsage
+	// Observed is false until the node agent reports usage, and while it cannot tell which models
+	// all Pods use: nothing is evicted from the node meanwhile.
+	Observed bool
 }
 
 // plannedModel is a model while PlanNode decides about it.
@@ -110,24 +127,26 @@ type plannedModel struct {
 	model  GroupModel
 	usage  v1alpha1.ModelUsage
 	onNode bool
+	found  bool
 }
 
 // PlanNode decides which models of a node group a node holds.
 //
-// models are those of the group's caches that the node may hold, held the storage keys of those it
-// holds or downloads now, and usage what its node agent reports about the Pods on it. observed is
-// false until the node agent reports usage: nothing is evicted from the node before.
+// models are those of the group's caches that the node may hold, and node what its LocalModelNode
+// tells about them.
 //
 // A model that the node does not hold is wanted when a Pod on the node uses it or a cache pins it.
 // Those that Pods wait for get room first, then the pinned ones, each in the order of its newest
 // cache. Each takes the room it needs from held models that no Pod on the node uses and no cache
 // pins, in the order of the policy, or waits. A node over its storageLimit, which was lowered or
 // which a model outgrew, evicts until it fits. Nothing is evicted when that is not enough.
-func PlanNode(limit resource.Quantity, policy v1alpha1.EvictionPolicy, models []GroupModel, held sets.Set[string], usage map[string]v1alpha1.ModelUsage, observed bool) NodePlan {
+func PlanNode(limit resource.Quantity, policy v1alpha1.EvictionPolicy, models []GroupModel, node NodeModels) NodePlan {
 	planned := make([]*plannedModel, 0, len(models))
 	var candidates []*plannedModel
 	for _, model := range models {
-		p := &plannedModel{model: model, usage: usage[model.StorageKey], onNode: held.Has(model.StorageKey)}
+		p := &plannedModel{
+			model: model, usage: node.Usage[model.StorageKey], onNode: node.Held.Has(model.StorageKey), found: node.Found.Has(model.StorageKey),
+		}
 		planned = append(planned, p)
 		if !p.onNode && p.wanted() {
 			candidates = append(candidates, p)
@@ -139,7 +158,7 @@ func PlanNode(limit resource.Quantity, policy v1alpha1.EvictionPolicy, models []
 			a.model.Requested.Compare(b.model.Requested.Time), cmp.Compare(a.model.StorageKey, b.model.StorageKey))
 	})
 	evictable := func(p *plannedModel) bool {
-		return observed && policy.Evicts() && p.onNode && !p.model.Pinned && !p.inUse()
+		return node.Observed && policy.Evicts() && p.onNode && !p.found && !p.model.Pinned && !p.inUse()
 	}
 
 	plan := NodePlan{}

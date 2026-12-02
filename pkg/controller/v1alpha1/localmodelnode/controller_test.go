@@ -246,7 +246,6 @@ var _ = Describe("LocalModelNode controller", func() {
 			ctx := context.Background()
 			fsMock.clear()
 			storageKey := v1alpha1.GetStorageKey(sourceModelUri, nil)
-			fsMock.mockModel(&MockFileInfo{name: storageKey, isDir: true})
 			configMap := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      constants.LocalModelConfigMapName,
@@ -543,6 +542,11 @@ var _ = Describe("LocalModelNode controller", func() {
 			}, timeout, interval).Should(BeTrue(), "New job should be created")
 		})
 		It("Should delete models from local disk if the model is not in the spec", func() {
+			// A new LocalModelNode keeps the folders it finds for a grace period, in case the
+			// controller takes them back.
+			previousGrace := foundModelGracePeriod
+			foundModelGracePeriod = time.Second
+			DeferCleanup(func() { foundModelGracePeriod = previousGrace })
 			ctx, cancel := context.WithCancel(context.Background())
 			DeferCleanup(cancel)
 			fsMock.clear()
@@ -608,7 +612,6 @@ var _ = Describe("LocalModelNode controller", func() {
 			ctx, cancel := context.WithCancel(context.Background())
 			DeferCleanup(cancel)
 			fsMock.clear()
-			storageKey := v1alpha1.GetStorageKey(sourceModelUri, nil)
 			configMap := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      constants.LocalModelConfigMapName,
@@ -618,8 +621,6 @@ var _ = Describe("LocalModelNode controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, configMap)).NotTo(HaveOccurred())
 			defer k8sClient.Delete(ctx, configMap)
-
-			fsMock.mockModel(&MockFileInfo{name: storageKey, isDir: true})
 
 			nodeGroup := &v1alpha1.LocalModelNodeGroup{
 				ObjectMeta: metav1.ObjectMeta{
@@ -1322,8 +1323,6 @@ var _ = Describe("LocalModelNode controller", func() {
 			defer k8sClient.Delete(ctx, node)
 
 			nsModelName := "ns-status-model"
-			storageKey := v1alpha1.GetStorageKey(sourceModelUri, nil)
-			fsMock.mockModel(&MockFileInfo{name: storageKey, isDir: true})
 
 			localModelNode := &v1alpha1.LocalModelNode{
 				ObjectMeta: metav1.ObjectMeta{
@@ -1705,11 +1704,6 @@ var _ = Describe("LocalModelNode controller", func() {
 			nsModelName := "ns-model"
 			clusterUri := "s3://bucket/cluster-model"
 			nsUri := "s3://bucket/ns-model"
-
-			clusterStorageKey := v1alpha1.GetStorageKey(clusterUri, nil)
-			nsStorageKey := v1alpha1.GetStorageKey(nsUri, nil)
-			fsMock.mockModel(&MockFileInfo{name: clusterStorageKey, isDir: true})
-			fsMock.mockModel(&MockFileInfo{name: nsStorageKey, isDir: true})
 
 			localModelNode := &v1alpha1.LocalModelNode{
 				ObjectMeta: metav1.ObjectMeta{

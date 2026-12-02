@@ -411,7 +411,12 @@ func TestModelUsageChangedPredicate(t *testing.T) {
 		"a Pod starts to use a model":     {old: node(true), new: node(true, v1alpha1.ModelUsage{StorageKey: "a", Pods: 1, UseCount: 1}), want: true},
 		"the last Pod stops":              {old: node(true, v1alpha1.ModelUsage{StorageKey: "a", Pods: 1}), new: node(true, v1alpha1.ModelUsage{StorageKey: "a"}), want: true},
 		"the node agent starts to report": {old: node(false), new: node(true), want: true},
-		"the time of a report changes":    {old: node(true), new: node(true)},
+		"the node agent finds a model": {old: node(true), new: func() *v1alpha1.LocalModelNode {
+			n := node(true)
+			n.Status.FoundModels = []v1alpha1.FoundModel{{StorageKey: "a"}}
+			return n
+		}(), want: true},
+		"the time of a report changes": {old: node(true), new: node(true)},
 		"another status change": {old: node(true), new: func() *v1alpha1.LocalModelNode {
 			n := node(true)
 			n.Status.ModelStatus = map[string]v1alpha1.ModelStatus{"a": v1alpha1.ModelDownloaded}
@@ -424,5 +429,114 @@ func TestModelUsageChangedPredicate(t *testing.T) {
 				t.Fatalf("ModelUsageChangedPredicate() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A node keeps the complete folders its node agent finds on its disk, as after it registered again,
+// when a cache of its groups has them; the others are not listed, and the node agent deletes them.
+func TestPlaceModelsTakesBackFoundModels(t *testing.T) {
+	cache := func(name string) LocalModelParams {
+		return LocalModelParams{
+			Name: name, SourceModelUri: "hf://org/" + name, NodeGroups: []string{"a"},
+			Usage: localmodelcache.CacheUsage{ModelSize: resource.MustParse("4Gi")},
+		}
+	}
+	found := func(name string) v1alpha1.FoundModel {
+		return v1alpha1.FoundModel{StorageKey: v1alpha1.GetStorageKey("hf://org/"+name, nil), FoundTime: metav1.Now()}
+	}
+	localModelNode := &v1alpha1.LocalModelNode{Status: v1alpha1.LocalModelNodeStatus{
+		FoundModels: []v1alpha1.FoundModel{found("kept"), found("used"), found("orphan")},
+		// A Pod uses a model that the spec dropped a moment ago.
+		ModelUsage:        []v1alpha1.ModelUsage{{StorageKey: v1alpha1.GetStorageKey("hf://org/used", nil), Pods: 1}},
+		UsageObservedTime: ptr.To(metav1.Now()),
+	}}
+	got := placeModels(groupsWithLimit("10Gi", "a"), []LocalModelParams{cache("kept"), cache("used"), cache("other")}, localModelNode)
+	want := []v1alpha1.LocalModelInfo{
+		{ModelName: "kept", SourceModelUri: "hf://org/kept", NodeGroup: "a"},
+		{ModelName: "used", SourceModelUri: "hf://org/used", NodeGroup: "a"},
+	}
+	if !reflect.DeepEqual(got.models, want) {
+		t.Fatalf("placeModels() = %+v, want %+v", got.models, want)
+	}
+}
+
+// A model found on a node's disk is taken back before it is evicted, so that the node agent deletes
+// its folder before a download fills the disk: it keeps found folders for a while.
+func TestPlaceModelsEvictsFoundModelsOnceTakenBack(t *testing.T) {
+	idle := LocalModelParams{
+		Name: "idle", SourceModelUri: "hf://org/idle", NodeGroups: []string{"a"},
+		Usage: localmodelcache.CacheUsage{ModelSize: resource.MustParse("4Gi")},
+	}
+	pinned := LocalModelParams{
+		Name: "pinned", SourceModelUri: "hf://org/pinned", NodeGroups: []string{"a"},
+		Usage: localmodelcache.CacheUsage{ModelSize: resource.MustParse("8Gi"), Pinned: true},
+	}
+	observed := ptr.To(metav1.Now())
+	localModelNode := &v1alpha1.LocalModelNode{Status: v1alpha1.LocalModelNodeStatus{
+		FoundModels:       []v1alpha1.FoundModel{{StorageKey: idle.storageKey(), FoundTime: metav1.Now()}},
+		UsageObservedTime: observed,
+	}}
+	groups := groupsWithLimit("10Gi", "a")
+	idleInfo := v1alpha1.LocalModelInfo{ModelName: "idle", SourceModelUri: "hf://org/idle", NodeGroup: "a"}
+
+	got := placeModels(groups, []LocalModelParams{idle, pinned}, localModelNode)
+	if want := []v1alpha1.LocalModelInfo{idleInfo}; !reflect.DeepEqual(got.models, want) {
+		t.Fatalf("first placeModels() = %+v, want %+v", got.models, want)
+	}
+
+	// The spec lists the model again, but the node agent has not seen it yet.
+	localModelNode.Spec.LocalModels = got.models
+	got = placeModels(groups, []LocalModelParams{idle, pinned}, localModelNode)
+	if want := []v1alpha1.LocalModelInfo{idleInfo}; !reflect.DeepEqual(got.models, want) {
+		t.Fatalf("placeModels() before the node agent reports = %+v, want %+v", got.models, want)
+	}
+
+	// The node agent no longer reports it as found.
+	localModelNode = &v1alpha1.LocalModelNode{
+		Spec:   v1alpha1.LocalModelNodeSpec{LocalModels: got.models},
+		Status: v1alpha1.LocalModelNodeStatus{UsageObservedTime: observed},
+	}
+	got = placeModels(groups, []LocalModelParams{idle, pinned}, localModelNode)
+	if want := []v1alpha1.LocalModelInfo{{ModelName: "pinned", SourceModelUri: "hf://org/pinned", NodeGroup: "a"}}; !reflect.DeepEqual(got.models, want) {
+		t.Fatalf("second placeModels() = %+v, want %+v", got.models, want)
+	}
+}
+
+// When only Pods that have not started hold the models in the way, the event says so: a Pod that
+// needs two models that do not fit together never starts.
+func TestNodeModelsReconcilerNamesModelsHeldForUnstartedPods(t *testing.T) {
+	group := testNodeGroup("a")
+	group.Spec.StorageLimit = resource.MustParse("3Gi")
+	sized := func(cache *v1alpha1.LocalModelCache, size string) *v1alpha1.LocalModelCache {
+		cache.Spec.ModelSize = resource.MustParse(size)
+		return cache
+	}
+	key := func(name string) string { return v1alpha1.GetStorageKey("hf://org/"+name, nil) }
+	held := &v1alpha1.LocalModelNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "worker"},
+		Spec: v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{
+			{ModelName: "big", SourceModelUri: "hf://org/big", NodeGroup: "a"},
+			{ModelName: "pinned", SourceModelUri: "hf://org/pinned", NodeGroup: "a"},
+		}},
+		Status: v1alpha1.LocalModelNodeStatus{
+			ModelUsage: []v1alpha1.ModelUsage{
+				{StorageKey: key("big"), Pods: 1, PendingPods: 1},
+				{StorageKey: key("small"), Pods: 1, PendingPods: 1},
+			},
+			UsageObservedTime: ptr.To(metav1.Now()),
+		},
+	}
+	cl := newLocalModelCacheClient(t, group, testNode("worker", "a", corev1.ConditionTrue),
+		sized(testCache("big", "a"), "2Gi"), sized(testCache("small", "a"), "1Gi"), pin(sized(testCache("pinned", "a"), "1Gi")), held)
+	recorder := events.NewFakeRecorder(10)
+	reconciler := &NodeModelsReconciler{Client: cl, APIReader: cl, Recorder: recorder, Log: logr.Discard()}
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "worker"}}); err != nil {
+		t.Fatalf("Reconcile() error = %v", err)
+	}
+	want := "Warning WaitingForSpace No room on node worker within the storageLimit 3Gi of LocalModelNodeGroup a. " +
+		"In use or pinned there: hf://org/big (2Gi), hf://org/pinned (1Gi). Only Pods that have not started use hf://org/big (2Gi): " +
+		"a Pod that needs models that do not fit together on one node never starts"
+	if got := <-recorder.Events; got != want {
+		t.Fatalf("event = %q, want %q", got, want)
 	}
 }

@@ -47,7 +47,9 @@ the node agent and to the download Jobs.
 
 `storageLimit` caps the models on each node of the group, counting each source once. Pinned models
 go to every node, so a cache that would take them over the limit is refused, and so is a model too
-large to fit next to them. Any other model takes room on a node only once a Pod there needs it (see
+large to fit next to them. Pinning a model that leaves another one too little room next to the
+pinned models is allowed, with a warning that names the models that no longer fit on any node: Pods
+that need them wait. Any other model takes room on a node only once a Pod there needs it (see
 [Where models download](#where-models-download)). The check trusts `modelSize` and counts each
 group on its own, so also give the models their own disk: PV and PVC sizes do not limit a `local`
 volume. `kubectl get localmodelnodegroups` shows the limit and the space used on the fullest node.
@@ -70,6 +72,14 @@ leaves the model where it is.
 
 A cache's `status.nodeStatus` shows `ModelOnDemand` for the nodes that do not have its model because
 no Pod there needed it, and `status.copies.total` leaves them out.
+
+A node that registers again, for example after it was removed from the cluster and joined back,
+keeps its models. Its node agent lists the complete models it finds on the disk in the
+`status.foundModels` of the node's new LocalModelNode, and the controller takes back those of the
+caches of the node's groups, which count toward `storageLimit` again. The agent deletes the folders
+of other models ten minutes after it found them. A pinned model that the node lacks may download
+before its agent reports: if Pods on the node already use the models it found, the node then holds
+more than `storageLimit` until they stop.
 
 ### Make room on a full node
 
@@ -105,8 +115,13 @@ that makes enough room alone, the small one stays.
 When evicting would not make room, because the other models on the node are in use or pinned, the
 model waits. Its caches get a `WaitingForSpace` event that names the node and the models in the way,
 `status.nodeStatus` shows `ModelDownloadPending` there, and the download starts as soon as room
-frees. An evicted model's caches get an `Evicted` event, and the model downloads to that node again
-when a Pod there needs it. The node group's status shows the space each node uses:
+frees. A Pod that mounts several models holds those already on its node while it waits for the
+others, so a Pod whose models do not fit on one node together never starts: the event says so when
+only Pods that have not started use the models in the way. The scheduler does not see the room on a
+node's disk either, and may place a Pod on a node whose models are all in use, where it waits. Size
+`storageLimit` for the models that run together on a node. An evicted model's caches get an
+`Evicted` event, and the model downloads to that node again when a Pod there needs it. The node
+group's status shows the space each node uses:
 
 ```yaml
 status:
@@ -121,7 +136,9 @@ status:
 
 Lowering `storageLimit`, or a cache growing its `modelSize`, evicts idle models until each node fits.
 Models in use or pinned beyond the limit stay. The node agent reports which models Pods use, so a
-node evicts nothing while its agent does not report, as during an upgrade from v0.4. Eviction cannot
+node evicts nothing while its agent does not report, as during an upgrade from v0.4, or while it
+cannot read the claim of a Pod on the node. The agent then logs the error and deletes no model folder
+until it can. Eviction cannot
 see Pods that mount a volume of the whole node path, rather than of a model's folder, and a Pod that
 is scheduled at the moment its model is evicted waits until the model downloads again.
 

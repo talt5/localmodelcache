@@ -141,6 +141,8 @@ type placement struct {
 	groups []groupPlan
 	// observed is false while the node agent does not report the Pods that use its models.
 	observed bool
+	// usage is what the node agent reports about the use of each model.
+	usage map[string]v1alpha1.ModelUsage
 }
 
 // groupPlan is the plan of one node group of a node.
@@ -158,7 +160,7 @@ type groupPlan struct {
 // until their cache is deleted or no longer names it: Pods that started before may still read the
 // files.
 func placeModels(nodeGroups []*v1alpha1.LocalModelNodeGroup, caches []LocalModelParams, localModelNode *v1alpha1.LocalModelNode) placement {
-	held, usage, observed := localmodelcache.NodeState(localModelNode)
+	node := localmodelcache.NodeState(localModelNode)
 	heldFor := map[types.NamespacedName]string{}
 	if localModelNode != nil {
 		for i := range localModelNode.Spec.LocalModels {
@@ -170,28 +172,36 @@ func placeModels(nodeGroups []*v1alpha1.LocalModelNodeGroup, caches []LocalModel
 		return slices.ContainsFunc(nodeGroups, func(group *v1alpha1.LocalModelNodeGroup) bool { return group.Name == name })
 	}
 
-	// The group each cache counts in on the node, and the caches each group counts.
+	// The caches each group counts, and the group each cache counts in on the node.
+	usages := make([]localmodelcache.CacheUsage, 0, len(caches))
+	for i := range caches {
+		usage := caches[i].Usage
+		usage.Cache, usage.SourceModelUri, usage.StorageKey = caches[i].key(), caches[i].SourceModelUri, caches[i].storageKey()
+		usage.NodeGroups = caches[i].NodeGroups
+		usages = append(usages, usage)
+	}
+	counted := localmodelcache.CountedOnNode(usages, inGroup)
 	groupOf := map[types.NamespacedName]string{}
-	counted := map[string][]localmodelcache.CacheUsage{}
+	for group, usages := range counted {
+		for i := range usages {
+			groupOf[usages[i].Cache] = group
+		}
+	}
 	for i := range caches {
 		cache := &caches[i]
-		if index := slices.IndexFunc(cache.NodeGroups, inGroup); index >= 0 {
-			group := cache.NodeGroups[index]
-			groupOf[cache.key()] = group
-			usage := cache.Usage
-			usage.Cache, usage.SourceModelUri, usage.StorageKey = cache.key(), cache.SourceModelUri, cache.storageKey()
-			usage.NodeGroups = []string{group}
-			counted[group] = append(counted[group], usage)
-		} else if group, ok := heldFor[cache.key()]; ok && slices.Contains(cache.NodeGroups, group) {
+		if _, ok := groupOf[cache.key()]; ok {
+			continue
+		}
+		if group, ok := heldFor[cache.key()]; ok && slices.Contains(cache.NodeGroups, group) {
 			groupOf[cache.key()] = group
 		}
 	}
 
-	result := placement{observed: observed}
+	result := placement{observed: node.Observed, usage: node.Usage}
 	kept := map[string]sets.Set[string]{}
 	for _, group := range nodeGroups {
 		models := localmodelcache.GroupModels(counted[group.Name], group.Name)
-		plan := localmodelcache.PlanNode(group.Spec.StorageLimit, group.Spec.GetEvictionPolicy(), models, held, usage, observed)
+		plan := localmodelcache.PlanNode(group.Spec.StorageLimit, group.Spec.GetEvictionPolicy(), models, node)
 		kept[group.Name] = sets.New(plan.Kept...)
 		result.groups = append(result.groups, groupPlan{group: group, models: models, plan: plan})
 	}
@@ -242,11 +252,22 @@ func (c *NodeModelsReconciler) recordWaiting(node *corev1.Node, placement placem
 		case !group.group.Spec.Evicts():
 			note += ", whose eviction policy is None. On the node: " + on
 		case !placement.observed:
-			note += ": its node agent does not report yet which models Pods use, so nothing is evicted. On the node: " + on
+			note += ": its node agent does not report which models all Pods use, so nothing is evicted. On the node: " + on
 		case on == "":
 			note += ", even after evicting every model that no Pod there uses"
 		default:
 			note += ". In use or pinned there: " + on
+		}
+		// A Pod that waits for room for one of its models holds the others it needs.
+		var unstarted []string
+		for _, key := range group.plan.Blocking {
+			if use := placement.usage[key]; use.InUse() && use.PendingPods == use.Pods {
+				unstarted = append(unstarted, key)
+			}
+		}
+		if len(unstarted) > 0 {
+			note += ". Only Pods that have not started use " + localmodelcache.Describe(group.models, unstarted) +
+				": a Pod that needs models that do not fit together on one node never starts"
 		}
 		for _, key := range group.plan.Waiting {
 			c.record(node, cachesOf(key, group.models, caches), corev1.EventTypeWarning, "WaitingForSpace", "Download", note)

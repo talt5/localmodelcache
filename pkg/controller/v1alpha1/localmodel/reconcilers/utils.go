@@ -224,8 +224,7 @@ func nodeStatusOfCache(ctx context.Context, reader client.Reader, log logr.Logge
 		if status, listed := modelStatusOnNode(localModelNode, params); listed {
 			modelStatus[localModelNode.Name] = status
 		}
-		_, usage, _ := localmodelcache.NodeState(localModelNode)
-		if use := usage[params.storageKey()]; use.InUse() {
+		if use := localmodelcache.NodeState(localModelNode).Usage[params.storageKey()]; use.InUse() {
 			usedOn.Insert(localModelNode.Name)
 		}
 	}

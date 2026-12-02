@@ -2781,6 +2781,22 @@ spec:
             type: object
           status:
             properties:
+              foundModels:
+                items:
+                  properties:
+                    foundTime:
+                      format: date-time
+                      type: string
+                    storageKey:
+                      type: string
+                  required:
+                  - foundTime
+                  - storageKey
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - storageKey
+                x-kubernetes-list-type: map
               modelStatus:
                 additionalProperties:
                   enum:
@@ -2797,6 +2813,9 @@ spec:
                     lastUsedTime:
                       format: date-time
                       type: string
+                    pendingPods:
+                      format: int32
+                      type: integer
                     pods:
                       format: int32
                       type: integer

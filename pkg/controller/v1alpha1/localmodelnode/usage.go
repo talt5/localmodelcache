@@ -19,8 +19,10 @@ package localmodelnode
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -48,23 +50,46 @@ type claimFolder struct {
 	ok         bool
 }
 
+// foundModelGracePeriod is how long the node agent keeps a complete folder that it found on a new
+// LocalModelNode and that the spec does not list, while the controller decides whether to take it
+// back.
+var foundModelGracePeriod = 10 * time.Minute
+
+// usageReport is what the node agent learned about the Pods on its node.
+type usageReport struct {
+	// inUse are the models that Pods on the node use, as far as it can tell.
+	inUse sets.Set[string]
+	// complete is false when it could not tell which models some Pods use.
+	complete bool
+}
+
+// mayBeInUse reports whether a Pod on the node may use the model: always while the report is not
+// complete.
+func (r usageReport) mayBeInUse(storageKey string) bool {
+	return !r.complete || r.inUse.Has(storageKey)
+}
+
 // recordUsage counts the Pods on the node that use each model, and writes it into the status of
-// the LocalModelNode, which the caller then stores. It returns the storage keys of the models in
-// use, whose folders must stay.
+// the LocalModelNode, which the caller then stores.
 //
 // A Pod uses a model while it has not finished and mounts a claim of a volume of the model's
-// folder, or of a folder inside it, whether the controller created the claim or a user did.
-func (c *LocalModelNodeReconciler) recordUsage(ctx context.Context, localModelNode *v1alpha1.LocalModelNode, now metav1.Time) (sets.Set[string], error) {
+// folder, or of a folder inside it, whether the controller created the claim or a user did. A claim
+// that the node agent cannot read leaves the report incomplete and returns an error: the counts do
+// not drop then, and usageObservedTime is unset, so that the controller evicts nothing from the node.
+func (c *LocalModelNodeReconciler) recordUsage(ctx context.Context, localModelNode *v1alpha1.LocalModelNode, now metav1.Time) (usageReport, error) {
+	var errs []error
+	counts, pending := map[string]int32{}, map[string]int32{}
 	roots, err := c.nodeGroupRoots(ctx)
 	if err != nil {
-		return nil, err
+		errs = append(errs, err)
 	}
 	pods := &corev1.PodList{}
-	if err := c.List(ctx, pods); err != nil {
-		return nil, fmt.Errorf("list Pods: %w", err)
+	if err == nil {
+		if err := c.List(ctx, pods); err != nil {
+			errs = append(errs, fmt.Errorf("list Pods: %w", err))
+		}
 	}
 
-	counts := map[string]int32{}
 	seen := sets.New[types.UID]()
 	for i := range pods.Items {
 		pod := &pods.Items[i]
@@ -79,7 +104,8 @@ func (c *LocalModelNodeReconciler) recordUsage(ctx context.Context, localModelNo
 			}
 			folder, err := c.folderOfClaim(ctx, pod, volume.PersistentVolumeClaim.ClaimName, roots)
 			if err != nil {
-				return nil, err
+				errs = append(errs, err)
+				continue
 			}
 			if folder.ok {
 				keys.Insert(folder.storageKey)
@@ -87,6 +113,9 @@ func (c *LocalModelNodeReconciler) recordUsage(ctx context.Context, localModelNo
 		}
 		for key := range keys {
 			counts[key]++
+			if podPending(pod) {
+				pending[key]++
+			}
 		}
 	}
 	for claim := range c.claimFolders {
@@ -95,28 +124,34 @@ func (c *LocalModelNodeReconciler) recordUsage(ctx context.Context, localModelNo
 		}
 	}
 
+	complete := len(errs) == 0
 	onNode := sets.New[string]()
 	for i := range localModelNode.Spec.LocalModels {
 		onNode.Insert(localModelNode.Spec.LocalModels[i].StorageKey())
 	}
-	usage := nextUsage(localModelNode.Status.ModelUsage, counts, onNode, now)
+	usage := nextUsage(localModelNode.Status.ModelUsage, counts, pending, onNode, complete, now)
 	if !equality.Semantic.DeepEqual(usage, localModelNode.Status.ModelUsage) || localModelNode.Status.UsageObservedTime == nil {
 		localModelNode.Status.ModelUsage = usage
 		localModelNode.Status.UsageObservedTime = &now
 	}
-	inUse := sets.New[string]()
-	for key, count := range counts {
-		if count > 0 {
-			inUse.Insert(key)
+	if !complete {
+		localModelNode.Status.UsageObservedTime = nil
+	}
+	report := usageReport{inUse: sets.New[string](), complete: complete}
+	for _, use := range usage {
+		if use.InUse() {
+			report.inUse.Insert(use.StorageKey)
 		}
 	}
-	return inUse, nil
+	return report, errors.Join(errs...)
 }
 
 // nextUsage returns the usage to report, given the last report and the Pods that use each model
-// now. A use starts when the first Pod mounts a model and ends when the last one stops. A model that
-// is off the node and that no Pod uses is no longer reported.
-func nextUsage(previous []v1alpha1.ModelUsage, pods map[string]int32, onNode sets.Set[string], now metav1.Time) []v1alpha1.ModelUsage {
+// now, and how many of them have not started. A use starts when the first Pod mounts a model and
+// ends when the last one stops. A model that is off the node and that no Pod uses is no longer
+// reported. An incomplete count only raises the last report: a Pod whose claim the node agent
+// could not read may still use the model.
+func nextUsage(previous []v1alpha1.ModelUsage, pods, pending map[string]int32, onNode sets.Set[string], complete bool, now metav1.Time) []v1alpha1.ModelUsage {
 	byKey := make(map[string]v1alpha1.ModelUsage, len(previous)+len(pods))
 	for _, use := range previous {
 		byKey[use.StorageKey] = use
@@ -128,7 +163,10 @@ func nextUsage(previous []v1alpha1.ModelUsage, pods map[string]int32, onNode set
 	}
 	var next []v1alpha1.ModelUsage
 	for key, use := range byKey {
-		count := pods[key]
+		count, waiting := pods[key], pending[key]
+		if !complete {
+			count, waiting = max(count, use.Pods), max(waiting, use.PendingPods)
+		}
 		switch {
 		case count > 0 && use.Pods == 0:
 			use.UseCount++
@@ -136,13 +174,76 @@ func nextUsage(previous []v1alpha1.ModelUsage, pods map[string]int32, onNode set
 			stopped := now
 			use.LastUsedTime = &stopped
 		}
-		use.Pods = count
+		use.Pods, use.PendingPods = count, waiting
 		if count == 0 && !onNode.Has(key) {
 			continue
 		}
 		next = append(next, use)
 	}
 	slices.SortFunc(next, func(a, b v1alpha1.ModelUsage) int { return cmp.Compare(a.StorageKey, b.StorageKey) })
+	return next
+}
+
+// recordFound writes into the status the complete folders on the disk that the spec does not list
+// and that the node agent keeps for now, and returns the folders not to delete: those, and those
+// that Pods use.
+//
+// The controller takes such a folder back when a cache of the node's groups has it. Those found on a
+// new LocalModelNode, as after its node registered again, are kept while the controller decides;
+// those that Pods use, while they do.
+func (c *LocalModelNodeReconciler) recordFound(localModelNode *v1alpha1.LocalModelNode, report usageReport, fresh bool, now metav1.Time) (sets.Set[string], error) {
+	entries, err := fsHelper.getModelFolders()
+	if err != nil {
+		return nil, err
+	}
+	inSpec := sets.New[string]()
+	for i := range localModelNode.Spec.LocalModels {
+		inSpec.Insert(localModelNode.Spec.LocalModels[i].StorageKey())
+	}
+	unlisted := sets.New[string]()
+	for _, entry := range entries {
+		if entry.IsDir() && !inSpec.Has(entry.Name()) {
+			unlisted.Insert(entry.Name())
+		}
+	}
+	localModelNode.Status.FoundModels = nextFound(localModelNode.Status.FoundModels, unlisted, report.inUse, fresh, now)
+	keep := report.inUse.Clone()
+	for _, found := range localModelNode.Status.FoundModels {
+		keep.Insert(found.StorageKey)
+	}
+	return keep, nil
+}
+
+// nextFound returns the folders that the spec does not list and that the node agent keeps: those
+// that Pods use, all of them on a new LocalModelNode, and those it found on one for the grace period.
+func nextFound(previous []v1alpha1.FoundModel, unlisted, inUse sets.Set[string], fresh bool, now metav1.Time) []v1alpha1.FoundModel {
+	foundAt := make(map[string]metav1.Time, len(previous))
+	for _, found := range previous {
+		foundAt[found.StorageKey] = found.FoundTime
+	}
+	var next []v1alpha1.FoundModel
+	for _, key := range sets.List(unlisted) {
+		at, had := foundAt[key]
+		if !inUse.Has(key) && !fresh && (!had || now.Sub(at.Time) >= foundModelGracePeriod) {
+			continue
+		}
+		if !had {
+			at = now
+		}
+		next = append(next, v1alpha1.FoundModel{StorageKey: key, FoundTime: at})
+	}
+	return next
+}
+
+// nextCheck returns when the node agent looks at its node again: after the regular interval, or
+// when the grace period of a folder it found ends, if that is sooner.
+func nextCheck(found []v1alpha1.FoundModel, now time.Time) time.Duration {
+	next := reconcilationFreqency
+	for _, model := range found {
+		if wait := model.FoundTime.Add(foundModelGracePeriod).Sub(now); wait > 0 && wait < next {
+			next = wait
+		}
+	}
 	return next
 }
 
@@ -203,6 +304,11 @@ func podFinished(pod *corev1.Pod) bool {
 	return pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
 }
 
+// podPending reports whether a Pod has not started yet.
+func podPending(pod *corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodPending || pod.Status.Phase == ""
+}
+
 // mountsClaims reports whether a Pod mounts a claim, through which it may use a model.
 func mountsClaims(pod *corev1.Pod) bool {
 	return slices.ContainsFunc(pod.Spec.Volumes, func(volume corev1.Volume) bool { return volume.PersistentVolumeClaim != nil })
@@ -215,7 +321,8 @@ func podUseChangedPredicate() predicate.Funcs {
 		DeleteFunc: func(e event.DeleteEvent) bool { return mountsClaims(e.Object.(*corev1.Pod)) },
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			oldPod, newPod := e.ObjectOld.(*corev1.Pod), e.ObjectNew.(*corev1.Pod)
-			return mountsClaims(newPod) && (podFinished(oldPod) != podFinished(newPod) || oldPod.Spec.NodeName != newPod.Spec.NodeName)
+			return mountsClaims(newPod) && (podFinished(oldPod) != podFinished(newPod) || podPending(oldPod) != podPending(newPod) ||
+				oldPod.Spec.NodeName != newPod.Spec.NodeName)
 		},
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}

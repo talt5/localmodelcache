@@ -28,10 +28,29 @@ type LocalModelNodeStatus struct {
 	// +listMapKey=storageKey
 	ModelUsage []ModelUsage `json:"modelUsage,omitempty"`
 	// UsageObservedTime is when the node agent last changed modelUsage, or started to report it. The
-	// controller evicts nothing from a node before it is set, since an older node agent does not
-	// report the Pods that use its models.
+	// controller evicts nothing from a node while it is unset: an older node agent does not report
+	// the Pods that use its models, and the node agent unsets it while it cannot tell which models
+	// some Pods use, for example when it cannot read their claims.
 	// +optional
 	UsageObservedTime *metav1.Time `json:"usageObservedTime,omitempty"`
+	// FoundModels lists the complete model folders on the node's disk that the spec does not list:
+	// those that were there when the node agent first reported for this LocalModelNode, as after the
+	// node registered again, and those that Pods on the node still use. The controller takes back
+	// those of the caches of the node's groups. The node agent deletes the others ten minutes after
+	// it found them, once no Pod uses them.
+	// +optional
+	// +listType=map
+	// +listMapKey=storageKey
+	FoundModels []FoundModel `json:"foundModels,omitempty"`
+}
+
+// FoundModel is a complete model folder on a node's disk that the spec of its LocalModelNode does not
+// list.
+type FoundModel struct {
+	// StorageKey names the model folder.
+	StorageKey string `json:"storageKey"`
+	// FoundTime is when the node agent first reported the folder.
+	FoundTime metav1.Time `json:"foundTime"`
 }
 
 // ModelUsage is how the Pods on a node use a model folder.
@@ -42,6 +61,10 @@ type ModelUsage struct {
 	// included.
 	// +optional
 	Pods int32 `json:"pods,omitempty"`
+	// PendingPods counts those of them that have not started yet. A model that only such Pods use
+	// may be held for a Pod that waits for room for another model it needs.
+	// +optional
+	PendingPods int32 `json:"pendingPods,omitempty"`
 	// LastUsedTime is when the last Pod on the node that used the model stopped.
 	// +optional
 	LastUsedTime *metav1.Time `json:"lastUsedTime,omitempty"`

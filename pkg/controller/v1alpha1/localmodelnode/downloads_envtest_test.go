@@ -472,13 +472,11 @@ var _ = Describe("Download Jobs", func() {
 	It("Should report an error while a downloaded model keeps disappearing", func(ctx SpecContext) {
 		model := v1alpha1.LocalModelInfo{ModelName: "model", SourceModelUri: "hf://org/lost"}
 		hold(ctx, model)
-		addFolder(model.SourceModelUri)
 		finish(ctx, onlyJobOf(ctx, model), true)
 		Eventually(status(ctx), timeout, interval).Should(HaveKeyWithValue("model", v1alpha1.ModelDownloaded))
 
 		fsMock.clear()
 		Eventually(jobsOf(ctx, model), timeout, interval).Should(HaveLen(2), "it should download again")
-		addFolder(model.SourceModelUri)
 		for _, job := range jobsOf(ctx, model)() {
 			if job.Status.Succeeded == 0 {
 				finish(ctx, job, true)
@@ -495,7 +493,6 @@ var _ = Describe("Download Jobs", func() {
 		before := v1alpha1.LocalModelInfo{ModelName: "model", SourceModelUri: "hf://org/before"}
 		after := v1alpha1.LocalModelInfo{ModelName: "model", SourceModelUri: "hf://org/after", NodeGroup: "gpu"}
 		localModelNode := hold(ctx, before)
-		addFolder(before.SourceModelUri)
 		finish(ctx, onlyJobOf(ctx, before), true)
 		Eventually(status(ctx), timeout, interval).Should(HaveKeyWithValue("model", v1alpha1.ModelDownloaded))
 
