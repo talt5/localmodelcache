@@ -12,6 +12,7 @@ Makefile prints how to set both up. `make help` lists the targets. The common on
 | `make docker-build docker-push` | Builds and pushes the controller and node agent images (`KO_DOCKER_REPO`, `TAG`). |
 | `make deploy-helm` | Installs the charts from this checkout. |
 | `make airgapped-bundle` | Builds the air-gapped bundle of this version. |
+| `make docs-site`, `make docs-serve` | Builds the documentation site from `docs/` and `mkdocs.yml` into `site/`, or previews it at http://localhost:8000. Add a new page to `nav` in `mkdocs.yml`. |
 
 ## Release
 
@@ -21,4 +22,5 @@ Makefile prints how to set both up. `make help` lists the targets. The common on
    the air-gapped bundle to a draft release.
 3. Check that every image the chart names can be pulled from GHCR without a login. A new package starts
    private.
-4. Complete the notes and publish the release, which also publishes the charts.
+4. Complete the notes and publish the release, which also publishes the charts and deploys the
+   documentation site of its tag to GitHub Pages.

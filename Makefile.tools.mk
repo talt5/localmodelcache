@@ -18,6 +18,7 @@ UV = $(PYTHON_BIN)/uv
 RUFF = $(PYTHON_BIN)/ruff
 PYTEST = $(PYTHON_BIN)/pytest
 CODESPELL = $(PYTHON_BIN)/codespell
+ZENSICAL = $(PYTHON_BIN)/zensical
 
 ## Tool versions are defined in deps.env (included in main Makefile)
 
@@ -103,6 +104,9 @@ $(PYTEST): $(UV)
 
 $(CODESPELL): $(PYTHON_VENV) $(DEPS_ENV)
 	$(PYTHON_BIN)/pip install codespell==$(CODESPELL_VERSION)
+
+$(ZENSICAL): $(PYTHON_VENV) $(DEPS_ENV)
+	$(PYTHON_BIN)/pip install zensical==$(ZENSICAL_VERSION)
 
 # go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
 # $1 - target path with name of binary

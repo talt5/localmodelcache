@@ -69,12 +69,19 @@ volumes:
 
 ## Documentation
 
+[All documentation](docs/README.md), by section:
+
 | Guide | Covers |
 | --- | --- |
+| [Getting started](docs/getting-started.md) | From an empty cluster to a vLLM Pod that reads its model from its node, step by step |
 | [Install](docs/install.md) | Helm, OpenShift, air-gapped clusters, settings |
-| [Model cache](docs/model-cache.md) | Node groups, mounting, shared PVCs, credentials, teams |
+| [Model cache](docs/model-cache.md) | Node groups, pinning, eviction, mounting, shared PVCs, credentials, teams |
+| [Operations](docs/operations.md) | Loading models ahead, adding and removing nodes, resizing, retries, cleanup, uninstalling |
 | [Kernel cache](docs/kernel-cache.md) | Turning it on, opting in Deployments |
 | [Upgrade](docs/upgrade.md) | Moving between versions |
+| [Edge cases](docs/edge-cases.md) | What happens when nodes come and go, disks fill, downloads fail or a component is down |
+| [Troubleshooting](docs/troubleshooting.md) | From a symptom to its cause and fix, with every webhook and event message |
+| [Reference](docs/reference.md) | Status values, events, labels, names, folders and timers |
 | [Development](docs/development.md) | Building, testing, releasing |
 | [Samples](docs/samples) | Manifests to copy |
 | [Helm values](charts/localmodelcache/README.md) | Every value of the chart |

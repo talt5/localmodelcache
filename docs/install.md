@@ -41,7 +41,7 @@ helm upgrade -i localmodelcache charts/localmodelcache -n localmodelcache \
 ```
 
 This creates the SecurityContextConstraints the node agent and the download Jobs need and pins
-every Pod to its SCC. See [the chart README](../charts/localmodelcache/README.md)
+every Pod to its SCC. See [the chart README](https://github.com/talt5/localmodelcache/blob/master/charts/localmodelcache/README.md)
 for all values.
 
 ## Air-gapped clusters

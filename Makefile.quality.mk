@@ -155,3 +155,10 @@ test-focus: envtest ## While iterating: run PKG=, RUN=, FOCUS= without fmt, vet,
 check-doc-links: ## After editing Markdown: check that links resolve. Needs network.
 	@python3 hack/verify-doc-links.py && echo "$@: OK"
 
+.PHONY: docs-site docs-serve
+docs-site: $(ZENSICAL) ## After editing docs/ or mkdocs.yml: build the documentation site into site/. Fails on broken links.
+	$(ZENSICAL) build --strict
+
+docs-serve: $(ZENSICAL) ## Preview the documentation site at http://localhost:8000 while you edit docs/.
+	$(ZENSICAL) serve
+
