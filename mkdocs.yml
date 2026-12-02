@@ -1,0 +1,53 @@
+# The documentation site, built from docs/ by `make docs-site` (Zensical) and published to GitHub
+# Pages by .github/workflows/docs-site.yml. Add a new page of docs/ to nav.
+site_name: LocalModelCache
+site_description: Keep models and compiled GPU kernels on the nodes that use them, so that inference Pods start fast.
+site_url: https://talt5.github.io/localmodelcache/
+repo_url: https://github.com/talt5/localmodelcache
+repo_name: talt5/localmodelcache
+edit_uri: edit/master/docs/
+docs_dir: docs
+site_dir: site
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+nav:
+  - Home: README.md
+  - User guides:
+      - getting-started.md
+      - install.md
+      - model-cache.md
+      - operations.md
+      - kernel-cache.md
+      - upgrade.md
+  - Edge cases: edge-cases.md
+  - Troubleshooting: troubleshooting.md
+  - Reference:
+      - reference.md
+      - development.md
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences

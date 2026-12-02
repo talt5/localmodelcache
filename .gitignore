@@ -75,3 +75,6 @@ istio-*
 
 # make airgapped-bundle
 /dist/
+
+# Documentation site (make docs-site)
+/site/

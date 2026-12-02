@@ -31,6 +31,6 @@ to the cause and the fix. It lists every message of the webhooks and of the cont
 | Page | Lists |
 | --- | --- |
 | [Reference](reference.md) | Resources and their columns, status fields and values, events, labels and annotations, the names of what the controller creates, the folders on the nodes, and timers. |
-| [Helm values](../charts/localmodelcache/README.md) | Every value of the chart. |
-| [Samples](samples) | Manifests to copy. |
+| [Helm values](https://github.com/talt5/localmodelcache/blob/master/charts/localmodelcache/README.md) | Every value of the chart. |
+| [Samples](https://github.com/talt5/localmodelcache/tree/master/docs/samples) | Manifests to copy. |
 | [Development](development.md) | Building, testing and releasing LocalModelCache itself. |
