@@ -1,9 +1,11 @@
 # Cache a model once on the nodes of a group and serve it from several namespaces.
 #
 # Needs the LocalModelNodeGroup gpu of vllm-node-local.yaml. The LocalModelCache creates the PVC
-# qwen3-gpu in every namespace with the label below. Deploy once every node has the model:
+# qwen3-gpu in every namespace with the label below. A node downloads the model once a Pod that
+# mounts the claim runs there; label the cache local.cache.ai/pinned=true to download it to every
+# node at once instead:
 #
-#   kubectl get localmodelcache qwen3 -o jsonpath='{.status.copies}'
+#   kubectl get localmodelcache qwen3 -o jsonpath='{.status.nodeStatus}'
 ---
 apiVersion: v1
 kind: Namespace

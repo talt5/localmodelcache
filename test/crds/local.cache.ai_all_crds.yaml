@@ -1759,11 +1759,11 @@ spec:
                   enum:
                   - ""
                   - NodeNotReady
-                  - NodeDownloadPending
-                  - NodeDownloading
-                  - NodeDownloaded
-                  - NodeDownloadError
-                  - NodeEvicted
+                  - ModelDownloadPending
+                  - ModelDownloading
+                  - ModelDownloaded
+                  - ModelDownloadError
+                  - ModelOnDemand
                   type: string
                 type: object
               persistentVolumeClaims:
@@ -1940,11 +1940,11 @@ spec:
                   enum:
                   - ""
                   - NodeNotReady
-                  - NodeDownloadPending
-                  - NodeDownloading
-                  - NodeDownloaded
-                  - NodeDownloadError
-                  - NodeEvicted
+                  - ModelDownloadPending
+                  - ModelDownloading
+                  - ModelDownloaded
+                  - ModelDownloadError
+                  - ModelOnDemand
                   type: string
                 type: object
               persistentVolumeClaims:
@@ -2014,7 +2014,7 @@ spec:
                 default: {}
                 properties:
                   policy:
-                    default: None
+                    default: LeastRecentlyUsed
                     enum:
                     - None
                     - LeastRecentlyUsed
@@ -2677,46 +2677,24 @@ spec:
                 - type: string
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
-              models:
+              nodes:
                 items:
                   properties:
-                    evictionTime:
-                      format: date-time
+                    name:
                       type: string
-                    lastUsedTime:
-                      format: date-time
-                      type: string
-                    pinned:
-                      type: boolean
-                    size:
+                    used:
                       anyOf:
                       - type: integer
                       - type: string
                       pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                       x-kubernetes-int-or-string: true
-                    sourceModelUri:
-                      type: string
-                    state:
-                      enum:
-                      - InUse
-                      - Idle
-                      - Evicted
-                      - Pending
-                      type: string
-                    storageKey:
-                      type: string
-                    useCount:
-                      format: int64
-                      type: integer
                   required:
-                  - size
-                  - sourceModelUri
-                  - state
-                  - storageKey
+                  - name
+                  - used
                   type: object
                 type: array
                 x-kubernetes-list-map-keys:
-                - storageKey
+                - name
                 x-kubernetes-list-type: map
               used:
                 anyOf:
@@ -2803,6 +2781,22 @@ spec:
             type: object
           status:
             properties:
+              foundModels:
+                items:
+                  properties:
+                    foundTime:
+                      format: date-time
+                      type: string
+                    storageKey:
+                      type: string
+                  required:
+                  - foundTime
+                  - storageKey
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - storageKey
+                x-kubernetes-list-type: map
               modelStatus:
                 additionalProperties:
                   enum:
@@ -2813,6 +2807,33 @@ spec:
                   - ModelDownloadError
                   type: string
                 type: object
+              modelUsage:
+                items:
+                  properties:
+                    lastUsedTime:
+                      format: date-time
+                      type: string
+                    pendingPods:
+                      format: int32
+                      type: integer
+                    pods:
+                      format: int32
+                      type: integer
+                    storageKey:
+                      type: string
+                    useCount:
+                      format: int64
+                      type: integer
+                  required:
+                  - storageKey
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - storageKey
+                x-kubernetes-list-type: map
+              usageObservedTime:
+                format: date-time
+                type: string
             type: object
         type: object
     served: true

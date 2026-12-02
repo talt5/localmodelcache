@@ -34,6 +34,9 @@ import (
 	"github.com/talt5/localmodelcache/pkg/constants"
 )
 
+// pinnedLabels pin the caches of these specs, so that every node of their groups holds them.
+var pinnedLabels = map[string]string{constants.PinnedLabelKey: constants.PinnedLabelValue}
+
 var _ = Describe("CachedModel controller", func() {
 	const (
 		timeout             = time.Second * 10
@@ -49,6 +52,7 @@ var _ = Describe("CachedModel controller", func() {
 			NodeGroups:     []string{"gpu1", "gpu2"},
 		}
 		localModelNodeGroupSpec1 = v1alpha1.LocalModelNodeGroupSpec{
+			StorageLimit: resource.MustParse("1Ti"),
 			PersistentVolumeSpec: corev1.PersistentVolumeSpec{
 				AccessModes:                   []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 				VolumeMode:                    ptr.To(corev1.PersistentVolumeFilesystem),
@@ -83,6 +87,7 @@ var _ = Describe("CachedModel controller", func() {
 			},
 		}
 		localModelNodeGroupSpec2 = v1alpha1.LocalModelNodeGroupSpec{
+			StorageLimit: resource.MustParse("1Ti"),
 			PersistentVolumeSpec: corev1.PersistentVolumeSpec{
 				AccessModes:                   []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 				VolumeMode:                    ptr.To(corev1.PersistentVolumeFilesystem),
@@ -142,7 +147,8 @@ var _ = Describe("CachedModel controller", func() {
 
 			cachedModel := &v1alpha1.LocalModelCache{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: "iris",
+					Labels: pinnedLabels,
+					Name:   "iris",
 				},
 				Spec: localModelSpec,
 			}
@@ -254,10 +260,10 @@ var _ = Describe("CachedModel controller", func() {
 				if cachedModel.Status.ModelCopies.Available != 2 || cachedModel.Status.ModelCopies.Total != 2 || cachedModel.Status.ModelCopies.Failed != 0 {
 					return false
 				}
-				if cachedModel.Status.NodeStatus[nodeName1] != v1alpha1.NodeDownloaded {
+				if cachedModel.Status.NodeStatus[nodeName1] != v1alpha1.NodeModelDownloaded {
 					return false
 				}
-				if cachedModel.Status.NodeStatus[nodeName2] != v1alpha1.NodeDownloaded {
+				if cachedModel.Status.NodeStatus[nodeName2] != v1alpha1.NodeModelDownloaded {
 					return false
 				}
 				return true
@@ -300,7 +306,7 @@ var _ = Describe("CachedModel controller", func() {
 
 			modelName := fmt.Sprintf("oci-cache-%d", time.Now().UnixNano())
 			cachedModel := &v1alpha1.LocalModelCache{
-				ObjectMeta: metav1.ObjectMeta{Name: modelName},
+				ObjectMeta: metav1.ObjectMeta{Name: modelName, Labels: pinnedLabels},
 				Spec: v1alpha1.LocalModelCacheSpec{
 					SourceModelUri:   "oci://ghcr.io/example/model:v1",
 					ModelSize:        resource.MustParse("1Gi"),
@@ -362,7 +368,8 @@ var _ = Describe("CachedModel controller", func() {
 			modelName := "iris3"
 			cachedModel := &v1alpha1.LocalModelCache{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: modelName,
+					Labels: pinnedLabels,
+					Name:   modelName,
 				},
 				Spec: localModelSpec,
 			}
@@ -461,7 +468,8 @@ var _ = Describe("CachedModel controller", func() {
 			model1 := "iris1"
 			cachedModel1 := &v1alpha1.LocalModelCache{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: model1,
+					Labels: pinnedLabels,
+					Name:   model1,
 				},
 				Spec: localModelSpec,
 			}
@@ -469,7 +477,8 @@ var _ = Describe("CachedModel controller", func() {
 			model2 := "iris2"
 			cachedModel2 := &v1alpha1.LocalModelCache{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: model2,
+					Labels: pinnedLabels,
+					Name:   model2,
 				},
 				Spec: localModelSpec,
 			}
@@ -529,6 +538,7 @@ var _ = Describe("LocalModelNamespaceCache controller", func() {
 			NodeGroups:     []string{"gpu1"},
 		}
 		localModelNodeGroupSpec1 = v1alpha1.LocalModelNodeGroupSpec{
+			StorageLimit: resource.MustParse("1Ti"),
 			PersistentVolumeSpec: corev1.PersistentVolumeSpec{
 				AccessModes:                   []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 				VolumeMode:                    ptr.To(corev1.PersistentVolumeFilesystem),
@@ -585,6 +595,7 @@ var _ = Describe("LocalModelNamespaceCache controller", func() {
 			modelName := "ns-iris"
 			cachedModel := &v1alpha1.LocalModelNamespaceCache{
 				ObjectMeta: metav1.ObjectMeta{
+					Labels:    pinnedLabels,
 					Name:      modelName,
 					Namespace: testNamespace,
 				},
@@ -668,7 +679,7 @@ var _ = Describe("LocalModelNamespaceCache controller", func() {
 				if cachedModel.Status.ModelCopies.Available != 1 || cachedModel.Status.ModelCopies.Total != 1 || cachedModel.Status.ModelCopies.Failed != 0 {
 					return false
 				}
-				if cachedModel.Status.NodeStatus[nodeName1] != v1alpha1.NodeDownloaded {
+				if cachedModel.Status.NodeStatus[nodeName1] != v1alpha1.NodeModelDownloaded {
 					return false
 				}
 				return true
@@ -692,7 +703,7 @@ var _ = Describe("LocalModelNamespaceCache controller", func() {
 
 			modelName := "ns-serving"
 			cachedModel := &v1alpha1.LocalModelNamespaceCache{
-				ObjectMeta: metav1.ObjectMeta{Name: modelName, Namespace: testNamespace},
+				ObjectMeta: metav1.ObjectMeta{Name: modelName, Namespace: testNamespace, Labels: pinnedLabels},
 				Spec:       localModelNamespaceSpec,
 			}
 			Expect(k8sClient.Create(ctx, cachedModel)).Should(Succeed())
@@ -771,7 +782,7 @@ var _ = Describe("LocalModelNamespaceCache controller", func() {
 
 			modelName := "ns-novolume"
 			cachedModel := &v1alpha1.LocalModelNamespaceCache{
-				ObjectMeta: metav1.ObjectMeta{Name: modelName, Namespace: testNamespace},
+				ObjectMeta: metav1.ObjectMeta{Name: modelName, Namespace: testNamespace, Labels: pinnedLabels},
 				Spec:       localModelNamespaceSpec,
 			}
 			Expect(k8sClient.Create(ctx, cachedModel)).Should(Succeed())
@@ -816,7 +827,7 @@ var _ = Describe("LocalModelNamespaceCache controller", func() {
 			defer k8sClient.Delete(ctx, nodeGroup1)
 
 			cachedModel := &v1alpha1.LocalModelNamespaceCache{
-				ObjectMeta: metav1.ObjectMeta{Name: modelName, Namespace: testNamespace},
+				ObjectMeta: metav1.ObjectMeta{Name: modelName, Namespace: testNamespace, Labels: pinnedLabels},
 				Spec:       localModelNamespaceSpec,
 			}
 			Expect(k8sClient.Create(ctx, cachedModel)).Should(Succeed())
@@ -854,6 +865,7 @@ var _ = Describe("LocalModelNamespaceCache controller", func() {
 			modelName := "ns-iris-delete"
 			cachedModel := &v1alpha1.LocalModelNamespaceCache{
 				ObjectMeta: metav1.ObjectMeta{
+					Labels:    pinnedLabels,
 					Name:      modelName,
 					Namespace: testNamespace,
 				},
@@ -918,7 +930,8 @@ var _ = Describe("LocalModelNamespaceCache controller", func() {
 			clusterModelName := "cluster-model"
 			clusterModel := &v1alpha1.LocalModelCache{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: clusterModelName,
+					Labels: pinnedLabels,
+					Name:   clusterModelName,
 				},
 				Spec: v1alpha1.LocalModelCacheSpec{
 					SourceModelUri: sourceModelUri,
@@ -932,6 +945,7 @@ var _ = Describe("LocalModelNamespaceCache controller", func() {
 			nsModelName := "ns-model"
 			nsModel := &v1alpha1.LocalModelNamespaceCache{
 				ObjectMeta: metav1.ObjectMeta{
+					Labels:    pinnedLabels,
 					Name:      nsModelName,
 					Namespace: testNamespace,
 				},
@@ -1006,6 +1020,7 @@ var _ = Describe("LocalModelNamespaceCache controller", func() {
 			modelName := "ns-iris-pv-delete"
 			cachedModel := &v1alpha1.LocalModelNamespaceCache{
 				ObjectMeta: metav1.ObjectMeta{
+					Labels:    pinnedLabels,
 					Name:      modelName,
 					Namespace: testNamespace,
 				},

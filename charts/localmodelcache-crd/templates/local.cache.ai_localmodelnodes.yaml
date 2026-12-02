@@ -71,6 +71,22 @@ spec:
             type: object
           status:
             properties:
+              foundModels:
+                items:
+                  properties:
+                    foundTime:
+                      format: date-time
+                      type: string
+                    storageKey:
+                      type: string
+                  required:
+                  - foundTime
+                  - storageKey
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - storageKey
+                x-kubernetes-list-type: map
               modelStatus:
                 additionalProperties:
                   enum:
@@ -81,6 +97,33 @@ spec:
                   - ModelDownloadError
                   type: string
                 type: object
+              modelUsage:
+                items:
+                  properties:
+                    lastUsedTime:
+                      format: date-time
+                      type: string
+                    pendingPods:
+                      format: int32
+                      type: integer
+                    pods:
+                      format: int32
+                      type: integer
+                    storageKey:
+                      type: string
+                    useCount:
+                      format: int64
+                      type: integer
+                  required:
+                  - storageKey
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - storageKey
+                x-kubernetes-list-type: map
+              usageObservedTime:
+                format: date-time
+                type: string
             type: object
         type: object
     served: true

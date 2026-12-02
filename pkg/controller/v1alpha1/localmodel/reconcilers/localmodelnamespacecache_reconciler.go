@@ -319,6 +319,11 @@ func (c *LocalModelNamespaceCacheReconciler) localmodelNodeFuncNamespaceCache(ct
 			})
 		}
 	}
+	if used := modelsInUse(localmodelNode); used.Len() > 0 {
+		requests = append(requests, c.requestsFor(ctx, func(model *v1alpha1.LocalModelNamespaceCache) bool {
+			return !model.Spec.SharedPVCMode() && used.Has(model.Spec.StorageKey())
+		})...)
+	}
 	return requests
 }
 

@@ -45,16 +45,46 @@ spec:
 If the nodes are tainted, set `localmodelcache.localmodelnode.controller.tolerations`. It applies to
 the node agent and to the download Jobs.
 
-`storageLimit` caps the group. A cache is refused when the `modelSize` of all its caches, counting
-each source once, would exceed it, unless the group evicts models (see
-[Evict unused models](#evict-unused-models)). The check trusts `modelSize` and counts each group on
-its own, so also give the models their own disk: PV and PVC sizes do not limit a `local` volume.
-`kubectl get localmodelnodegroups` shows the limit and the space in use.
+`storageLimit` caps the models on each node of the group, counting each source once. Pinned models
+go to every node, so a cache that would take them over the limit is refused, and so is a model too
+large to fit next to them. Pinning a model that leaves another one too little room next to the
+pinned models is allowed, with a warning that names the models that no longer fit on any node: Pods
+that need them wait. Any other model takes room on a node only once a Pod there needs it (see
+[Where models download](#where-models-download)). The check trusts `modelSize` and counts each
+group on its own, so also give the models their own disk: PV and PVC sizes do not limit a `local`
+volume. `kubectl get localmodelnodegroups` shows the limit and the space used on the fullest node.
 
-## Evict unused models
+## Where models download
 
-A full group refuses new caches. With an eviction policy, it makes room for a new model instead,
-by removing models that no Pod uses from its nodes:
+Only pinned models go to every node of their groups, as soon as their cache is created. Pin a cache
+with a label:
+
+```sh
+kubectl label localmodelnamespacecache qwen3 -n inference local.cache.ai/pinned=true
+```
+
+Any other model downloads to a node once a Pod that mounts its claim is scheduled there. The node
+agent sees the Pod, the controller adds the model to that node, and the Pod waits in
+`ContainerCreating` until the download ends (see [Wait for the download](#wait-for-the-download)).
+The model then stays on the node for the next Pods, until the node evicts it to make room or its
+cache is deleted. A node that joins the group gets the pinned models only, and removing the label
+leaves the model where it is.
+
+A cache's `status.nodeStatus` shows `ModelOnDemand` for the nodes that do not have its model because
+no Pod there needed it, and `status.copies.total` leaves them out.
+
+A node that registers again, for example after it was removed from the cluster and joined back,
+keeps its models. Its node agent lists the complete models it finds on the disk in the
+`status.foundModels` of the node's new LocalModelNode, and the controller takes back those of the
+caches of the node's groups, which count toward `storageLimit` again. The agent deletes the folders
+of other models ten minutes after it found them. A pinned model that the node lacks may download
+before its agent reports: if Pods on the node already use the models it found, the node then holds
+more than `storageLimit` until they stop.
+
+### Make room on a full node
+
+A node that has no room for a model that a Pod there needs, or for a pinned model, evicts models
+that no Pod on it uses and no cache pins, in the order of the group's eviction policy:
 
 ```yaml
 apiVersion: local.cache.ai/v1alpha1
@@ -64,71 +94,53 @@ metadata:
 spec:
   storageLimit: 200Gi
   eviction:
-    policy: LeastRecentlyUsed
+    policy: LeastRecentlyUsed   # the default
   persistentVolumeSpec: ...
 ```
 
 | `policy` | Evicts first |
 | --- | --- |
-| `None` (default) | Nothing: a cache that does not fit is refused. |
-| `LeastRecentlyUsed` | The model whose last Pod stopped longest ago. A model no Pod used counts from the creation of its newest cache. |
-| `LeastFrequentlyUsed` | The model that Pods started to use the fewest times. A new model has no uses, so it goes early. |
+| `LeastRecentlyUsed` (default) | The model whose last Pod on the node stopped longest ago. A model that no Pod on the node used counts from the creation of its newest cache. |
+| `LeastFrequentlyUsed` | The model that Pods on the node started to use the fewest times. |
 | `OldestFirst` | The model whose newest cache was created first. |
 | `LargestFirst` | The largest model, so that the fewest models go. |
+| `None` | Nothing: a model stays on a node until its cache is deleted, so on a full node new Pods wait. |
 
-The other policies break ties by recency. A model is in use while a Pod that has not finished, a
-`Pending` one included, mounts a claim of it on the group: the claims the controller creates, or a
-PersistentVolume of your own of the model's folder. Models in use are never evicted, and neither
-are the models of caches labelled `local.cache.ai/pinned: "true"`. Only the models needed go: when
-the policy takes a small model and then a large one that makes enough room alone, the small one
-stays. A new model takes room only from models cached before it, so of two caches created in the
-same second the second one waits as `Pending` until room frees. A model that a Pod waits for, or
-that is pinned, can take room from any idle model. When evicting would still leave no room, the
-cache is refused, and the error lists the models in use, pinned or waiting before it. A cache that
-fits after evicting is accepted with a warning that names the models to evict.
+The other policies break ties by recency. A model is in use on a node while a Pod there that has
+not finished, a `Pending` one included, mounts a claim of it: the claims the controller creates, or
+a PersistentVolume of your own of the model's folder. Each node counts its own uses and evicts only
+from itself. Only the models needed go: when the policy takes a small model and then a large one
+that makes enough room alone, the small one stays.
 
-An evicted model leaves every node of the group, and the node agent deletes its folder. Its caches
-and their claims stay. Their `status.nodeStatus` shows `NodeEvicted` for those nodes, and they get an
-`Evicted` event. The model is downloaded again, evicting other models if needed, when:
-
-- a Pod mounts its claim. The Pod waits in `ContainerCreating` for the folder, and may start before
-  the download ends, as on a node that never had the model.
-- a new cache of the model is created.
-- one of its caches is pinned.
-
-Without room, it stays evicted and its caches get `WaitingForSpace` events. The group checks every
-minute which models Pods use. Its status lists every model of its caches:
-
-```sh
-kubectl get localmodelnodegroup gpu -o yaml
-```
+When evicting would not make room, because the other models on the node are in use or pinned, the
+model waits. Its caches get a `WaitingForSpace` event that names the node and the models in the way,
+`status.nodeStatus` shows `ModelDownloadPending` there, and the download starts as soon as room
+frees. A Pod that mounts several models holds those already on its node while it waits for the
+others, so a Pod whose models do not fit on one node together never starts: the event says so when
+only Pods that have not started use the models in the way. The scheduler does not see the room on a
+node's disk either, and may place a Pod on a node whose models are all in use, where it waits. Size
+`storageLimit` for the models that run together on a node. An evicted model's caches get an
+`Evicted` event, and the model downloads to that node again when a Pod there needs it. The node
+group's status shows the space each node uses:
 
 ```yaml
 status:
-  used: 156Gi
-  available: 44Gi
-  models:
-    - sourceModelUri: hf://meta-llama/Llama-3.1-70B-Instruct
-      storageKey: 9c1f0a7b3e2d4c5a
-      size: 140Gi
-      state: InUse            # InUse, Idle, Evicted, or Pending while a new model waits for room
-      lastUsedTime: "2026-12-01T09:12:00Z"
-      useCount: 4
-    - sourceModelUri: hf://google/gemma-3-27b-it
-      storageKey: 77aa01c2d3e4f5b6
-      size: 54Gi
-      state: Evicted
-      evictionTime: "2026-12-01T10:02:11Z"
+  used: 180Gi          # on the fullest node
+  available: 20Gi      # room left on every node
+  nodes:
+    - name: worker-1
+      used: 180Gi
+    - name: worker-2
+      used: 156Gi
 ```
 
-Lowering `storageLimit`, or a cache growing its `modelSize`, evicts models until the group fits. If
-the models in use alone exceed the limit, nothing is evicted and new caches are refused. Setting the
-policy back to `None` downloads the evicted models again, even beyond the limit. Usage is counted
-from the time eviction is turned on.
-
-Eviction cannot see Pods that mount a volume of the whole node path, rather than of a model's folder,
-and a Pod that starts at the moment its model is evicted loses its files until the model downloads
-again.
+Lowering `storageLimit`, or a cache growing its `modelSize`, evicts idle models until each node fits.
+Models in use or pinned beyond the limit stay. The node agent reports which models Pods use, so a
+node evicts nothing while its agent does not report, as during an upgrade from v0.4, or while it
+cannot read the claim of a Pod on the node. The agent then logs the error and deletes no model folder
+until it can. Eviction cannot
+see Pods that mount a volume of the whole node path, rather than of a model's folder, and a Pod that
+is scheduled at the moment its model is evicted waits until the model downloads again.
 
 ## Cache the model and mount it
 
@@ -146,9 +158,10 @@ spec:
   nodeGroups: [gpu]
 ```
 
-The controller downloads the model to every node in the group and creates the PVC
-`qwen3-gpu` in `inference`, which `status.persistentVolumeClaims` lists. The root of the claim
-is the model's own folder, so mount it at any directory without a `subPath`:
+The controller creates the PVC `qwen3-gpu` in `inference`, which `status.persistentVolumeClaims`
+lists. The model downloads to a node of the group once a Pod that mounts the claim runs there, or to
+every node at once if the cache is pinned. The root of the claim is the model's own folder, so mount
+it at any directory without a `subPath`:
 
 ```yaml
 spec:
@@ -169,10 +182,13 @@ spec:
 
 ## Wait for the download
 
-The volume is pinned to the node group, so the Pod runs on one of its nodes. On a node where the
-download has not started, the Pod waits in `ContainerCreating` until the folder exists. It does
-not wait for the download to finish, so check that `status.copies.available` equals
-`status.copies.total`, the number of nodes in the group, before you deploy.
+The volume is pinned to the node group, so the Pod runs on one of its nodes. A download writes to a
+staging folder that becomes the model's folder only once it finishes, so on a node without the model
+the Pod waits in `ContainerCreating`, with `FailedMount` events, until the download ends. The kubelet
+then mounts the model on its next try, at most about two minutes later. A Deployment may report that
+it exceeded its `progressDeadlineSeconds` while a large model downloads, but its Pods keep waiting;
+raise the deadline to avoid the noise. To have a model on every node before you deploy, pin its
+cache and wait until `status.copies.available` equals `status.copies.total`.
 
 ## How claims behave
 
@@ -274,8 +290,9 @@ creates its claim when the other is gone. The files stay all the time.
 With `disableVolumeManagement`, or for a claim of another name, create a `hostPath` PV and a PVC
 yourself. The path is the node group's path followed by `status.subPath`. Give the PV the node
 affinity of the node group, `type: Directory` and a `claimRef` to your claim, and mount the claim
-with `readOnly: true`. Nothing protects it: deleting the last cache of the model removes the files
-under running Pods.
+with `readOnly: true`. A Pod that mounts it brings the model to its node like one that mounts the
+controller's claim. Deleting the last cache of the model is not refused for such a claim, but the
+node agent keeps the files on a node until the Pods there that mount them stop.
 
 ## Shared PVC instead of node disks
 

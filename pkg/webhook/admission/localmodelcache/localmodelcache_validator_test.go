@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/constants"
 )
 
 var storageURI = "gs://testbucket/testmodel"
@@ -168,8 +169,10 @@ func TestLocalModelCacheValidatorEnforcesStorageLimit(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "gpu1"},
 		Spec:       v1alpha1.LocalModelNodeGroupSpec{StorageLimit: resource.MustParse("10Gi")},
 	}
+	// Every node holds the pinned model, so another model must fit next to it.
 	stored := makeTestLocalModelCache()
 	stored.UID = "stored"
+	stored.Labels = map[string]string{constants.PinnedLabelKey: constants.PinnedLabelValue}
 	reader := fake.NewClientBuilder().WithObjects(&nodeGroup, &stored).WithScheme(s).Build()
 	validator := LocalModelCacheValidator{Client: reader}
 
@@ -235,7 +238,7 @@ func TestLocalModelCacheValidatorSource(t *testing.T) {
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 }
 
-func TestLocalModelCacheValidatorWarnsAboutEvictions(t *testing.T) {
+func TestLocalModelCacheValidatorKeepsRoomForPinnedModels(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	s := runtime.NewScheme()
 	g.Expect(corev1.AddToScheme(s)).To(gomega.Succeed())
@@ -252,20 +255,20 @@ func TestLocalModelCacheValidatorWarnsAboutEvictions(t *testing.T) {
 				PersistentVolumeSource: corev1.PersistentVolumeSource{Local: &corev1.LocalVolumeSource{Path: "/mnt/models"}},
 			},
 		},
-		Status: v1alpha1.LocalModelNodeGroupStatus{Models: []v1alpha1.NodeGroupModel{{
-			StorageKey: stored.Spec.StorageKey(), SourceModelUri: stored.Spec.SourceModelUri,
-			Size: resource.MustParse("8Gi"), State: v1alpha1.NodeGroupModelIdle,
-		}}},
 	}
+	stored.Labels = map[string]string{constants.PinnedLabelKey: constants.PinnedLabelValue}
 	validator := LocalModelCacheValidator{Client: fake.NewClientBuilder().WithObjects(&nodeGroup, &stored).WithScheme(s).Build()}
 
 	added := makeTestLocalModelCache()
 	added.Name = "added"
 	added.Spec.SourceModelUri = "gs://testbucket/other"
-	added.Spec.ModelSize = resource.MustParse("4Gi")
+	added.Spec.ModelSize = resource.MustParse("2Gi")
 	warnings, err := validator.ValidateCreate(t.Context(), &added)
-	g.Expect(err).NotTo(gomega.HaveOccurred())
-	g.Expect(warnings).To(gomega.ConsistOf(gomega.ContainSubstring("evicts " + storageURI + " (8Gi)")))
+	g.Expect(err).NotTo(gomega.HaveOccurred(), "a model that fits next to the pinned one")
+	g.Expect(warnings).To(gomega.BeEmpty())
+	added.Spec.ModelSize = resource.MustParse("4Gi")
+	_, err = validator.ValidateCreate(t.Context(), &added)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("next to its pinned models, which take 8Gi of its storageLimit 10Gi on every node")))
 
 	grown := stored.DeepCopy()
 	grown.Spec.ModelSize = resource.MustParse("11Gi")

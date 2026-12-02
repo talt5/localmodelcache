@@ -1,22 +1,24 @@
 # Cache a model on the local disks of a node group and serve it with vLLM.
 #
-# The node agent downloads the model to <hostPath>/models/<storage key> on every node of
-# the group. The LocalModelNamespaceCache creates the PVC qwen3-gpu in its namespace. The root
-# of the claim is the model's folder, and its volume is pinned to the node group. Deploy once
-# every node has the model:
+# The LocalModelNamespaceCache creates the PVC qwen3-gpu in its namespace. The root of the claim
+# is the model's folder, <hostPath>/models/<storage key>, and its volume is pinned to the node
+# group. The node agent downloads the model to a node once a Pod that mounts the claim runs there,
+# and the Pod waits in ContainerCreating until the download ends. Label the cache
+# local.cache.ai/pinned=true to download it to every node of the group at once instead:
 #
-#   kubectl get localmodelnamespacecache qwen3 -n inference -o jsonpath='{.status.copies}'
+#   kubectl get localmodelnamespacecache qwen3 -n inference -o jsonpath='{.status.nodeStatus}'
 ---
 apiVersion: local.cache.ai/v1alpha1
 kind: LocalModelNodeGroup
 metadata:
   name: gpu
 spec:
-  storageLimit: 200Gi
-  # To make room for a new model by evicting the models that no Pod uses, set a policy:
-  # LeastRecentlyUsed, LeastFrequentlyUsed, OldestFirst or LargestFirst.
+  storageLimit: 200Gi   # per node
+  # A full node evicts the models that no Pod on it uses and no cache pins, by this policy:
+  # LeastRecentlyUsed (the default), LeastFrequentlyUsed, OldestFirst, LargestFirst, or None to
+  # keep each model until its cache is deleted.
   eviction:
-    policy: None
+    policy: LeastRecentlyUsed
   persistentVolumeSpec:
     accessModes: [ReadWriteOnce]
     capacity:

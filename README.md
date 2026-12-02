@@ -9,8 +9,9 @@
 LocalModelCache works with any workload that can mount a PVC, such as a vLLM Deployment or your own
 server. It does not serve models itself.
 
-- **Model cache:** downloads a model once to every node of a group, and gives Pods a PVC to mount. A
-  full group can evict the models that no Pod uses.
+- **Model cache:** downloads a model to a node when a Pod there needs it, or to every node of a group
+  for a pinned cache, and gives Pods a PVC to mount. A full node evicts the models that no Pod on it
+  uses.
 - **Shared storage:** or imports it once into a ReadWriteMany PVC of yours.
 - **Kernel cache:** captures what a Deployment compiled, such as vLLM's `torch.compile` cache, as an OCI
   image and mounts it into its later Pods.
@@ -52,8 +53,8 @@ kubectl label node <node> local.cache.ai/node=worker
 kubectl create namespace inference
 kubectl apply -f docs/samples/vllm-node-local.yaml
 
-# Follow the download. Until it is complete, vLLM can fail and restart.
-kubectl get localmodelnamespacecache qwen3 -n inference -o jsonpath='{.status.copies}'
+# The vLLM Pod waits in ContainerCreating while the model downloads to its node.
+kubectl get localmodelnamespacecache qwen3 -n inference -o jsonpath='{.status.nodeStatus}'
 ```
 
 A workload then mounts the model like any other volume:
@@ -84,7 +85,7 @@ The API group is `local.cache.ai/v1alpha1`.
 
 | Resource | Scope | What it does |
 | --- | --- | --- |
-| `LocalModelNodeGroup` | cluster | A set of nodes, and the local volume on each of them, that holds cached models, and how it evicts them when full. |
+| `LocalModelNodeGroup` | cluster | A set of nodes, and the local volume on each of them, that holds cached models, and how a full node evicts them. |
 | `LocalModelCache` | cluster | Downloads a model to the nodes of its node groups, and gives workloads a PVC to mount in every namespace it selects. |
 | `LocalModelNamespaceCache` | namespace | Downloads a model to the nodes of its node groups, or into a ReadWriteMany PVC you provide, and gives workloads in its namespace a PVC to mount. |
 | `ClusterStorageContainer` | cluster | Sets the container, env and credentials that download models of a URI prefix, and can map a prefix of your own to a real one. |

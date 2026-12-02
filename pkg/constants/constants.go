@@ -60,8 +60,8 @@ const (
 	ModelsNamespaceLabelValue = "enabled"
 )
 
-// A cache with this label pins its model: a node group never evicts it, and downloads it again if it
-// was evicted.
+// A cache with this label pins its model: it goes to every node of the cache's node groups, and no
+// node evicts it.
 const (
 	PinnedLabelKey   = APIGroupName + "/pinned"
 	PinnedLabelValue = "true"

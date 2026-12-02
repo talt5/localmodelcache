@@ -21,6 +21,8 @@ limitations under the License.
 // +kubebuilder:rbac:groups=local.cache.ai,resources=localmodelnodes/finalizers,verbs=update
 // +kubebuilder:rbac:groups=core,resources=configmaps,resourceNames=localmodelcache-config,verbs=get,namespace=localmodelcache
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=core,resources=pods,verbs=list;watch
+// +kubebuilder:rbac:groups=core,resources=persistentvolumeclaims;persistentvolumes,verbs=get
 // +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
 // +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
 //
@@ -40,9 +42,11 @@ import (
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -84,6 +88,12 @@ type LocalModelNodeReconciler struct {
 	Scheme            *runtime.Scheme
 	CredentialBuilder *credentials.CredentialBuilder
 	ConfigMap         *corev1.ConfigMap
+	// claimFolders remembers the model folder of each claim of the Pods on the node.
+	claimFolders map[podClaim]claimFolder
+	// reported holds the LocalModelNodes whose status this node agent wrote. Such a status can be
+	// empty again, while the agent cannot tell which models Pods use and the spec lists no model,
+	// but the folders on the disk are not then found ones.
+	reported sets.Set[types.UID]
 }
 
 var (
@@ -160,7 +170,7 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 	}
 	container := download.Container
 
-	// Use hash-based folder path for storage deduplication
+	// The download writes to a staging folder, which becomes the model's folder once it finishes.
 	storageKey := modelInfo.StorageKey()
 	container.Args = []string{download.URI, MountPath}
 	container.VolumeMounts = []corev1.VolumeMount{
@@ -168,7 +178,7 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 			MountPath: MountPath,
 			Name:      constants.PvcSourceMountName,
 			ReadOnly:  false,
-			SubPath:   filepath.Join("models", storageKey),
+			SubPath:   filepath.Join(stagingFolder, storageKey),
 		},
 	}
 
@@ -258,6 +268,10 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 		c.Log.Error(err, "Failed to set controller reference", "name", modelInfo.ModelName)
 		return nil, err
 	}
+	// No other Job of the folder runs, so what is in its staging folder is left from one that failed.
+	if err := fsHelper.prepareStaging(storageKey); err != nil {
+		return nil, fmt.Errorf("prepare the staging folder of %s: %w", storageKey, err)
+	}
 	jobs := c.Clientset.BatchV1().Jobs(jobNs)
 	createdJob, err := jobs.Create(ctx, job, metav1.CreateOptions{})
 	if err != nil {
@@ -282,9 +296,10 @@ func getModelStatusFromJobStatus(jobStatus batchv1.JobStatus) v1alpha1.ModelStat
 	}
 }
 
-// Delete models that are not in the spec
+// deleteModels deletes the folders of the models that are not in the spec, except those to keep,
+// and the staging folders of the models that are not in the spec.
 // Uses hash-based folder names (storageKey) for storage deduplication
-func (c *LocalModelNodeReconciler) deleteModels(localModelNode v1alpha1.LocalModelNode) error {
+func (c *LocalModelNodeReconciler) deleteModels(localModelNode v1alpha1.LocalModelNode, keep sets.Set[string]) error {
 	// 1. Scan model dir and get a list of existing folders representing downloaded models
 	foldersToRemove := map[string]struct{}{}
 	entries, err := fsHelper.getModelFolders()
@@ -310,11 +325,32 @@ func (c *LocalModelNodeReconciler) deleteModels(localModelNode v1alpha1.LocalMod
 	if len(foldersToRemove) != 0 {
 		c.Log.Info("Found model(s) to remove", "num of models", len(foldersToRemove))
 		for storageKey := range foldersToRemove {
+			if keep.Has(storageKey) {
+				c.Log.Info("Keeping the folder of a model that a Pod on the node uses, or that the controller may take back", "storageKey", storageKey)
+				continue
+			}
 			c.Log.Info("Removing model folder", "storageKey", storageKey)
 			if err := fsHelper.removeModel(storageKey); err != nil {
 				c.Log.Error(err, "Failed to remove model directory", "storageKey", storageKey)
 				errs = append(errs, err)
 			}
+		}
+	}
+
+	// 4. Downloads of models that are no longer in the spec
+	staged, err := fsHelper.getStagedFolders()
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	for _, entry := range staged {
+		if !entry.IsDir() || slices.ContainsFunc(localModelNode.Spec.LocalModels, func(model v1alpha1.LocalModelInfo) bool {
+			return model.StorageKey() == entry.Name()
+		}) {
+			continue
+		}
+		c.Log.Info("Removing the staging folder of a model that is not in the spec", "storageKey", entry.Name())
+		if err := fsHelper.removeStaged(entry.Name()); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
@@ -410,31 +446,61 @@ func (c *LocalModelNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		c.Log.Error(err, "Error getting LocalModelNode", "name", req.Name)
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
+	stored := localModelNode.Status.DeepCopy()
+	// A new LocalModelNode, as after the node registered again, has never had a status. The folders
+	// on the disk that its spec does not list may be models that the controller takes back.
+	fresh := !c.reported.Has(localModelNode.UID) && stored.UsageObservedTime == nil && len(stored.ModelStatus) == 0 &&
+		len(stored.ModelUsage) == 0 && len(stored.FoundModels) == 0
+	now := metav1.Now()
 
-	// 4. Cleanup jobs for models that are not in the spec
+	// 4. Count the Pods on the node that use each model. The controller places and evicts models
+	// by it, and the folders of the models in use stay.
+	report, usageErr := c.recordUsage(ctx, &localModelNode, now)
+	if usageErr != nil {
+		c.Log.Error(usageErr, "Cannot tell which models all Pods on the node use: no model folder is deleted until it can")
+	}
+
+	// 5. Cleanup jobs for models that are not in the spec
 	if err := c.cleanupJobs(ctx, localModelNode); err != nil {
 		c.Log.Error(err, "Job cleanup err")
 		return reconcile.Result{}, err
 	}
 
-	// 5. Delete models that are not in the spec. A node group that evicts a model for another
-	// changes both at once, and the disk must be free before the new download fills it.
-	deleteErr := c.deleteModels(localModelNode)
+	// 6. Delete models that are not in the spec, except those that Pods use and those found on the
+	// disk while the controller decides about them. The controller evicts a model for another with
+	// one change, and the disk must be free before the new download fills it.
+	keep, deleteErr := c.recordFound(&localModelNode, report, fresh, now)
+	if deleteErr == nil && report.complete {
+		deleteErr = c.deleteModels(localModelNode, keep)
+	}
 	if deleteErr != nil {
 		c.Log.Error(deleteErr, "Model deletion err")
 	}
 
-	// 6. Download models not present locally
-	downloadErr := c.downloadModels(ctx, &localModelNode)
+	// 7. Download models not present locally
+	modelStatus, downloadErr := c.downloadModels(ctx, &localModelNode, report)
 	if downloadErr != nil {
 		c.Log.Error(downloadErr, "Model download err")
 	}
-	if err := errors.Join(downloadErr, deleteErr); err != nil {
+	localModelNode.Status.ModelStatus = modelStatus
+	var statusErr error
+	if !equality.Semantic.DeepEqual(stored, &localModelNode.Status) {
+		if statusErr = c.Status().Update(ctx, &localModelNode); statusErr == nil {
+			c.Log.Info("status updated", "name", localModelNode.Name, "modelStatus", modelStatus)
+		}
+	}
+	if statusErr == nil {
+		if c.reported == nil {
+			c.reported = sets.New[types.UID]()
+		}
+		c.reported.Insert(localModelNode.UID)
+	}
+	if err := errors.Join(usageErr, downloadErr, deleteErr, statusErr); err != nil {
 		return reconcile.Result{}, err
 	}
 
-	// Requeue to check local folders periodically
-	return reconcile.Result{RequeueAfter: reconcilationFreqency}, nil
+	// Requeue to check local folders periodically, and when a found folder's grace period ends
+	return reconcile.Result{RequeueAfter: nextCheck(localModelNode.Status.FoundModels, now.Time)}, nil
 }
 
 func (c *LocalModelNodeReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -451,5 +517,12 @@ func (c *LocalModelNodeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&v1alpha1.ClusterStorageContainer{}, handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: nodeName}}}
 		}), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// The Pods on the node that start or stop using a model. The manager caches only those.
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+			if obj.(*corev1.Pod).Spec.NodeName != nodeName {
+				return nil
+			}
+			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: nodeName}}}
+		}), builder.WithPredicates(podUseChangedPredicate())).
 		Complete(c)
 }

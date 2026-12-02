@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/constants"
 )
 
 var _ = Describe("Caches and the nodes that hold them", func() {
@@ -64,6 +65,7 @@ var _ = Describe("Caches and the nodes that hold them", func() {
 		return &v1alpha1.LocalModelNodeGroup{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: v1alpha1.LocalModelNodeGroupSpec{
+				StorageLimit: resource.MustParse("10Gi"),
 				PersistentVolumeSpec: corev1.PersistentVolumeSpec{
 					AccessModes:            []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 					Capacity:               corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("2Gi")},
@@ -92,15 +94,17 @@ var _ = Describe("Caches and the nodes that hold them", func() {
 		obj.Labels = map[string]string{groupLabel: group}
 		Expect(k8sClient.Patch(ctx, obj, patch)).To(Succeed())
 	}
+	// The caches here are pinned, so that every node of their groups holds their models.
+	pinned := map[string]string{constants.PinnedLabelKey: constants.PinnedLabelValue}
 	clusterCache := func(name string, groups ...string) *v1alpha1.LocalModelCache {
 		return &v1alpha1.LocalModelCache{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: pinned},
 			Spec:       v1alpha1.LocalModelCacheSpec{SourceModelUri: "hf://org/" + name, ModelSize: resource.MustParse("1Gi"), NodeGroups: groups},
 		}
 	}
 	namespaceCache := func(namespace, name string, groups ...string) *v1alpha1.LocalModelNamespaceCache {
 		return &v1alpha1.LocalModelNamespaceCache{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: pinned},
 			Spec:       v1alpha1.LocalModelNamespaceCacheSpec{SourceModelUri: "hf://org/" + name, ModelSize: resource.MustParse("1Gi"), NodeGroups: groups},
 		}
 	}
@@ -169,7 +173,7 @@ var _ = Describe("Caches and the nodes that hold them", func() {
 
 		setGroup(ctx, ready, second)
 		Eventually(held(ctx, worker), timeout, interval).Should(Equal([]string{cache.Name}))
-		Eventually(nodesOf(ctx, cache), timeout, interval).Should(Equal(map[string]v1alpha1.NodeStatus{worker: v1alpha1.NodeDownloadPending}))
+		Eventually(nodesOf(ctx, cache), timeout, interval).Should(Equal(map[string]v1alpha1.NodeStatus{worker: v1alpha1.NodeModelDownloadPending}))
 	})
 
 	It("Should cache once a missing node group is created", func(ctx SpecContext) {
@@ -225,11 +229,11 @@ var _ = Describe("Caches and the nodes that hold them", func() {
 			markDownloaded(ctx, name, cache.Name)
 		}
 		Eventually(nodesOf(ctx, cache), timeout, interval).Should(Equal(map[string]v1alpha1.NodeStatus{
-			stays: v1alpha1.NodeDownloaded, leaves: v1alpha1.NodeDownloaded,
+			stays: v1alpha1.NodeModelDownloaded, leaves: v1alpha1.NodeModelDownloaded,
 		}))
 
 		setGroup(ctx, leaving, "none")
-		Eventually(nodesOf(ctx, cache), timeout, interval).Should(Equal(map[string]v1alpha1.NodeStatus{stays: v1alpha1.NodeDownloaded}))
+		Eventually(nodesOf(ctx, cache), timeout, interval).Should(Equal(map[string]v1alpha1.NodeStatus{stays: v1alpha1.NodeModelDownloaded}))
 		Expect(cache.Status.ModelCopies).To(Equal(&v1alpha1.ModelCopies{Total: 1, Available: 1}))
 		Consistently(held(ctx, leaves), time.Second, interval).Should(Equal([]string{cache.Name}), "Pods on the node may still read the files")
 
@@ -248,7 +252,7 @@ var _ = Describe("Caches and the nodes that hold them", func() {
 		create(ctx, cache)
 		Eventually(held(ctx, worker), timeout, interval).Should(Equal([]string{cache.Name}))
 		markDownloaded(ctx, worker, cache.Name)
-		Eventually(nodesOf(ctx, cache), timeout, interval).Should(HaveKeyWithValue(worker, v1alpha1.NodeDownloaded))
+		Eventually(nodesOf(ctx, cache), timeout, interval).Should(HaveKeyWithValue(worker, v1alpha1.NodeModelDownloaded))
 
 		Expect(k8sClient.Delete(ctx, removed)).To(Succeed())
 		Eventually(nodesOf(ctx, cache), timeout, interval).Should(BeEmpty())
@@ -330,7 +334,7 @@ var _ = Describe("Caches and the nodes that hold them", func() {
 		for _, obj := range objects(keep) {
 			Expect(gone(ctx, obj)()).To(BeFalse(), obj.GetName())
 		}
-		Eventually(nodesOf(ctx, cache), timeout, interval).Should(Equal(map[string]v1alpha1.NodeStatus{keepNode: v1alpha1.NodeDownloadPending}))
+		Eventually(nodesOf(ctx, cache), timeout, interval).Should(Equal(map[string]v1alpha1.NodeStatus{keepNode: v1alpha1.NodeModelDownloadPending}))
 		Expect(cache.Status.PersistentVolumeClaims).To(Equal([]string{cache.Name + "-" + keep}))
 	})
 

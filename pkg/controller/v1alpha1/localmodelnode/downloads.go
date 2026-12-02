@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -119,11 +120,18 @@ func sameStatus(models []v1alpha1.LocalModelInfo, status v1alpha1.ModelStatus) m
 // already, and it expires after jobTTLSecondsAfterFinished.
 func nextDownload(models []v1alpha1.LocalModelInfo, folderExists bool, previous map[string]v1alpha1.ModelStatus, folderJobs []batchv1.Job) (v1alpha1.ModelStatus, []v1alpha1.LocalModelInfo) {
 	if len(folderJobs) == 0 {
-		// The Jobs of a finished download expire. Without one, the folder may be incomplete.
+		// The Jobs of a finished download expire. A download moves the folder into place only once
+		// it finished, so a folder whose models have no status, as on a new LocalModelNode, is
+		// complete. One with another status may be what a download of an earlier version, which
+		// wrote in place, left when it stopped.
 		downloaded := slices.ContainsFunc(models, func(model v1alpha1.LocalModelInfo) bool {
 			return previous[model.GetStatusKey()] == v1alpha1.ModelDownloaded
 		})
-		if folderExists && downloaded {
+		known := slices.ContainsFunc(models, func(model v1alpha1.LocalModelInfo) bool {
+			_, ok := previous[model.GetStatusKey()]
+			return ok
+		})
+		if folderExists && (downloaded || !known) {
 			return v1alpha1.ModelDownloaded, nil
 		}
 		return "", models
@@ -191,6 +199,69 @@ func replacedJobs(folderJobs []batchv1.Job, spec string) (current, remove []batc
 	return current, remove, wait
 }
 
+// publishDownload moves the download of a folder into place once its newest Job has finished it in
+// the staging folder, and reports whether the model's folder exists. A folder that a Pod on the node
+// reads is replaced only once the Pod stops.
+func (c *LocalModelNodeReconciler) publishDownload(storageKey string, folderExists bool, folderJobs []batchv1.Job, report usageReport) (bool, error) {
+	if !finishedInStaging(folderJobs) || (folderExists && report.mayBeInUse(storageKey)) {
+		return folderExists, nil
+	}
+	staged, err := fsHelper.hasStagedModel(storageKey)
+	if err != nil || !staged {
+		return folderExists, err
+	}
+	c.Log.Info("Moving a finished download into place", "storageKey", storageKey, "replaces", folderExists)
+	if err := fsHelper.publishModel(storageKey); err != nil {
+		return folderExists, fmt.Errorf("move the download of %s into place: %w", storageKey, err)
+	}
+	return true, nil
+}
+
+// finishedInStaging reports whether the newest download Job of a folder succeeded into the staging
+// folder and no other one runs. Jobs of earlier versions wrote to the model's folder itself.
+func finishedInStaging(folderJobs []batchv1.Job) bool {
+	if len(folderJobs) == 0 || slices.ContainsFunc(folderJobs, func(job batchv1.Job) bool { return job.Status.Succeeded == 0 && !jobFailed(&job) }) {
+		return false
+	}
+	latest := slices.MaxFunc(folderJobs, func(a, b batchv1.Job) int {
+		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), cmp.Compare(a.Status.Succeeded, b.Status.Succeeded))
+	})
+	if latest.Status.Succeeded == 0 {
+		return false
+	}
+	for _, container := range latest.Spec.Template.Spec.Containers {
+		for _, mount := range container.VolumeMounts {
+			if mount.Name == constants.PvcSourceMountName && strings.HasPrefix(mount.SubPath, stagingFolder+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// removeUnvouchedStaging removes the staging folder of a model that no download Job can finish or
+// vouch for any more: what a download that failed or stopped left, or a finished copy whose Job
+// expired before it could replace the folder that Pods read.
+func (c *LocalModelNodeReconciler) removeUnvouchedStaging(ctx context.Context, node, storageKey string, folderJobs []batchv1.Job) error {
+	staged, err := fsHelper.hasStagedModel(storageKey)
+	if err != nil || !staged {
+		return err
+	}
+	vouched := func(jobs []batchv1.Job) bool {
+		return finishedInStaging(jobs) || slices.ContainsFunc(jobs, func(job batchv1.Job) bool { return job.Status.Succeeded == 0 && !jobFailed(&job) })
+	}
+	if vouched(folderJobs) {
+		return nil
+	}
+	// The informer may not know a Job that was created a moment ago.
+	live, err := listDownloadJobs(ctx, c.APIReader, client.MatchingLabels{nodeLabel: jobs.LabelValue(node), storageKeyLabel: storageKey})
+	if err != nil || vouched(live) {
+		return err
+	}
+	c.Log.Info("Removing a staging folder that no download Job vouches for", "storageKey", storageKey)
+	return fsHelper.removeStaged(storageKey)
+}
+
 func jobFailed(job *batchv1.Job) bool {
 	return slices.ContainsFunc(job.Status.Conditions, func(condition batchv1.JobCondition) bool {
 		return condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue
@@ -206,37 +277,29 @@ func launchErrorStatus(err error) v1alpha1.ModelStatus {
 	return v1alpha1.ModelDownloadPending
 }
 
-// downloadModels starts the Jobs that download missing models and records the state of every
-// model in the status of the LocalModelNode. A model that cannot be downloaded does not hold up
-// the others.
-func (c *LocalModelNodeReconciler) downloadModels(ctx context.Context, localModelNode *v1alpha1.LocalModelNode) error {
+// downloadModels starts the Jobs that download missing models, moves finished downloads into
+// place, and returns the state of every model, which the caller records in the status of the
+// LocalModelNode. A model that cannot be downloaded does not hold up the others. A folder that a
+// Pod on the node may use is not replaced.
+func (c *LocalModelNodeReconciler) downloadModels(ctx context.Context, localModelNode *v1alpha1.LocalModelNode, report usageReport) (map[string]v1alpha1.ModelStatus, error) {
 	nodeJobs, err := listDownloadJobs(ctx, c.Client, client.MatchingLabels{nodeLabel: jobs.LabelValue(localModelNode.Name)})
 	if err != nil {
-		return err
+		return localModelNode.Status.ModelStatus, err
 	}
 
 	newStatus := map[string]v1alpha1.ModelStatus{}
 	var errs []error
 	for _, models := range groupByFolder(localModelNode.Spec.LocalModels) {
-		statuses, err := c.downloadFolder(ctx, localModelNode, models, nodeJobs)
+		statuses, err := c.downloadFolder(ctx, localModelNode, models, nodeJobs, report)
 		maps.Copy(newStatus, statuses)
 		errs = append(errs, err)
 	}
-
-	if !maps.Equal(localModelNode.Status.ModelStatus, newStatus) {
-		localModelNode.Status.ModelStatus = newStatus
-		if err := c.Status().Update(ctx, localModelNode); err != nil {
-			errs = append(errs, err)
-		} else {
-			c.Log.Info("status updated", "name", localModelNode.Name, "modelStatus", newStatus)
-		}
-	}
-	return errors.Join(errs...)
+	return newStatus, errors.Join(errs...)
 }
 
 // downloadFolder starts the download of the folder that models share if it needs one, and
 // returns the status of each model.
-func (c *LocalModelNodeReconciler) downloadFolder(ctx context.Context, localModelNode *v1alpha1.LocalModelNode, models []v1alpha1.LocalModelInfo, nodeJobs []batchv1.Job) (map[string]v1alpha1.ModelStatus, error) {
+func (c *LocalModelNodeReconciler) downloadFolder(ctx context.Context, localModelNode *v1alpha1.LocalModelNode, models []v1alpha1.LocalModelInfo, nodeJobs []batchv1.Job, report usageReport) (map[string]v1alpha1.ModelStatus, error) {
 	storageKey := models[0].StorageKey()
 	previous := localModelNode.Status.ModelStatus
 	unchanged := sameStatus(models, v1alpha1.ModelDownloadPending)
@@ -255,6 +318,9 @@ func (c *LocalModelNodeReconciler) downloadFolder(ctx context.Context, localMode
 	if err != nil || wait {
 		return sameStatus(models, v1alpha1.ModelDownloadPending), err
 	}
+	if folderExists, err = c.publishDownload(storageKey, folderExists, folderJobs, report); err != nil {
+		return unchanged, err
+	}
 	status, candidates := nextDownload(models, folderExists, previous, folderJobs)
 	if len(candidates) > 0 {
 		// The informer may not know a Job that was created a moment ago.
@@ -271,6 +337,9 @@ func (c *LocalModelNodeReconciler) downloadFolder(ctx context.Context, localMode
 		status, candidates = nextDownload(models, folderExists, previous, folderJobs)
 	}
 	if len(candidates) == 0 {
+		if err := c.removeUnvouchedStaging(ctx, localModelNode.Name, storageKey, folderJobs); err != nil {
+			c.Log.Error(err, "Cannot remove a staging folder that no download Job vouches for", "storageKey", storageKey)
+		}
 		return sameStatus(models, status), nil
 	}
 

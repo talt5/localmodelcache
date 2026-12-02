@@ -149,3 +149,74 @@ func TestFileSystemHelper_ensureModelRootFolderExists(t *testing.T) {
 		t.Errorf("expected error due to permission denied, got nil")
 	}
 }
+
+// TestFileSystemHelper_staging downloads into a staging folder and moves it into place.
+func TestFileSystemHelper_staging(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o775); err != nil { //nolint:gosec // test directory permissions are not security-sensitive
+		t.Fatalf("chmod root: %v", err)
+	}
+	helper := NewFileSystemHelper(filepath.Join(root, "models"))
+	staging := filepath.Join(root, ".partial", "model")
+
+	if err := helper.prepareStaging("model"); err != nil {
+		t.Fatalf("prepareStaging() error = %v", err)
+	}
+	info, err := os.Stat(staging)
+	if err != nil {
+		t.Fatalf("stat staging folder: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o775 {
+		t.Errorf("staging folder permissions = %o, want those of the cache root, 775", got)
+	}
+	if err := os.WriteFile(filepath.Join(staging, "left-over"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if err := helper.prepareStaging("model"); err != nil {
+		t.Fatalf("prepareStaging() again error = %v", err)
+	}
+	if entries, _ := os.ReadDir(staging); len(entries) != 0 {
+		t.Errorf("staging folder = %v, want it emptied of what an earlier download left", entries)
+	}
+
+	staged, err := helper.hasStagedModel("model")
+	if err != nil || !staged {
+		t.Fatalf("hasStagedModel() = %v, %v, want true", staged, err)
+	}
+	if entries, err := helper.getStagedFolders(); err != nil || len(entries) != 1 || entries[0].Name() != "model" {
+		t.Fatalf("getStagedFolders() = %v, %v, want the model", entries, err)
+	}
+
+	// An incomplete copy of the model is replaced.
+	if err := os.MkdirAll(filepath.Join(root, "models", "model", "old"), 0o755); err != nil { //nolint:gosec // test directory permissions are not security-sensitive
+		t.Fatalf("create old folder: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(staging, "weights"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if err := helper.publishModel("model"); err != nil {
+		t.Fatalf("publishModel() error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "models", "model", "weights")); err != nil {
+		t.Errorf("published model: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "models", "model", "old")); !os.IsNotExist(err) {
+		t.Errorf("the old copy is still there: %v", err)
+	}
+	if staged, _ := helper.hasStagedModel("model"); staged {
+		t.Errorf("the staging folder is still there")
+	}
+
+	if err := helper.prepareStaging("other"); err != nil {
+		t.Fatalf("prepareStaging() error = %v", err)
+	}
+	if err := helper.removeStaged("other"); err != nil {
+		t.Fatalf("removeStaged() error = %v", err)
+	}
+	if entries, err := helper.getStagedFolders(); err != nil || len(entries) != 0 {
+		t.Fatalf("getStagedFolders() = %v, %v, want none", entries, err)
+	}
+	if entries, err := NewFileSystemHelper(filepath.Join(t.TempDir(), "models")).getStagedFolders(); err != nil || entries != nil {
+		t.Fatalf("getStagedFolders() without a staging folder = %v, %v", entries, err)
+	}
+}

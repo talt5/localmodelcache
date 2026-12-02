@@ -23,6 +23,8 @@ import (
 	"os"
 
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/kubernetes"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
@@ -137,12 +139,23 @@ func main() {
 		os.Exit(1)
 	}
 
+	nodeName := os.Getenv("NODE_NAME")
+	if nodeName == "" {
+		setupLog.Error(nil, "NODE_NAME is not set")
+		os.Exit(1)
+	}
+
 	mgr, err := manager.New(cfg, manager.Options{
 		Cache: cache.Options{
 			DefaultTransform: cache.TransformStripManagedFields(),
-			// The agent may only read Jobs in this namespace.
 			ByObject: map[client.Object]cache.ByObject{
+				// The agent may only read Jobs in this namespace.
 				&batchv1.Job{}: {Namespaces: map[string]cache.Config{jobNamespace: {}}},
+				// Only the Pods of this node, which tell which models are in use on it.
+				&corev1.Pod{}: {
+					Field:     fields.OneTermEqualSelector("spec.nodeName", nodeName),
+					Transform: localmodelnodecontroller.StripPod,
+				},
 			},
 		},
 		Metrics:                metricsServerOptions,

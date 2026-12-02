@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -36,12 +37,13 @@ import (
 
 var _ = Describe("The order of deletions and downloads", func() {
 	const (
-		timeout  = time.Second * 10
-		interval = time.Millisecond * 100
-		worker   = "worker-ordering"
-		model    = "added"
-		evicted  = "evicted-folder"
+		timeout    = time.Second * 10
+		interval   = time.Millisecond * 100
+		worker     = "worker-ordering"
+		model      = "added"
+		evictedURI = "s3://bucket/evicted"
 	)
+	evicted := v1alpha1.GetStorageKey(evictedURI, nil)
 
 	// A node group that evicts a model for another gives both changes to the node at once. The
 	// folder must go before the new download fills the disk.
@@ -94,17 +96,37 @@ var _ = Describe("The order of deletions and downloads", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: worker},
 				Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
 			},
-			&v1alpha1.LocalModelNode{
-				ObjectMeta: metav1.ObjectMeta{Name: worker},
-				Spec: v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{
-					{SourceModelUri: "s3://bucket/added", ModelName: model, NodeGroup: "ordering"},
-				}},
-			},
 		}
 		for _, obj := range objects {
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 			DeferCleanup(func(ctx SpecContext) { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed()) })
 		}
+		// The node holds the model that is evicted.
+		localModelNode := &v1alpha1.LocalModelNode{
+			ObjectMeta: metav1.ObjectMeta{Name: worker},
+			Spec: v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{
+				{SourceModelUri: evictedURI, ModelName: "evicted", NodeGroup: "ordering"},
+			}},
+		}
+		Expect(k8sClient.Create(ctx, localModelNode)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, localModelNode))).To(Succeed())
+		})
+		Eventually(func() v1alpha1.ModelStatus {
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(localModelNode), localModelNode); err != nil {
+				return ""
+			}
+			return localModelNode.Status.ModelStatus["evicted"]
+		}, timeout, interval).Should(Equal(v1alpha1.ModelDownloaded))
+
+		// The node group evicts it for another model in one change.
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(localModelNode), localModelNode); err != nil {
+				return err
+			}
+			localModelNode.Spec.LocalModels = []v1alpha1.LocalModelInfo{{SourceModelUri: "s3://bucket/added", ModelName: model, NodeGroup: "ordering"}}
+			return k8sClient.Update(ctx, localModelNode)
+		})).To(Succeed())
 
 		Eventually(jobsWhenRemoved.Load, timeout, interval).Should(BeNumerically(">=", 0), "the unknown folder should be removed")
 		Expect(jobsWhenRemoved.Load()).To(BeZero(), "the folder must be removed before the download Job is created")

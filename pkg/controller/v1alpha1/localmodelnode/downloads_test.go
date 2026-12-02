@@ -25,9 +25,11 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/ptr"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/constants"
 )
 
 func TestNextDownload(t *testing.T) {
@@ -75,10 +77,14 @@ func TestNextDownload(t *testing.T) {
 			models:         []v1alpha1.LocalModelInfo{a, b},
 			wantCandidates: []v1alpha1.LocalModelInfo{a, b},
 		},
-		"a folder without a Job or status may be incomplete": {
+		"a folder that an earlier download may have left incomplete": {
 			models: []v1alpha1.LocalModelInfo{a}, folderExists: true,
 			previous:       map[string]v1alpha1.ModelStatus{"a": v1alpha1.ModelDownloading},
 			wantCandidates: []v1alpha1.LocalModelInfo{a},
+		},
+		"a folder without a Job or status is complete, as on a new LocalModelNode": {
+			models: []v1alpha1.LocalModelInfo{a, b}, folderExists: true,
+			wantStatus: v1alpha1.ModelDownloaded,
 		},
 		"the Job of a finished download expired": {
 			models: []v1alpha1.LocalModelInfo{a}, folderExists: true, previous: downloaded,
@@ -277,6 +283,108 @@ func TestReplacedJobs(t *testing.T) {
 			}
 			if wait != tc.wait {
 				t.Errorf("wait = %v, want %v", wait, tc.wait)
+			}
+		})
+	}
+}
+
+func TestFinishedInStaging(t *testing.T) {
+	var minute int
+	job := func(subPath string, status batchv1.JobStatus) batchv1.Job {
+		minute++
+		return batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(time.Date(2026, 1, 1, 0, minute, 0, 0, time.UTC))},
+			Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+				VolumeMounts: []corev1.VolumeMount{{Name: constants.PvcSourceMountName, SubPath: subPath}},
+			}}}}},
+			Status: status,
+		}
+	}
+	const staged, inPlace = ".partial/1a2b", "models/1a2b"
+	succeeded := batchv1.JobStatus{Succeeded: 1}
+	failed := batchv1.JobStatus{Failed: 7, Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}}
+	running := batchv1.JobStatus{Active: 1}
+
+	tests := map[string]struct {
+		jobs []batchv1.Job
+		want bool
+	}{
+		"no Job":                               {},
+		"a download that succeeded":            {jobs: []batchv1.Job{job(staged, succeeded)}, want: true},
+		"a download that runs":                 {jobs: []batchv1.Job{job(staged, running)}},
+		"a download that failed":               {jobs: []batchv1.Job{job(staged, failed)}},
+		"an earlier version wrote in place":    {jobs: []batchv1.Job{job(inPlace, succeeded)}},
+		"a newer download failed":              {jobs: []batchv1.Job{job(staged, succeeded), job(staged, failed)}},
+		"a newer download succeeded":           {jobs: []batchv1.Job{job(staged, failed), job(staged, succeeded)}, want: true},
+		"another download still runs":          {jobs: []batchv1.Job{job(staged, running), job(staged, succeeded)}},
+		"a download in place, then one staged": {jobs: []batchv1.Job{job(inPlace, succeeded), job(staged, succeeded)}, want: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := finishedInStaging(tc.jobs); got != tc.want {
+				t.Fatalf("finishedInStaging() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPublishDownload(t *testing.T) {
+	const key = "1a2b"
+	job := func(status batchv1.JobStatus) batchv1.Job {
+		return batchv1.Job{
+			Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+				VolumeMounts: []corev1.VolumeMount{{Name: constants.PvcSourceMountName, SubPath: stagingFolder + "/" + key}},
+			}}}}},
+			Status: status,
+		}
+	}
+	succeeded, running := []batchv1.Job{job(batchv1.JobStatus{Succeeded: 1})}, []batchv1.Job{job(batchv1.JobStatus{Active: 1})}
+	unused := usageReport{inUse: sets.New[string](), complete: true}
+
+	tests := map[string]struct {
+		folderExists, staged   bool
+		jobs                   []batchv1.Job
+		report                 usageReport
+		wantFolder, wantStaged bool
+	}{
+		"a finished download moves into place": {staged: true, jobs: succeeded, report: unused, wantFolder: true},
+		"a download that runs stays staged":    {staged: true, jobs: running, report: unused, wantStaged: true},
+		"it replaces a folder that no Pod uses": {
+			folderExists: true, staged: true, jobs: succeeded, report: unused, wantFolder: true,
+		},
+		"it keeps the folder that a Pod uses": {
+			folderExists: true, staged: true, jobs: succeeded, report: usageReport{inUse: sets.New(key), complete: true},
+			wantFolder: true, wantStaged: true,
+		},
+		"it keeps the folder while any Pod may use it": {
+			folderExists: true, staged: true, jobs: succeeded, report: usageReport{inUse: sets.New[string]()},
+			wantFolder: true, wantStaged: true,
+		},
+		"a finished download that left nothing": {jobs: succeeded, report: unused},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			mock := newMockFileSystem()
+			previous := fsHelper
+			fsHelper = mock
+			t.Cleanup(func() { fsHelper = previous })
+			if tc.folderExists {
+				mock.mockModel(&MockFileInfo{name: key, isDir: true})
+			}
+			if tc.staged {
+				if err := mock.prepareStaging(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			folderExists, err := (&LocalModelNodeReconciler{}).publishDownload(key, tc.folderExists, tc.jobs, tc.report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hasFolder, _ := mock.hasModelFolder(key)
+			if folderExists != tc.wantFolder || hasFolder != tc.wantFolder || mock.isStaged(key) != tc.wantStaged {
+				t.Fatalf("publishDownload() = %v, folder %v, staged %v; want folder %v, staged %v",
+					folderExists, hasFolder, mock.isStaged(key), tc.wantFolder, tc.wantStaged)
 			}
 		})
 	}

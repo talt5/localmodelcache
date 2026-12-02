@@ -19,7 +19,6 @@ package localmodel
 import (
 	"context"
 	"testing"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -45,9 +44,6 @@ var (
 	k8sClient  client.Client
 	testScheme *runtime.Scheme
 )
-
-// usageCheckInterval is how often node groups that evict models look for the Pods that use them.
-const usageCheckInterval = 500 * time.Millisecond
 
 func TestAPIs(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -104,18 +100,17 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 		// Set up the reconciler that writes the LocalModelNodes
 		if err := (&NodeModelsReconciler{
-			Client: mgr.GetClient(),
-			Log:    ctrl.Log.WithName("v1alpha1NodeModelsController"),
+			Client:   mgr.GetClient(),
+			Recorder: mgr.GetEventRecorder("localmodelcache-controller"),
+			Log:      ctrl.Log.WithName("v1alpha1NodeModelsController"),
 		}).SetupWithManager(mgr); err != nil {
 			return err
 		}
 
 		// Set up the reconciler that writes the status of node groups and evicts their models.
 		if err := (&NodeGroupReconciler{
-			Client:             mgr.GetClient(),
-			Recorder:           mgr.GetEventRecorder("localmodelcache-controller"),
-			Log:                ctrl.Log.WithName("v1alpha1NodeGroupController"),
-			UsageCheckInterval: usageCheckInterval,
+			Client: mgr.GetClient(),
+			Log:    ctrl.Log.WithName("v1alpha1NodeGroupController"),
 		}).SetupWithManager(mgr); err != nil {
 			return err
 		}

@@ -31,23 +31,49 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/constants"
 )
 
-func TestCheckStorageLimit(t *testing.T) {
+var pinLabel = map[string]string{constants.PinnedLabelKey: constants.PinnedLabelValue}
+
+func limitScheme(t *testing.T) *runtime.Scheme {
 	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
-	usage := func(uri, size string, groups ...string) CacheUsage {
-		return CacheUsage{SourceModelUri: uri, StorageKey: v1alpha1.GetStorageKey(uri, nil), ModelSize: resource.MustParse(size), NodeGroups: groups}
-	}
-	// gpu holds a (4Gi, cached twice) and b (3Gi) of 10Gi. full already exceeds its 5Gi.
-	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&v1alpha1.LocalModelNodeGroup{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}, Spec: v1alpha1.LocalModelNodeGroupSpec{StorageLimit: resource.MustParse("10Gi")}},
-		&v1alpha1.LocalModelNodeGroup{ObjectMeta: metav1.ObjectMeta{Name: "full"}, Spec: v1alpha1.LocalModelNodeGroupSpec{StorageLimit: resource.MustParse("5Gi")}},
-		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "uid-a"}, Spec: v1alpha1.LocalModelCacheSpec{
+	return scheme
+}
+
+func cacheUsage(uri, size string, groups ...string) CacheUsage {
+	return CacheUsage{SourceModelUri: uri, StorageKey: v1alpha1.GetStorageKey(uri, nil), ModelSize: resource.MustParse(size), NodeGroups: groups}
+}
+
+func pinnedUsage(uri, size string, groups ...string) CacheUsage {
+	usage := cacheUsage(uri, size, groups...)
+	usage.Pinned = true
+	return usage
+}
+
+func limitedGroup(name, limit string, policy v1alpha1.EvictionPolicy) *v1alpha1.LocalModelNodeGroup {
+	group := nodeGroupAt(name, "/mnt/models")
+	group.Spec.StorageLimit = resource.MustParse(limit)
+	group.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: policy}
+	return &group
+}
+
+func TestCheckStorageLimit(t *testing.T) {
+	// gpu pins a (4Gi), which ns/a caches unpinned at 2Gi, and q (3Gi), and holds b (3Gi) on demand.
+	// full pins f (8Gi), more than its 5Gi.
+	reader := fake.NewClientBuilder().WithScheme(limitScheme(t)).WithObjects(
+		limitedGroup("gpu", "10Gi", v1alpha1.EvictionPolicyLeastRecentlyUsed),
+		limitedGroup("full", "5Gi", v1alpha1.EvictionPolicyLeastRecentlyUsed),
+		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "uid-a", Labels: pinLabel}, Spec: v1alpha1.LocalModelCacheSpec{
 			SourceModelUri: "hf://a", ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"gpu"},
 		}},
 		&v1alpha1.LocalModelNamespaceCache{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", UID: "uid-ns-a"}, Spec: v1alpha1.LocalModelNamespaceCacheSpec{
 			SourceModelUri: "hf://a", ModelSize: resource.MustParse("2Gi"), NodeGroups: []string{"gpu"},
+		}},
+		&v1alpha1.LocalModelNamespaceCache{ObjectMeta: metav1.ObjectMeta{Name: "q", Namespace: "ns", UID: "uid-q", Labels: pinLabel}, Spec: v1alpha1.LocalModelNamespaceCacheSpec{
+			SourceModelUri: "hf://q", ModelSize: resource.MustParse("3Gi"), NodeGroups: []string{"gpu"},
 		}},
 		&v1alpha1.LocalModelNamespaceCache{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "ns", UID: "uid-b"}, Spec: v1alpha1.LocalModelNamespaceCacheSpec{
 			SourceModelUri: "hf://b", ModelSize: resource.MustParse("3Gi"), NodeGroups: []string{"gpu"},
@@ -55,49 +81,55 @@ func TestCheckStorageLimit(t *testing.T) {
 		&v1alpha1.LocalModelNamespaceCache{ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: "ns", UID: "uid-s"}, Spec: v1alpha1.LocalModelNamespaceCacheSpec{
 			SourceModelUri: "hf://s", ModelSize: resource.MustParse("500Gi"), PVCRef: ptr.To("pvc"),
 		}},
-		&v1alpha1.LocalModelNamespaceCache{ObjectMeta: metav1.ObjectMeta{Name: "f", Namespace: "ns", UID: "uid-f"}, Spec: v1alpha1.LocalModelNamespaceCacheSpec{
+		&v1alpha1.LocalModelNamespaceCache{ObjectMeta: metav1.ObjectMeta{Name: "f", Namespace: "ns", UID: "uid-f", Labels: pinLabel}, Spec: v1alpha1.LocalModelNamespaceCacheSpec{
 			SourceModelUri: "hf://f", ModelSize: resource.MustParse("8Gi"), NodeGroups: []string{"full"},
 		}},
 	).Build()
 
-	negative := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&v1alpha1.LocalModelNodeGroup{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}, Spec: v1alpha1.LocalModelNodeGroupSpec{StorageLimit: resource.MustParse("10Gi")}},
-		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "n", UID: "uid-n"}, Spec: v1alpha1.LocalModelCacheSpec{
-			SourceModelUri: "hf://n", ModelSize: resource.MustParse("-100Gi"), NodeGroups: []string{"gpu"},
-		}},
-	).Build()
-	_, err := CheckStorageLimit(t.Context(), negative, negative, "", nil, usage("hf://c", "11Gi", "gpu"))
-	require.ErrorContains(t, err, "in use: 0", "a negative modelSize must not make room for other models")
-
-	otherServer := usage("hf://a", "4Gi", "gpu")
+	otherServer := pinnedUsage("hf://a", "4Gi", "gpu")
 	otherServer.StorageKey = "another-folder"
+	stranded := "LocalModelNodeGroup gpu: its pinned models take 10Gi of its storageLimit 10Gi on every node, so these models no longer fit on any node, " +
+		"and the Pods that need them wait: hf://b (3Gi)"
 	tests := map[string]struct {
-		uid     types.UID
-		old     *CacheUsage
-		usage   CacheUsage
-		wantErr string
+		uid         types.UID
+		old         *CacheUsage
+		usage       CacheUsage
+		wantErr     string
+		wantWarning string
 	}{
-		"fits exactly":                         {usage: usage("hf://c", "3Gi", "gpu")},
-		"too large":                            {usage: usage("hf://c", "3073Mi", "gpu"), wantErr: "storageLimit 10Gi (in use: 7Gi)"},
-		"same URI counts once":                 {usage: usage("hf://a", "4Gi", "gpu")},
-		"same URI on another server does not":  {usage: otherServer, wantErr: "needs 11Gi"},
-		"same URI with a larger size":          {usage: usage("hf://a", "8Gi", "gpu"), wantErr: "needs 11Gi"},
-		"every group is checked":               {usage: usage("hf://c", "1Gi", "gpu", "full"), wantErr: "LocalModelNodeGroup full"},
-		"same URI in a full group":             {usage: usage("hf://f", "8Gi", "full")},
-		"new URI in a full group":              {usage: usage("hf://g", "1Mi", "full"), wantErr: "LocalModelNodeGroup full"},
-		"missing group is left to others":      {usage: usage("hf://c", "900Gi", "nope")},
-		"shared PVC claims nothing":            {usage: usage("hf://c", "900Gi")},
-		"update of an over-limit cache":        {uid: "uid-f", old: ptr.To(usage("hf://f", "8Gi", "full")), usage: usage("hf://f", "8Gi", "full")},
-		"shrinking an over-limit cache":        {uid: "uid-f", old: ptr.To(usage("hf://f", "8Gi", "full")), usage: usage("hf://f", "6Gi", "full")},
-		"growing within the limit":             {uid: "uid-b", old: ptr.To(usage("hf://b", "3Gi", "gpu")), usage: usage("hf://b", "6Gi", "gpu")},
-		"growing past the limit":               {uid: "uid-b", old: ptr.To(usage("hf://b", "3Gi", "gpu")), usage: usage("hf://b", "7Gi", "gpu"), wantErr: "needs 11Gi"},
-		"adding a group that has no room":      {uid: "uid-b", old: ptr.To(usage("hf://b", "3Gi", "gpu")), usage: usage("hf://b", "3Gi", "gpu", "full"), wantErr: "LocalModelNodeGroup full"},
-		"a smaller copy of a shared URI grows": {uid: "uid-ns-a", old: ptr.To(usage("hf://a", "2Gi", "gpu")), usage: usage("hf://a", "4Gi", "gpu")},
+		"a model fits next to the pinned ones, whatever the others take": {usage: cacheUsage("hf://c", "3Gi", "gpu")},
+		"a model too large to fit next to the pinned ones": {
+			usage:   cacheUsage("hf://c", "3073Mi", "gpu"),
+			wantErr: "LocalModelNodeGroup gpu cannot hold hf://c (3073Mi) next to its pinned models, which take 7Gi of its storageLimit 10Gi on every node: hf://a (4Gi), hf://q (3Gi)",
+		},
+		"a model larger than the limit":                              {usage: cacheUsage("hf://c", "11Gi", "gpu"), wantErr: "cannot hold hf://c (11Gi), which is larger than its storageLimit 10Gi"},
+		"pinned models that fit together, and leave a model no room": {usage: pinnedUsage("hf://p", "3Gi", "gpu"), wantWarning: stranded},
+		"pinned models that do not fit together": {
+			usage:   pinnedUsage("hf://p", "4Gi", "gpu"),
+			wantErr: "the pinned models of LocalModelNodeGroup gpu go to every node and would need 11Gi, more than its storageLimit 10Gi: hf://a (4Gi), hf://p (4Gi), hf://q (3Gi)",
+		},
+		"pinning a cache":                            {uid: "uid-b", old: ptr.To(cacheUsage("hf://b", "3Gi", "gpu")), usage: pinnedUsage("hf://b", "3Gi", "gpu")},
+		"a pinned URI counts once":                   {usage: pinnedUsage("hf://a", "4Gi", "gpu")},
+		"a pinned URI on another server does not":    {usage: otherServer, wantErr: "would need 11Gi"},
+		"the largest size of a pinned URI counts":    {uid: "uid-ns-a", old: ptr.To(cacheUsage("hf://a", "2Gi", "gpu")), usage: cacheUsage("hf://a", "8Gi", "gpu"), wantErr: "would need 11Gi"},
+		"a pinned URI grows within the limit":        {uid: "uid-ns-a", old: ptr.To(cacheUsage("hf://a", "2Gi", "gpu")), usage: cacheUsage("hf://a", "7Gi", "gpu"), wantWarning: stranded},
+		"growing a model past the room it can get":   {uid: "uid-b", old: ptr.To(cacheUsage("hf://b", "3Gi", "gpu")), usage: cacheUsage("hf://b", "4Gi", "gpu"), wantErr: "cannot hold hf://b (4Gi) next to its pinned models"},
+		"every group is checked":                     {usage: cacheUsage("hf://c", "1Gi", "gpu", "full"), wantErr: "LocalModelNodeGroup full cannot hold hf://c (1Gi) next to its pinned models"},
+		"an update of a pinned cache over the limit": {uid: "uid-f", old: ptr.To(pinnedUsage("hf://f", "8Gi", "full")), usage: pinnedUsage("hf://f", "8Gi", "full")},
+		"shrinking a pinned cache over the limit":    {uid: "uid-f", old: ptr.To(pinnedUsage("hf://f", "8Gi", "full")), usage: pinnedUsage("hf://f", "6Gi", "full")},
+		"unpinning a cache over the limit":           {uid: "uid-f", old: ptr.To(pinnedUsage("hf://f", "8Gi", "full")), usage: cacheUsage("hf://f", "8Gi", "full")},
+		"adding a group that has no room":            {uid: "uid-b", old: ptr.To(cacheUsage("hf://b", "3Gi", "gpu")), usage: cacheUsage("hf://b", "3Gi", "gpu", "full"), wantErr: "LocalModelNodeGroup full"},
+		"a missing group is left to others":          {usage: pinnedUsage("hf://c", "900Gi", "nope")},
+		"a shared PVC claims nothing":                {usage: pinnedUsage("hf://c", "900Gi")},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			warnings, err := CheckStorageLimit(t.Context(), reader, reader, tc.uid, tc.old, tc.usage)
-			require.Empty(t, warnings)
+			if tc.wantWarning != "" {
+				require.Equal(t, []string{tc.wantWarning}, warnings)
+			} else {
+				require.Empty(t, warnings, "no node holds anything")
+			}
 			if tc.wantErr == "" {
 				require.NoError(t, err)
 				return
@@ -107,212 +139,146 @@ func TestCheckStorageLimit(t *testing.T) {
 	}
 }
 
-func TestCheckStorageLimitWithEviction(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, v1alpha1.AddToScheme(scheme))
-	key := func(uri string) string { return v1alpha1.GetStorageKey(uri, nil) }
-	created := metav1.NewTime(evictionEpoch)
+func TestCheckStorageLimitCountsNegativeSizesAsZero(t *testing.T) {
+	reader := fake.NewClientBuilder().WithScheme(limitScheme(t)).WithObjects(
+		limitedGroup("gpu", "10Gi", v1alpha1.EvictionPolicyLeastRecentlyUsed),
+		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "n", UID: "uid-n", Labels: pinLabel}, Spec: v1alpha1.LocalModelCacheSpec{
+			SourceModelUri: "hf://n", ModelSize: resource.MustParse("-100Gi"), NodeGroups: []string{"gpu"},
+		}},
+	).Build()
+	_, err := CheckStorageLimit(t.Context(), reader, reader, "", nil, pinnedUsage("hf://c", "10Gi", "gpu"))
+	require.NoError(t, err)
+	_, err = CheckStorageLimit(t.Context(), reader, reader, "", nil, cacheUsage("hf://c", "10241Mi", "gpu"))
+	require.ErrorContains(t, err, "larger than its storageLimit", "a negative modelSize must not make room for other models")
+}
 
-	// lru holds a (Idle) and b (in use) in 10Gi, and evicted e.
-	build := func(policy v1alpha1.EvictionPolicy, pinA bool) client.Reader {
-		group := nodeGroupAt("lru", "/mnt/models")
-		group.Spec.StorageLimit = resource.MustParse("10Gi")
-		group.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: policy}
-		group.Status.Models = []v1alpha1.NodeGroupModel{
-			modelState(key("hf://a"), "4Gi", v1alpha1.NodeGroupModelIdle, lastUsed(1)),
-			modelState(key("hf://b"), "4Gi", v1alpha1.NodeGroupModelInUse),
-			modelState(key("hf://e"), "2Gi", v1alpha1.NodeGroupModelEvicted, evictedAt(5)),
+// TestCheckStorageLimitOnTheNodes pins a model in a group whose nodes hold other models.
+func TestCheckStorageLimitOnTheNodes(t *testing.T) {
+	now := metav1.Now()
+	node := func(name, group string) *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"group": group}}}
+	}
+	holding := func(name string, observed bool, models ...v1alpha1.ModelUsage) *v1alpha1.LocalModelNode {
+		localModelNode := &v1alpha1.LocalModelNode{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		for _, model := range models {
+			uri := "hf://" + model.StorageKey
+			localModelNode.Spec.LocalModels = append(localModelNode.Spec.LocalModels,
+				v1alpha1.LocalModelInfo{SourceModelUri: uri, ModelName: model.StorageKey, NodeGroup: "gpu"})
+			model.StorageKey = v1alpha1.GetStorageKey(uri, nil)
+			localModelNode.Status.ModelUsage = append(localModelNode.Status.ModelUsage, model)
 		}
-		a := &v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "uid-a", CreationTimestamp: created}, Spec: v1alpha1.LocalModelCacheSpec{
-			SourceModelUri: "hf://a", ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"lru"},
+		if observed {
+			localModelNode.Status.UsageObservedTime = &now
+		}
+		return localModelNode
+	}
+	cache := func(name, size string) *v1alpha1.LocalModelCache {
+		return &v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name)}, Spec: v1alpha1.LocalModelCacheSpec{
+			SourceModelUri: "hf://" + name, ModelSize: resource.MustParse(size), NodeGroups: []string{"gpu"},
 		}}
-		if pinA {
-			a.Labels = map[string]string{"local.cache.ai/pinned": "true"}
+	}
+	objects := func(policy v1alpha1.EvictionPolicy) []client.Object {
+		return []client.Object{
+			limitedGroup("gpu", "10Gi", policy),
+			cache("x", "4Gi"), cache("y", "4Gi"), cache("z", "4Gi"), cache("p", "8Gi"),
+			node("evicts", "gpu"), holding("evicts", true, v1alpha1.ModelUsage{StorageKey: "x"}),
+			node("in-use", "gpu"), holding("in-use", true, v1alpha1.ModelUsage{StorageKey: "y", Pods: 1}),
+			node("not-reporting", "gpu"), holding("not-reporting", false, v1alpha1.ModelUsage{StorageKey: "z"}),
+			node("empty", "gpu"),
+			node("other-group", "cpu"), holding("other-group", true, v1alpha1.ModelUsage{StorageKey: "y", Pods: 1}),
 		}
-		return fake.NewClientBuilder().WithScheme(scheme).WithObjects(&group, a,
-			&v1alpha1.LocalModelNamespaceCache{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "ns", UID: "uid-b", CreationTimestamp: created}, Spec: v1alpha1.LocalModelNamespaceCacheSpec{
-				SourceModelUri: "hf://b", ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"lru"},
-			}},
-			&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "e", UID: "uid-e", CreationTimestamp: created}, Spec: v1alpha1.LocalModelCacheSpec{
-				SourceModelUri: "hf://e", ModelSize: resource.MustParse("2Gi"), NodeGroups: []string{"lru"},
-			}},
-			volumeAt("b-lru-ns", "/mnt/models/models/"+key("hf://b"), affinityOf("lru"), "ns", "b-lru"),
-			podMounting("ns", "vllm", "b-lru", corev1.PodRunning),
-		).Build()
-	}
-	usage := func(name, uri, size string) CacheUsage {
-		return CacheUsage{Cache: types.NamespacedName{Name: name}, SourceModelUri: uri, StorageKey: key(uri), ModelSize: resource.MustParse(size), NodeGroups: []string{"lru"}}
-	}
-	stored := func(name, uri, size, uid string) (types.UID, *CacheUsage) {
-		old := usage(name, uri, size)
-		old.Created = created
-		return types.UID(uid), &old
 	}
 
-	tests := map[string]struct {
-		policy      v1alpha1.EvictionPolicy
-		pinA        bool
-		uid         types.UID
-		old         *CacheUsage
-		usage       CacheUsage
-		wantWarning string
-		wantErr     string
-	}{
-		"a model that fits evicts nothing":            {usage: usage("c", "hf://c", "2Gi")},
-		"room is made by evicting an idle model":      {usage: usage("c", "hf://c", "4Gi"), wantWarning: "LocalModelNodeGroup lru evicts hf://a (4Gi) to make room (policy LeastRecentlyUsed)"},
-		"models in use are never evicted":             {usage: usage("c", "hf://c", "7Gi"), wantErr: "In use or pinned: hf://b (4Gi)"},
-		"pinned models are never evicted":             {pinA: true, usage: usage("c", "hf://c", "4Gi"), wantErr: "In use or pinned: hf://a (4Gi), hf://b (4Gi)"},
-		"a new cache of an evicted model asks for it": {usage: usage("e2", "hf://e", "4Gi"), wantWarning: "evicts hf://a (4Gi)"},
-		"an evicted model can be updated":             {uid: "uid-e", old: func() *CacheUsage { _, old := stored("e", "hf://e", "2Gi", "uid-e"); return old }(), usage: usage("e", "hf://e", "9Gi")},
-		"a model can grow into the room it has":       {uid: "uid-a", old: func() *CacheUsage { _, old := stored("a", "hf://a", "4Gi", "uid-a"); return old }(), usage: usage("a", "hf://a", "6Gi")},
-		"a model cannot grow past the models in use":  {uid: "uid-a", old: func() *CacheUsage { _, old := stored("a", "hf://a", "4Gi", "uid-a"); return old }(), usage: usage("a", "hf://a", "7Gi"), wantErr: "no room for hf://a (7Gi) within its storageLimit 10Gi"},
-		"policy None refuses as before":               {policy: v1alpha1.EvictionPolicyNone, usage: usage("c", "hf://c", "4Gi"), wantErr: "exceeds its storageLimit 10Gi"},
-		"a model larger than the limit never fits":    {usage: usage("c", "hf://c", "12Gi"), wantErr: "LocalModelNodeGroup lru cannot hold hf://c (12Gi), which is larger than its storageLimit 10Gi"},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			policy := tc.policy
-			if policy == "" {
-				policy = v1alpha1.EvictionPolicyLeastRecentlyUsed
-			}
-			reader := build(policy, tc.pinA)
-			warnings, err := CheckStorageLimit(t.Context(), reader, reader, tc.uid, tc.old, tc.usage)
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			if tc.wantWarning == "" {
-				require.Empty(t, warnings)
-				return
-			}
-			require.Len(t, warnings, 1)
-			require.Contains(t, warnings[0], tc.wantWarning)
-		})
-	}
+	reader := fake.NewClientBuilder().WithScheme(limitScheme(t)).WithObjects(objects(v1alpha1.EvictionPolicyLeastRecentlyUsed)...).Build()
+	pin := pinnedUsage("hf://p", "8Gi", "gpu")
+	warnings, err := CheckStorageLimit(t.Context(), reader, reader, "uid-p", ptr.To(cacheUsage("hf://p", "8Gi", "gpu")), pin)
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"LocalModelNodeGroup gpu: its pinned models take 8Gi of its storageLimit 10Gi on every node, so these models no longer fit on any node, " +
+			"and the Pods that need them wait: hf://x (4Gi), hf://y (4Gi), hf://z (4Gi)",
+		"LocalModelNodeGroup gpu: the pinned model hf://p evicts idle models to make room on node evicts " +
+			"(policy LeastRecentlyUsed), and waits for room on nodes in-use, not-reporting, where Pods use or caches pin the other models",
+	}, warnings)
+
+	warnings, err = CheckStorageLimit(t.Context(), reader, reader, "uid-p", ptr.To(pin), pin)
+	require.NoError(t, err)
+	require.Empty(t, warnings, "a pinned cache that does not grow is not planned again")
+
+	none := fake.NewClientBuilder().WithScheme(limitScheme(t)).WithObjects(objects(v1alpha1.EvictionPolicyNone)...).Build()
+	_, err = CheckStorageLimit(t.Context(), none, none, "uid-p", ptr.To(cacheUsage("hf://p", "8Gi", "gpu")), pin)
+	require.EqualError(t, err, "LocalModelNodeGroup gpu has no room for the pinned model hf://p (8Gi) on nodes evicts, in-use, "+
+		"not-reporting, and its eviction policy is None")
 }
 
-// Right after eviction is turned on the controller has not written the group's models yet.
-func TestCheckStorageLimitBeforeTheFirstCount(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, v1alpha1.AddToScheme(scheme))
-	group := nodeGroupAt("largest", "/mnt/models")
-	group.Spec.StorageLimit = resource.MustParse("10Gi")
-	group.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: v1alpha1.EvictionPolicyLargestFirst}
-	created := metav1.NewTime(evictionEpoch)
-	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&group,
-		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "uid-a", CreationTimestamp: created}, Spec: v1alpha1.LocalModelCacheSpec{
-			SourceModelUri: "hf://a", ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"largest"},
-		}},
-		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "b", UID: "uid-b", CreationTimestamp: created}, Spec: v1alpha1.LocalModelCacheSpec{
-			SourceModelUri: "hf://b", ModelSize: resource.MustParse("2Gi"), NodeGroups: []string{"largest"},
-		}},
-	).Build()
-	usage := CacheUsage{SourceModelUri: "hf://c", StorageKey: v1alpha1.GetStorageKey("hf://c", nil), ModelSize: resource.MustParse("8Gi"), NodeGroups: []string{"largest"}}
-
-	// The models on the nodes are those that the LocalModelNodes list for the group.
-	require.NoError(t, reader.Create(t.Context(), &v1alpha1.LocalModelNode{
-		ObjectMeta: metav1.ObjectMeta{Name: "worker"},
-		Spec: v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{
-			{ModelName: "a", SourceModelUri: "hf://a", NodeGroup: "largest"},
-			{ModelName: "b", SourceModelUri: "hf://b", NodeGroup: "largest"},
-		}},
-	}))
-	warnings, err := CheckStorageLimit(t.Context(), reader, reader, "", nil, usage)
-	require.NoError(t, err, "the largest model is the new one, which must not be evicted for itself")
-	require.Equal(t, []string{"LocalModelNodeGroup largest evicts hf://a (4Gi) to make room (policy LargestFirst)"}, warnings)
-}
-
-// The models of caches that the nodes do not hold yet wait for room in the order of their caches.
-func TestCheckStorageLimitNamesTheModelsThatWaitedBefore(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, v1alpha1.AddToScheme(scheme))
-	group := nodeGroupAt("largest", "/mnt/models")
-	group.Spec.StorageLimit = resource.MustParse("10Gi")
-	group.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: v1alpha1.EvictionPolicyLargestFirst}
-	created := metav1.NewTime(evictionEpoch)
-	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&group,
-		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "uid-a", CreationTimestamp: created}, Spec: v1alpha1.LocalModelCacheSpec{
-			SourceModelUri: "hf://a", ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"largest"},
-		}},
-		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "b", UID: "uid-b", CreationTimestamp: created}, Spec: v1alpha1.LocalModelCacheSpec{
-			SourceModelUri: "hf://b", ModelSize: resource.MustParse("2Gi"), NodeGroups: []string{"largest"},
-		}},
-	).Build()
-	usage := CacheUsage{SourceModelUri: "hf://c", StorageKey: v1alpha1.GetStorageKey("hf://c", nil), ModelSize: resource.MustParse("8Gi"), NodeGroups: []string{"largest"}}
-	_, err := CheckStorageLimit(t.Context(), reader, reader, "", nil, usage)
-	require.EqualError(t, err, "LocalModelNodeGroup largest has no room for hf://c (8Gi) within its storageLimit 10Gi, even after evicting every model "+
-		"cached before it that no Pod uses and no cache pins. Models that waited for room before it: hf://a (4Gi), hf://b (2Gi)")
-}
-
-// Caches created in the same second are admitted without seeing each other, so neither evicts the
-// other.
-func TestCheckStorageLimitCachesOfTheSameSecond(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, v1alpha1.AddToScheme(scheme))
-	key := func(uri string) string { return v1alpha1.GetStorageKey(uri, nil) }
-	group := nodeGroupAt("lru", "/mnt/models")
-	group.Spec.StorageLimit = resource.MustParse("8Gi")
-	group.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: v1alpha1.EvictionPolicyLeastRecentlyUsed}
-	group.Status.Models = []v1alpha1.NodeGroupModel{
-		modelState(key("hf://a"), "4Gi", v1alpha1.NodeGroupModelInUse),
-		modelState(key("hf://f"), "4Gi", v1alpha1.NodeGroupModelIdle),
-	}
-	earlier, now := metav1.NewTime(evictionEpoch), metav1.NewTime(evictionEpoch.Add(time.Hour))
-	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&group,
-		&v1alpha1.LocalModelNamespaceCache{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", UID: "uid-a", CreationTimestamp: earlier}, Spec: v1alpha1.LocalModelNamespaceCacheSpec{
-			SourceModelUri: "hf://a", ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"lru"},
-		}},
-		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "f", UID: "uid-f", CreationTimestamp: now}, Spec: v1alpha1.LocalModelCacheSpec{
-			SourceModelUri: "hf://f", ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"lru"},
-		}},
-		volumeAt("a-lru-ns", "/mnt/models/models/"+key("hf://a"), affinityOf("lru"), "ns", "a-lru"),
-		podMounting("ns", "vllm", "a-lru", corev1.PodRunning),
-	).Build()
-	usage := CacheUsage{SourceModelUri: "hf://e", StorageKey: key("hf://e"), ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"lru"}, Created: now}
-	_, err := CheckStorageLimit(t.Context(), reader, reader, "", nil, usage)
-	require.EqualError(t, err, "LocalModelNodeGroup lru has no room for hf://e (4Gi) within its storageLimit 8Gi, even after evicting every model "+
-		"cached before it that no Pod uses and no cache pins. In use or pinned: hf://a (4Gi)")
-
-	usage.Created = metav1.NewTime(now.Add(time.Second))
-	warnings, err := CheckStorageLimit(t.Context(), reader, reader, "", nil, usage)
-	require.NoError(t, err, "a second later f was cached before e")
-	require.Equal(t, []string{"LocalModelNodeGroup lru evicts hf://f (4Gi) to make room (policy LeastRecentlyUsed)"}, warnings)
-}
-
-// A cache that is being deleted has left the nodes already.
 func TestCheckStorageLimitIgnoresCachesBeingDeleted(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	created, deleted := metav1.NewTime(evictionEpoch), metav1.NewTime(evictionEpoch.Add(time.Hour))
-	for policy, models := range map[v1alpha1.EvictionPolicy][]v1alpha1.NodeGroupModel{
-		v1alpha1.EvictionPolicyNone: nil,
-		// The controller no longer lists the model of the cache that is being deleted.
-		v1alpha1.EvictionPolicyLeastRecentlyUsed: {modelState(v1alpha1.GetStorageKey("hf://a", nil), "4Gi", v1alpha1.NodeGroupModelIdle)},
-	} {
-		t.Run(string(policy), func(t *testing.T) {
-			group := nodeGroupAt("gpu", "/mnt/models")
-			group.Spec.StorageLimit = resource.MustParse("10Gi")
-			group.Spec.Eviction = &v1alpha1.LocalModelEviction{Policy: policy}
-			group.Status.Models = models
-			reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&group,
-				&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "uid-a", CreationTimestamp: created}, Spec: v1alpha1.LocalModelCacheSpec{
-					SourceModelUri: "hf://a", ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"gpu"},
-				}},
-				&v1alpha1.LocalModelCache{
-					ObjectMeta: metav1.ObjectMeta{Name: "d", UID: "uid-d", CreationTimestamp: created, DeletionTimestamp: &deleted, Finalizers: []string{"foregroundDeletion"}},
-					Spec:       v1alpha1.LocalModelCacheSpec{SourceModelUri: "hf://d", ModelSize: resource.MustParse("8Gi"), NodeGroups: []string{"gpu"}},
-				},
-			).Build()
-			usage := CacheUsage{SourceModelUri: "hf://e", StorageKey: v1alpha1.GetStorageKey("hf://e", nil), ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"gpu"}}
-			warnings, err := CheckStorageLimit(t.Context(), reader, reader, "", nil, usage)
-			require.NoError(t, err, "a and e fit in 10Gi")
-			require.Empty(t, warnings)
-		})
-	}
+	reader := fake.NewClientBuilder().WithScheme(limitScheme(t)).WithObjects(
+		limitedGroup("gpu", "10Gi", v1alpha1.EvictionPolicyLeastRecentlyUsed),
+		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "uid-a", CreationTimestamp: created, Labels: pinLabel}, Spec: v1alpha1.LocalModelCacheSpec{
+			SourceModelUri: "hf://a", ModelSize: resource.MustParse("4Gi"), NodeGroups: []string{"gpu"},
+		}},
+		&v1alpha1.LocalModelCache{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "d", UID: "uid-d", CreationTimestamp: created, DeletionTimestamp: &deleted, Finalizers: []string{"foregroundDeletion"}, Labels: pinLabel,
+			},
+			Spec: v1alpha1.LocalModelCacheSpec{SourceModelUri: "hf://d", ModelSize: resource.MustParse("8Gi"), NodeGroups: []string{"gpu"}},
+		},
+	).Build()
+	warnings, err := CheckStorageLimit(t.Context(), reader, reader, "", nil, pinnedUsage("hf://e", "4Gi", "gpu"))
+	require.NoError(t, err, "a and e fit in 10Gi")
+	require.Empty(t, warnings)
+}
+
+// A pin that leaves another model no room on any node is accepted with a warning that names it.
+func TestCheckStorageLimitWarnsAboutModelsThatNoLongerFit(t *testing.T) {
+	reader := fake.NewClientBuilder().WithScheme(limitScheme(t)).WithObjects(
+		limitedGroup("gpu", "10Gi", v1alpha1.EvictionPolicyLeastRecentlyUsed),
+		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "small", UID: "uid-small"}, Spec: v1alpha1.LocalModelCacheSpec{
+			SourceModelUri: "hf://small", ModelSize: resource.MustParse("2Gi"), NodeGroups: []string{"gpu"},
+		}},
+		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "large", UID: "uid-large"}, Spec: v1alpha1.LocalModelCacheSpec{
+			SourceModelUri: "hf://large", ModelSize: resource.MustParse("5Gi"), NodeGroups: []string{"gpu"},
+		}},
+	).Build()
+
+	warnings, err := CheckStorageLimit(t.Context(), reader, reader, "", nil, pinnedUsage("hf://p", "4Gi", "gpu"))
+	require.NoError(t, err)
+	require.Empty(t, warnings, "both models still fit next to a 4Gi pinned model")
+
+	warnings, err = CheckStorageLimit(t.Context(), reader, reader, "", nil, pinnedUsage("hf://p", "6Gi", "gpu"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"LocalModelNodeGroup gpu: its pinned models take 6Gi of its storageLimit 10Gi on every node, " +
+		"so these models no longer fit on any node, and the Pods that need them wait: hf://large (5Gi)"}, warnings)
+
+	warnings, err = CheckStorageLimit(t.Context(), reader, reader, "uid-small", ptr.To(cacheUsage("hf://small", "2Gi", "gpu")), pinnedUsage("hf://small", "2Gi", "gpu"))
+	require.NoError(t, err)
+	require.Empty(t, warnings, "pinning a model leaves 8Gi next to it, which the 5Gi model fits in")
+}
+
+// On a node in two groups, a cache counts in the first of its groups that the node is in, as the
+// controller counts it, so a pin in one group is planned without the models of the other.
+func TestCheckStorageLimitCountsEachCacheInItsFirstGroup(t *testing.T) {
+	now := metav1.Now()
+	first := limitedGroup("first", "4Gi", v1alpha1.EvictionPolicyNone)
+	second := limitedGroup("second", "4Gi", v1alpha1.EvictionPolicyNone)
+	// One node in both groups.
+	second.Spec.PersistentVolumeSpec.NodeAffinity = first.Spec.PersistentVolumeSpec.NodeAffinity
+	reader := fake.NewClientBuilder().WithScheme(limitScheme(t)).WithObjects(first, second,
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "shared", Labels: map[string]string{"group": "first"}}},
+		&v1alpha1.LocalModelNode{
+			ObjectMeta: metav1.ObjectMeta{Name: "shared"},
+			Spec: v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{
+				{ModelName: "elsewhere", SourceModelUri: "hf://elsewhere", NodeGroup: "first"},
+			}},
+			Status: v1alpha1.LocalModelNodeStatus{UsageObservedTime: &now},
+		},
+		// On the shared node it counts in the first group.
+		&v1alpha1.LocalModelCache{ObjectMeta: metav1.ObjectMeta{Name: "elsewhere", UID: "uid-elsewhere"}, Spec: v1alpha1.LocalModelCacheSpec{
+			SourceModelUri: "hf://elsewhere", ModelSize: resource.MustParse("3Gi"), NodeGroups: []string{"first", "second"},
+		}},
+	).Build()
+	warnings, err := CheckStorageLimit(t.Context(), reader, reader, "", nil, pinnedUsage("hf://p", "2Gi", "second"))
+	require.NoError(t, err, "on the shared node, the second group holds nothing but p, so p does not wait there")
+	require.Equal(t, []string{"LocalModelNodeGroup second: its pinned models take 2Gi of its storageLimit 4Gi on every node, " +
+		"so these models no longer fit on any node, and the Pods that need them wait: hf://elsewhere (3Gi)"}, warnings)
 }
