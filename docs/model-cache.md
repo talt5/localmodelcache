@@ -1,6 +1,9 @@
 # Model cache
 
-How to download models to nodes or to a shared PVC, and mount them.
+How to download models to nodes or to a shared PVC, and mount them. [Getting started](getting-started.md)
+walks through it once, [Operations](operations.md) covers the tasks that follow,
+[Edge cases](edge-cases.md) tells what happens in unusual cases, and
+[Troubleshooting](troubleshooting.md) helps when something goes wrong.
 
 ## Define a node group
 
