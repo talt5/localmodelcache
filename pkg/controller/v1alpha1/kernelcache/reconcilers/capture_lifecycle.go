@@ -29,6 +29,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 )
 
 // isReopenableProducerGoneCapture identifies generated captures that can retry
@@ -41,12 +42,48 @@ func isReopenableProducerGoneCapture(capture *v1alpha1.KernelCacheCapture) bool 
 		capture.Status.Artifact != nil || capture.Status.KernelCacheRef != nil {
 		return false
 	}
-	condition := meta.FindStatusCondition(capture.Status.Conditions, kernelCacheCaptureReadyConditionType)
-	return condition != nil && condition.Status == metav1.ConditionFalse && condition.Reason == kernelCacheCaptureReasonProducerGone
+	return failedCaptureReason(capture) == kernelCacheCaptureReasonProducerGone
 }
 
-// reopenProducerGoneCapture resets stale capture state before a new Pod claims it.
-func reopenProducerGoneCapture(ctx context.Context, c client.Client, reader client.Reader, key types.NamespacedName) (*v1alpha1.KernelCacheCapture, error) {
+// isReopenableCapture identifies generated captures that the next Pod of their revision
+// captures again: their producer disappeared, or their sidecar could not complete them, such as
+// when the registry was down while it pushed. A sidecar that failed never reports again, so the
+// new Pod's sidecar claims the capture.
+func isReopenableCapture(capture *v1alpha1.KernelCacheCapture) bool {
+	return kernelcacheutil.CaptureCanRetry(failedCaptureReason(capture))
+}
+
+// failedCaptureReason returns the reason of a generated capture that failed without an
+// artifact, or nothing.
+func failedCaptureReason(capture *v1alpha1.KernelCacheCapture) string {
+	if capture == nil || capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] != "true" {
+		return ""
+	}
+	if capture.Status.Phase != v1alpha1.KernelCacheCapturePhaseFailed ||
+		capture.Status.Artifact != nil || capture.Status.KernelCacheRef != nil {
+		return ""
+	}
+	condition := meta.FindStatusCondition(capture.Status.Conditions, kernelCacheCaptureReadyConditionType)
+	if condition == nil || condition.Status != metav1.ConditionFalse {
+		return ""
+	}
+	return condition.Reason
+}
+
+// failedCapturePod returns the Pod whose capture failed. It does not capture again: its sidecar
+// stopped when it failed.
+func failedCapturePod(capture *v1alpha1.KernelCacheCapture) string {
+	if name := capture.Status.RuntimeResult[runtimeResultSourcePodNameKey]; name != "" {
+		return name
+	}
+	if capture.Status.ActiveSession != nil {
+		return capture.Status.ActiveSession.PodName
+	}
+	return ""
+}
+
+// reopenCapture resets stale capture state before a new Pod claims it.
+func reopenCapture(ctx context.Context, c client.Client, reader client.Reader, key types.NamespacedName) (*v1alpha1.KernelCacheCapture, error) {
 	if reader == nil {
 		reader = c
 	}
@@ -60,13 +97,20 @@ func reopenProducerGoneCapture(ctx context.Context, c client.Client, reader clie
 			}
 			return err
 		}
-		if !isReopenableProducerGoneCapture(current) {
+		if !isReopenableCapture(current) {
 			// Another reconciler may have completed or replaced the capture while
 			// this retry was in progress. Leave the newer terminal state alone.
 			reopened = nil
 			return nil
 		}
 
+		reason, message := kernelCacheCaptureReasonRetryingProducerGone, "retrying capture after the producer Pod disappeared"
+		if failedCaptureReason(current) == kernelCacheCaptureReasonFailed {
+			reason, message = kernelCacheCaptureReasonRetryingFailure, "retrying capture in a new Pod after the last attempt failed"
+			if failed := meta.FindStatusCondition(current.Status.Conditions, kernelCacheCaptureReadyConditionType); failed != nil && failed.Message != "" {
+				message += ": " + failed.Message
+			}
+		}
 		desired := current.Status.DeepCopy()
 		desired.ActiveSession = nil
 		desired.RuntimeResult = nil
@@ -76,7 +120,7 @@ func reopenProducerGoneCapture(ctx context.Context, c client.Client, reader clie
 		desired.KernelCacheRef = nil
 		desired.Signing = nil
 		desired.Phase = v1alpha1.KernelCacheCapturePhasePending
-		setCaptureCondition(desired, metav1.ConditionFalse, kernelCacheCaptureReasonRetryingProducerGone, "retrying capture after the producer Pod disappeared", current.Generation)
+		setCaptureCondition(desired, metav1.ConditionFalse, reason, message, current.Generation)
 		if reflect.DeepEqual(current.Status, *desired) {
 			reopened = current
 			return nil

@@ -18,7 +18,7 @@ limitations under the License.
 // +kubebuilder:rbac:groups=local.cache.ai,resources=kernelcachenodes,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=local.cache.ai,resources=kernelcaches,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=local.cache.ai,resources=kernelcaches/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=local.cache.ai,resources=kernelcachecaptures,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=local.cache.ai,resources=kernelcachecaptures,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=local.cache.ai,resources=kernelcachecaptures/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch

@@ -29,6 +29,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -54,6 +55,7 @@ type KernelCacheCaptureControllerReconciler struct {
 	Reader                 client.Reader
 	OperatorNamespace      string
 	OperatorServiceAccount string
+	Recorder               events.EventRecorder
 }
 
 func (r *KernelCacheCaptureControllerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -158,10 +160,10 @@ func (r *KernelCacheCaptureControllerReconciler) Reconcile(ctx context.Context, 
 			return ctrl.Result{}, err
 		}
 		if isTerminalCapture(capture) {
-			if !isReopenableProducerGoneCapture(capture) {
+			if !isReopenableCapture(capture) || failedCapturePod(capture) == capturePod.Name {
 				return ctrl.Result{}, nil
 			}
-			reopened, reopenErr := reopenProducerGoneCapture(ctx, r.Client, r.Reader, client.ObjectKeyFromObject(capture))
+			reopened, reopenErr := reopenCapture(ctx, r.Client, r.Reader, client.ObjectKeyFromObject(capture))
 			if reopenErr != nil {
 				return ctrl.Result{}, reopenErr
 			}
@@ -248,13 +250,7 @@ func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context
 	current := &v1alpha1.KernelCacheCapture{}
 	getErr := reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: name}, current)
 	if getErr == nil {
-		if !captureSourceMatches(current, deployment) {
-			return false, errors.New("capture source does not match resolved Deployment")
-		}
-		if !captureOwnerMatches(current, ownerRef) {
-			return false, errors.New("capture owner does not match resolved workload")
-		}
-		return true, nil
+		return r.existingCaptureFits(ctx, current, deployment, ownerRef)
 	}
 	if !apierrors.IsNotFound(getErr) {
 		return false, getErr
@@ -292,14 +288,44 @@ func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context
 		if err := reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: name}, current); err != nil {
 			return false, err
 		}
-		if !captureSourceMatches(current, deployment) {
-			return false, fmt.Errorf("existing capture %s/%s has a different source", pod.Namespace, name)
-		}
-		if !captureOwnerMatches(current, ownerRef) {
-			return false, fmt.Errorf("existing capture %s/%s has a different workload owner", pod.Namespace, name)
-		}
+		return r.existingCaptureFits(ctx, current, deployment, ownerRef)
 	}
 	return true, nil
+}
+
+// existingCaptureFits checks a capture that has the name of the revision's capture. The
+// controller adopts one that it created and whose owner is gone, such as one restored from a
+// backup. Any other capture stays as it is, and the Pod does not capture: a warning event on the
+// capture says why, instead of an error that the controller would retry forever.
+func (r *KernelCacheCaptureControllerReconciler) existingCaptureFits(ctx context.Context, capture *v1alpha1.KernelCacheCapture, deployment *appsv1.Deployment, ownerRef *metav1.OwnerReference) (bool, error) {
+	sourceMatches := captureSourceMatches(capture, deployment)
+	if sourceMatches && captureOwnerMatches(capture, ownerRef) {
+		return true, nil
+	}
+	owner := metav1.GetControllerOf(capture)
+	staleOwner := owner == nil || (owner.Kind == ownerRef.Kind && owner.Name == ownerRef.Name && owner.UID != ownerRef.UID)
+	if sourceMatches && staleOwner && capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] == "true" {
+		patch := client.MergeFrom(capture.DeepCopy())
+		references := []metav1.OwnerReference{*ownerRef}
+		for _, reference := range capture.OwnerReferences {
+			if reference.Controller == nil || !*reference.Controller {
+				references = append(references, reference)
+			}
+		}
+		capture.OwnerReferences = references
+		if err := r.Patch(ctx, capture, patch); err != nil {
+			return false, fmt.Errorf("adopt capture %s/%s: %w", capture.Namespace, capture.Name, err)
+		}
+		return true, nil
+	}
+	message := "the capture was not created by the kernel cache controller for this revision, so no Pod captures into it; delete it, and the next Pod of the revision captures"
+	if capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] == "true" {
+		message = fmt.Sprintf("the capture belongs to another workload than Deployment %s, so no Pod captures into it; delete it, and the next Pod of the revision captures", deployment.Name)
+	}
+	if r.Recorder != nil {
+		r.Recorder.Eventf(capture, nil, corev1.EventTypeWarning, "CaptureNotUsed", "AdmitCapturePod", message)
+	}
+	return false, nil
 }
 
 func captureConfigFromPod(pod *corev1.Pod) (captureconfig.CaptureConfig, bool, error) {

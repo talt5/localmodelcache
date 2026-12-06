@@ -44,7 +44,7 @@ func identityForPod(pod *corev1.Pod, modelURI string) (v1alpha1.KernelCacheIdent
 		return v1alpha1.KernelCacheIdentity{}, err
 	}
 
-	identityFactors := buildRuntimeIdentityFactors(container, modelURI)
+	identityFactors := buildRuntimeIdentityFactors(pod, container, modelURI)
 	identityFactors.Namespace = pod.Namespace
 	identityFactors.WorkloadKind = workload.Kind
 	identityFactors.WorkloadName = workload.Name
@@ -79,11 +79,15 @@ func runtimeContainerForPod(pod *corev1.Pod) (*corev1.Container, error) {
 }
 
 // buildRuntimeIdentityFactors builds runtime identity factors from a container and model URI.
-func buildRuntimeIdentityFactors(container *corev1.Container, modelURI string) cacheidentity.KernelCacheIdentityFactors {
+// They come from the Pod as it is admitted, before this webhook and the platform change it, for
+// the Pods that capture as for the ones that use caches.
+func buildRuntimeIdentityFactors(pod *corev1.Pod, container *corev1.Container, modelURI string) cacheidentity.KernelCacheIdentityFactors {
 	runtimeConfigFactors := cacheidentity.ExtractRuntimeConfigFactors(container)
 	identityFactors := cacheidentity.KernelCacheIdentityFactors{
 		RuntimeImage:         container.Image,
 		ModelURIHash:         cacheidentity.ModelURIHash(modelURI),
+		RuntimeArgsHash:      cacheidentity.RuntimeArgsHash(container),
+		RuntimeEnvHash:       cacheidentity.RuntimeEnvHash(pod, container),
 		RuntimeConfigFactors: runtimeConfigFactors,
 	}
 	if len(container.Command) > 0 {

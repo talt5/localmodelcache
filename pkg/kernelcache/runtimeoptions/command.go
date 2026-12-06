@@ -43,6 +43,23 @@ func resolveCommand(result map[string]string, command []string, env []corev1.Env
 	parseOptionTokens(result, command, index, false)
 }
 
+// Tokens returns the argv that the container runs, as far as it can be read without running
+// it: its command, or the words of the shell script that the command runs, and its arguments.
+func Tokens(container *corev1.Container) []string {
+	if container == nil {
+		return nil
+	}
+	tokens := make([]string, 0, len(container.Command)+len(container.Args))
+	if script, ok := shellScript(container.Command); ok {
+		if words, ok := extractShellCommand(script, literalEnvironment(container.Env)); ok {
+			tokens = append(tokens, words...)
+			return append(tokens, container.Args...)
+		}
+	}
+	tokens = append(tokens, container.Command...)
+	return append(tokens, container.Args...)
+}
+
 func literalEnvironment(env []corev1.EnvVar) map[string]string {
 	values := make(map[string]string, len(env))
 	for _, variable := range env {

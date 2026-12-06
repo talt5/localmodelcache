@@ -1,0 +1,117 @@
+/*
+Copyright 2026 The LocalModelCache Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package identity
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/ptr"
+)
+
+func TestRuntimeArgsHash(t *testing.T) {
+	hash := func(command []string, args ...string) string {
+		return RuntimeArgsHash(&corev1.Container{Command: command, Args: args})
+	}
+	vllm := []string{"vllm", "serve"}
+	base := hash(vllm, "Qwen/Qwen3-0.6B", "--enable-lora", "--max-loras", "4")
+	require.NotEmpty(t, base)
+
+	same := map[string]string{
+		"serving options": hash(vllm, "Qwen/Qwen3-0.6B", "--port", "8000", "--enable-lora", "--api-key", "secret",
+			"--served-model-name", "a", "b", "--max-loras", "4", "--gpu-memory-utilization=0.8", "--host", "0.0.0.0"),
+		"order and underscores": hash(vllm, "Qwen/Qwen3-0.6B", "--max_loras=4", "--enable_lora"),
+		"options that factors cover": hash(vllm, "Qwen/Qwen3-0.6B", "--enable-lora", "--max-loras", "4",
+			"--tensor-parallel-size", "2", "--enforce-eager", "--max-model-len", "4096"),
+		"launcher": hash([]string{"/usr/local/bin/vllm", "serve"}, "Qwen/Qwen3-0.6B", "--enable-lora", "--max-loras", "4"),
+	}
+	for name, other := range same {
+		require.Equal(t, base, other, name)
+	}
+	different := map[string]string{
+		"an option that changes kernels": hash(vllm, "Qwen/Qwen3-0.6B", "--max-loras", "4"),
+		"its value":                      hash(vllm, "Qwen/Qwen3-0.6B", "--enable-lora", "--max-loras", "8"),
+		"the model":                      hash(vllm, "Qwen/Qwen3-1.7B", "--enable-lora", "--max-loras", "4"),
+	}
+	for name, other := range different {
+		require.NotEqual(t, base, other, name)
+	}
+	require.Empty(t, hash(vllm, "--port", "8000", "--tensor-parallel-size", "2"), "no option that only factors or serving use")
+}
+
+func TestRuntimeEnvHash(t *testing.T) {
+	hash := func(user *int64, env ...corev1.EnvVar) string {
+		pod := &corev1.Pod{Spec: corev1.PodSpec{SecurityContext: &corev1.PodSecurityContext{RunAsUser: user}}}
+		return RuntimeEnvHash(pod, &corev1.Container{Env: env})
+	}
+	require.Empty(t, hash(nil))
+	require.Empty(t, hash(nil, corev1.EnvVar{Name: "VLLM_CACHE_ROOT", Value: "/cache"}, corev1.EnvVar{Name: "HF_TOKEN", Value: "token"}),
+		"the cache root and other programs' variables leave caches alone")
+
+	base := hash(nil, corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASHINFER"})
+	require.NotEmpty(t, base)
+	require.Equal(t, base, hash(nil, corev1.EnvVar{Name: "HF_TOKEN", Value: "token"}, corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASHINFER"}))
+	require.NotEqual(t, base, hash(nil, corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASH_ATTN"}))
+	require.NotEqual(t, base, hash(ptr.To[int64](1000), corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASHINFER"}),
+		"vLLM keys its compiled models by user")
+	require.NotEqual(t, base, hash(nil, corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASHINFER"},
+		corev1.EnvVar{Name: "VLLM_API_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{Key: "key"}}}))
+}
+
+func TestNormalizeRuntimeImage(t *testing.T) {
+	digest := "sha256:" + "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+	for input, want := range map[string]string{
+		"vllm/vllm-openai:v0.23.0":                 "docker.io/vllm/vllm-openai:v0.23.0",
+		"docker.io/vllm/vllm-openai:v0.23.0":       "docker.io/vllm/vllm-openai:v0.23.0",
+		"index.docker.io/vllm/vllm-openai:v0.23.0": "docker.io/vllm/vllm-openai:v0.23.0",
+		"ubuntu:24.04":                             "docker.io/library/ubuntu:24.04",
+		"Quay.IO/org/image:1":                      "quay.io/org/image:1",
+		"localhost:5000/image:1":                   "localhost:5000/image:1",
+		"registry.example:5000/a/b:v1@" + digest:   "registry.example:5000/a/b@" + digest,
+	} {
+		require.Equal(t, want, NormalizeRuntimeImage(input), input)
+	}
+}
+
+func TestIsVersionedRuntimeImage(t *testing.T) {
+	digest := "@sha256:" + "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+	for image, want := range map[string]bool{
+		"vllm/vllm-openai:v0.23.0":      true,
+		"vllm/vllm-openai" + digest:     true,
+		"vllm/vllm-openai:latest":       false,
+		"vllm/vllm-openai":              false,
+		"registry.example:5000/vllm":    false,
+		"registry.example:5000/vllm:v1": true,
+	} {
+		require.Equal(t, want, IsVersionedRuntimeImage(image), image)
+	}
+}
+
+func TestModelURIHashIgnoresSpelling(t *testing.T) {
+	require.Equal(t, ModelURIHash("hf://Qwen/Qwen3-0.6B"), ModelURIHash("HF://qwen/Qwen3-0.6B/"))
+	require.NotEqual(t, ModelURIHash("hf://Qwen/Qwen3-0.6B"), ModelURIHash("hf://Qwen/Qwen3-1.7B"))
+}
+
+func TestFactorsSetToTheirDefaultsMatchUnsetOnes(t *testing.T) {
+	explicit := ExtractRuntimeConfigFactors(&corev1.Container{Args: []string{
+		"--tensor-parallel-size", "1", "--pipeline-parallel-size", "1", "--dtype", "auto",
+		"--kv-cache-dtype", "auto", "--enforce-eager=false",
+	}})
+	require.Equal(t, ExtractRuntimeConfigFactors(&corev1.Container{}), explicit)
+	require.Equal(t, "2", ExtractRuntimeConfigFactors(&corev1.Container{Args: []string{"--tensor-parallel-size", "2"}})[TensorParallelSizeFactor])
+}

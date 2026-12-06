@@ -7,9 +7,9 @@ data:
   localModel: |-
     {
       "jobNamespace": "{{ .Values.localmodelcache.localmodel.jobNamespace }}",
-      "jobTTLSecondsAfterFinished": {{ .Values.localmodelcache.localmodel.jobTTLSecondsAfterFinished }},
+      "jobTTLSecondsAfterFinished": {{ .Values.localmodelcache.localmodel.jobTTLSecondsAfterFinished | toJson }},
       "defaultJobImage": "{{ .Values.localmodelcache.localmodel.defaultJobImage }}:{{ .Values.localmodelcache.localmodel.defaultJobTag | default .Values.localmodelcache.version }}",
-      "fsGroup": {{ .Values.localmodelcache.localmodel.securityContext.fsGroup }},
+      "fsGroup": {{ .Values.localmodelcache.localmodel.securityContext.fsGroup | toJson }},
       {{- $importFSGroup := .Values.localmodelcache.localmodel.sharedPVCImportFSGroup }}
       {{- if .Values.openshift.enabled }}
       {{- $importFSGroup = .Values.openshift.sharedPVCImportFSGroup }}
@@ -17,11 +17,11 @@ data:
       {{- if not (kindIs "invalid" $importFSGroup) }}
       "sharedPVCImportFSGroup": {{ $importFSGroup }},
       {{- end }}
-      "reconcilationFrequencyInSecs": {{ .Values.localmodelcache.localmodel.agent.reconcilationFrequencyInSecs }},
+      "reconcilationFrequencyInSecs": {{ .Values.localmodelcache.localmodel.agent.reconcilationFrequencyInSecs | toJson }},
       {{- with .Values.localmodelcache.localmodelnode.controller.tolerations }}
       "tolerations": {{ toJson . }},
       {{- end }}
-      "disableVolumeManagement": {{ .Values.localmodelcache.localmodel.disableVolumeManagement }}
+      "disableVolumeManagement": {{ .Values.localmodelcache.localmodel.disableVolumeManagement | toJson }}
     }
   storageInitializer: |-
     {
@@ -33,7 +33,7 @@ data:
         "caBundleConfigMapName": "{{ .Values.localmodelcache.storage.caBundleConfigMapName }}",
         "caBundleVolumeMountPath": "{{ .Values.localmodelcache.storage.caBundleVolumeMountPath }}"
         {{- if .Values.localmodelcache.storage.enableOciModelSupport }},
-        "enableOciModelSupport": {{ .Values.localmodelcache.storage.enableOciModelSupport }}
+        "enableOciModelSupport": {{ .Values.localmodelcache.storage.enableOciModelSupport | toJson }}
         {{- end }}
         {{- if .Values.localmodelcache.storage.ociModelMode }},
         "ociModelMode": "{{ .Values.localmodelcache.storage.ociModelMode }}"
@@ -61,20 +61,20 @@ data:
     }
   kernelcache: |-
     {
-      "enabled": {{ .Values.localmodelcache.kernelcache.enabled }},
-      "defaultSidecarInjection": {{ .Values.localmodelcache.kernelcache.defaultSidecarInjection }},
+      "enabled": {{ .Values.localmodelcache.kernelcache.enabled | toJson }},
+      "defaultSidecarInjection": {{ .Values.localmodelcache.kernelcache.defaultSidecarInjection | toJson }},
       "defaultMountType": "{{ .Values.localmodelcache.kernelcache.defaultMountType }}",
       "defaultNodeGroup": "{{ .Values.localmodelcache.kernelcache.defaultNodeGroup }}",
       "jobNamespace": "{{ .Values.localmodelcache.kernelcache.jobNamespace }}",
       "mcvImage": "{{ .Values.localmodelcache.kernelcache.mcvImage }}:{{ .Values.localmodelcache.kernelcache.mcvTag | default (printf "%s-minimal" .Values.localmodelcache.version) }}",
       "prefetchImage": "{{ .Values.localmodelcache.kernelcache.prefetchImage }}{{ if .Values.localmodelcache.kernelcache.prefetchTag }}:{{ .Values.localmodelcache.kernelcache.prefetchTag }}{{ end }}",
       "runtimeImagePrefetch": {
-        "enabled": {{ .Values.localmodelcache.kernelcache.runtimeImagePrefetch.enabled }},
-        "jobTTLSecondsAfterFinished": {{ .Values.localmodelcache.kernelcache.runtimeImagePrefetch.jobTTLSecondsAfterFinished }}
+        "enabled": {{ .Values.localmodelcache.kernelcache.runtimeImagePrefetch.enabled | toJson }},
+        "jobTTLSecondsAfterFinished": {{ .Values.localmodelcache.kernelcache.runtimeImagePrefetch.jobTTLSecondsAfterFinished | toJson }}
       },
       "registry": {
         "endpoint": {{ .Values.localmodelcache.kernelcache.registry.endpoint | toJson }},
-        "insecure": {{ .Values.localmodelcache.kernelcache.registry.insecure }},
+        "insecure": {{ .Values.localmodelcache.kernelcache.registry.insecure | toJson }},
 {{ if or .Values.localmodelcache.kernelcache.registry.caConfigMapRef.name .Values.localmodelcache.kernelcache.registry.caConfigMapRef.key }}
         "caConfigMapRef": {
           "name": {{ .Values.localmodelcache.kernelcache.registry.caConfigMapRef.name | toJson }},
@@ -83,7 +83,7 @@ data:
 {{ end }}
         "auth": {
           "type": {{ .Values.localmodelcache.kernelcache.registry.auth.type | toJson }},
-          "tokenTTLSeconds": {{ .Values.localmodelcache.kernelcache.registry.auth.tokenTTLSeconds }}{{ if or .Values.localmodelcache.kernelcache.registry.auth.pushRoleRef.kind .Values.localmodelcache.kernelcache.registry.auth.pushRoleRef.name .Values.localmodelcache.kernelcache.registry.auth.pullRoleRef.kind .Values.localmodelcache.kernelcache.registry.auth.pullRoleRef.name }},{{ end }}
+          "tokenTTLSeconds": {{ .Values.localmodelcache.kernelcache.registry.auth.tokenTTLSeconds | toJson }}{{ if or .Values.localmodelcache.kernelcache.registry.auth.pushRoleRef.kind .Values.localmodelcache.kernelcache.registry.auth.pushRoleRef.name .Values.localmodelcache.kernelcache.registry.auth.pullRoleRef.kind .Values.localmodelcache.kernelcache.registry.auth.pullRoleRef.name }},{{ end }}
 {{ if or .Values.localmodelcache.kernelcache.registry.auth.pushRoleRef.kind .Values.localmodelcache.kernelcache.registry.auth.pushRoleRef.name }}
           "pushRoleRef": {
             "kind": {{ .Values.localmodelcache.kernelcache.registry.auth.pushRoleRef.kind | toJson }},
@@ -111,8 +111,8 @@ data:
 {{ end }}
       },
       "abandonedCapturePolicy": "{{ .Values.localmodelcache.kernelcache.abandonedCapturePolicy }}",
-      "jobTTLSecondsAfterFinished": {{ .Values.localmodelcache.kernelcache.jobTTLSecondsAfterFinished }},
-      "mcvCaptureReadinessTimeoutSeconds": {{ .Values.localmodelcache.kernelcache.mcvCaptureReadinessTimeoutSeconds }},
+      "jobTTLSecondsAfterFinished": {{ .Values.localmodelcache.kernelcache.jobTTLSecondsAfterFinished | toJson }},
+      "mcvCaptureReadinessTimeoutSeconds": {{ .Values.localmodelcache.kernelcache.mcvCaptureReadinessTimeoutSeconds | toJson }},
       "mcvResources": {{ .Values.localmodelcache.kernelcache.mcvResources | toJson }},
-      "reconcileIntervalSeconds": {{ .Values.localmodelcache.kernelcache.reconcileIntervalSeconds }}
+      "reconcileIntervalSeconds": {{ .Values.localmodelcache.kernelcache.reconcileIntervalSeconds | toJson }}
     }

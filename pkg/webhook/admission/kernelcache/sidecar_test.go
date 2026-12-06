@@ -53,7 +53,7 @@ func TestBuildRuntimeIdentityFactorsIncludesSupportedRuntimeConfigFactors(t *tes
 		},
 	}
 
-	identityFactors := buildRuntimeIdentityFactors(container, "hf://org/model")
+	identityFactors := buildRuntimeIdentityFactors(&corev1.Pod{}, container, "hf://org/model")
 	require.Equal(t, map[string]string{
 		cacheidentity.DTypeFactor:              "bfloat16",
 		cacheidentity.TensorParallelSizeFactor: "2",
@@ -153,7 +153,7 @@ func TestInjectSidecar(t *testing.T) {
 				Annotations: map[string]string{
 					constants.KernelCacheModelURIAnnotationKey: "hf://Qwen/Qwen3-0.6B",
 				},
-			}, Spec: corev1.PodSpec{ServiceAccountName: "runtime", Containers: []corev1.Container{{Name: "vllm", Env: []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}}, ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt(8080)}}, PeriodSeconds: 5, TimeoutSeconds: 2}}}}}
+			}, Spec: corev1.PodSpec{ServiceAccountName: "runtime", Containers: []corev1.Container{{Name: "vllm", Image: "vllm/vllm-openai:v0.23.0", Env: []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}}, ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt(8080)}}, PeriodSeconds: 5, TimeoutSeconds: 2}}}}}
 			cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", MCVCaptureReadinessTimeoutSeconds: 900, Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: tc.registryEndpoint}}
 			originalConfig := cfg.DeepCopy()
 			originalEnv := append([]corev1.EnvVar(nil), pod.Spec.Containers[0].Env...)
@@ -200,6 +200,7 @@ func TestInjectSidecarUsesReplicaSetRevisionIdentity(t *testing.T) {
 		},
 	}, Spec: corev1.PodSpec{Containers: []corev1.Container{{
 		Name:           "vllm",
+		Image:          "vllm/vllm-openai:v0.23.0",
 		ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt(8080)}}},
 	}}}}
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example:5000"}}
@@ -306,8 +307,9 @@ func sidecarTestPod() *corev1.Pod {
 			},
 		},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{
-			Name: "vllm",
-			Env:  []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}},
+			Name:  "vllm",
+			Image: "vllm/vllm-openai:v0.23.0",
+			Env:   []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}},
 			ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
 				HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt(8080)},
 			}},

@@ -75,12 +75,13 @@ webhooks:
       matchExpressions:
         - key: control-plane
           operator: DoesNotExist
+    # Any value reaches the webhook: it reads "true" in any case, and warns about values that are
+    # neither true nor false instead of skipping such Pods without a word.
     matchConditions:
       - name: kernelcache-opt-in
         expression: >-
           has(object.metadata.annotations) &&
-          'local.cache.ai/kernelcache-supported' in object.metadata.annotations &&
-          object.metadata.annotations['local.cache.ai/kernelcache-supported'] == 'true'
+          'local.cache.ai/kernelcache-supported' in object.metadata.annotations
     rules:
       - apiGroups:
           - ""

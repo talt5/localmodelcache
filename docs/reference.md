@@ -78,6 +78,8 @@ The events of the kernel cache:
 | --- | --- | --- | --- |
 | `KernelCache` | `RuntimeImagePrefetchFailed` | Warning | The runtime image could not be pulled onto the nodes ahead of the Pods. |
 | `KernelCacheCapture` | `InvalidRequestedNodeGroup`, `ProducerNodePending`, `AmbiguousNodeGroup`, `NoMatchingNodeGroup`, `InvalidDefaultNodeGroup` | Warning | The capture cannot tell which `KernelCacheNodeGroup` its cache belongs to. |
+| `KernelCacheCapture` | `CaptureNotUsed` | Warning | The capture was not created by the controller for its revision, so no Pod captures into it. |
+| `KernelCacheCapture` | `KernelCacheDeleted` | Normal | Its `KernelCache` was deleted, and the controller does not create it again. |
 | `KernelCacheNode` | `ReconcileError` | Warning | The kernel cache agent failed to reconcile the node. |
 
 The kubelet records `FailedMount` on a Pod that waits for its model to download.

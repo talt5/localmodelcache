@@ -72,6 +72,17 @@ type ReadinessConfig struct {
 	URL string `json:"url"`
 	// MCVCaptureReadinessTimeoutSeconds is the maximum readiness wait time.
 	MCVCaptureReadinessTimeoutSeconds int64 `json:"mcvCaptureReadinessTimeoutSeconds"`
+	// ProbeTimeoutSeconds is the timeout of one request, the probe's own. Runtimes such as
+	// SGLang answer their health check with a generation, which takes longer than a second.
+	ProbeTimeoutSeconds int64 `json:"probeTimeoutSeconds,omitempty"`
+	// HTTPHeaders are the headers that the probe sends, such as the runtime's API key.
+	HTTPHeaders []HTTPHeader `json:"httpHeaders,omitempty"`
+}
+
+// HTTPHeader is a header of the readiness request.
+type HTTPHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 // RuntimeInfo contains runtime identity values passed to the capture sidecar
@@ -83,6 +94,12 @@ type RuntimeInfo struct {
 	ArgsHash string `json:"argsHash,omitempty"`
 	// ModelURIHash identifies the model URI used by the workload.
 	ModelURIHash string `json:"modelURIHash,omitempty"`
+	// RuntimeArgsHash identifies the runtime arguments that can change compiled kernels.
+	RuntimeArgsHash string `json:"runtimeArgsHash,omitempty"`
+	// RuntimeEnvHash identifies the runtime environment and user that can change them. The
+	// controller cannot read it from the Pod, which the platform changes after the webhook:
+	// OpenShift sets the user.
+	RuntimeEnvHash string `json:"runtimeEnvHash,omitempty"`
 }
 
 // MarshalCaptureConfig serializes and validates a capture configuration.

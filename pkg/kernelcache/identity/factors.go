@@ -45,6 +45,9 @@ type FactorDefinition struct {
 	EnvironmentName string
 	ValueType       factorValueType
 	Scoring         bool
+	// Default is the runtime's own value when the option is not set. An option set to it
+	// selects the same caches as one left out.
+	Default string
 }
 
 const (
@@ -65,19 +68,19 @@ const (
 )
 
 var runtimeConfigFactorDefinitions = []FactorDefinition{
-	{Key: TensorParallelSizeFactor, OptionAliases: []string{"--tensor-parallel-size", "--tensor_parallel_size", "-tp", "--tp"}, ValueType: factorValueInteger, Scoring: true},
-	{Key: PipelineParallelSizeFactor, OptionAliases: []string{"--pipeline-parallel-size", "--pipeline_parallel_size", "-pp", "--pp"}, ValueType: factorValueInteger, Scoring: true},
+	{Key: TensorParallelSizeFactor, OptionAliases: []string{"--tensor-parallel-size", "--tensor_parallel_size", "-tp", "--tp"}, ValueType: factorValueInteger, Default: "1", Scoring: true},
+	{Key: PipelineParallelSizeFactor, OptionAliases: []string{"--pipeline-parallel-size", "--pipeline_parallel_size", "-pp", "--pp"}, ValueType: factorValueInteger, Default: "1", Scoring: true},
 	{Key: MaxModelLenFactor, OptionAliases: []string{"--max-model-len", "--max_model_len"}, ValueType: factorValueInteger, Scoring: true},
-	{Key: DTypeFactor, OptionAliases: []string{"--dtype"}, ValueType: factorValueString, Scoring: true},
+	{Key: DTypeFactor, OptionAliases: []string{"--dtype"}, ValueType: factorValueString, Default: "auto", Scoring: true},
 	{Key: QuantizationFactor, OptionAliases: []string{"--quantization", "-q"}, ValueType: factorValueString, Scoring: true},
 	{Key: QuantizationConfigFactor, OptionAliases: []string{"--quantization-config", "--quantization_config"}, ValueType: factorValueHash, Scoring: true},
-	{Key: KVCacheDTypeFactor, OptionAliases: []string{"--kv-cache-dtype", "--kv_cache_dtype"}, ValueType: factorValueString, Scoring: true},
+	{Key: KVCacheDTypeFactor, OptionAliases: []string{"--kv-cache-dtype", "--kv_cache_dtype"}, ValueType: factorValueString, Default: "auto", Scoring: true},
 	{Key: BlockSizeFactor, OptionAliases: []string{"--block-size", "--block_size"}, ValueType: factorValueInteger, Scoring: true},
 	{Key: MaxNumBatchedTokensFactor, OptionAliases: []string{"--max-num-batched-tokens", "--max_num_batched_tokens"}, ValueType: factorValueInteger, Scoring: true},
 	{Key: MaxNumSeqsFactor, OptionAliases: []string{"--max-num-seqs", "--max_num_seqs"}, ValueType: factorValueInteger, Scoring: true},
 	{Key: ChunkedPrefillFactor, OptionAliases: []string{"--enable-chunked-prefill", "--enable_chunked_prefill"}, ValueType: factorValueBoolean, Scoring: true},
-	{Key: DisableSlidingWindowFactor, OptionAliases: []string{"--disable-sliding-window", "--disable_sliding_window"}, ValueType: factorValueBoolean, Scoring: true},
-	{Key: EnforceEagerFactor, OptionAliases: []string{"--enforce-eager", "--enforce_eager"}, ValueType: factorValueBoolean, Scoring: true},
+	{Key: DisableSlidingWindowFactor, OptionAliases: []string{"--disable-sliding-window", "--disable_sliding_window"}, ValueType: factorValueBoolean, Default: "false", Scoring: true},
+	{Key: EnforceEagerFactor, OptionAliases: []string{"--enforce-eager", "--enforce_eager"}, ValueType: factorValueBoolean, Default: "false", Scoring: true},
 	{Key: AttentionBackendFactor, OptionAliases: []string{"--attention-backend", "--attention_backend"}, ValueType: factorValueString, Scoring: true},
 	{Key: CompilationConfigFactor, OptionAliases: []string{"--compilation-config", "--compilation_config", "-cc"}, ValueType: factorValueHash, Scoring: true},
 
@@ -88,7 +91,7 @@ var runtimeConfigFactorDefinitions = []FactorDefinition{
 	{Key: "env.VLLM_ENABLE_INDUCTOR_MAX_AUTOTUNE", EnvironmentName: "VLLM_ENABLE_INDUCTOR_MAX_AUTOTUNE", ValueType: factorValueBoolean, Scoring: true},
 	{Key: "env.VLLM_ENABLE_INDUCTOR_COORDINATE_DESCENT_TUNING", EnvironmentName: "VLLM_ENABLE_INDUCTOR_COORDINATE_DESCENT_TUNING", ValueType: factorValueBoolean, Scoring: true},
 	{Key: "env.VLLM_FLOAT32_MATMUL_PRECISION", EnvironmentName: "VLLM_FLOAT32_MATMUL_PRECISION", ValueType: factorValueString, Scoring: true},
-	{Key: "env.VLLM_BATCH_INVARIANT", EnvironmentName: "VLLM_BATCH_INVARIANT", ValueType: factorValueBoolean, Scoring: true},
+	{Key: "env.VLLM_BATCH_INVARIANT", EnvironmentName: "VLLM_BATCH_INVARIANT", ValueType: factorValueBoolean, Default: "false", Scoring: true},
 	{Key: "env.VLLM_TRITON_USE_TD", EnvironmentName: "VLLM_TRITON_USE_TD", ValueType: factorValueBoolean, Scoring: true},
 	{Key: "env.VLLM_DISABLED_KERNELS", EnvironmentName: "VLLM_DISABLED_KERNELS", ValueType: factorValueCommaSeparated, Scoring: true},
 	{Key: "env.VLLM_PP_LAYER_PARTITION", EnvironmentName: "VLLM_PP_LAYER_PARTITION", ValueType: factorValueString, Scoring: true},
@@ -138,6 +141,13 @@ func IsStableRuntimeImage(image string) bool {
 	return err == nil && imageType == imageReferenceDigest
 }
 
+// IsVersionedRuntimeImage reports whether the image reference names a version: a tag other
+// than latest, or a digest. Caches are matched to images by it.
+func IsVersionedRuntimeImage(image string) bool {
+	imageType, err := classifyImageReference(image)
+	return err == nil && imageType != imageReferenceFloating
+}
+
 // ParseRuntimeConfigFactors resolves the current vLLM profile from command,
 // args, and directly supplied environment values.
 func ParseRuntimeConfigFactors(command, args []string, environment map[string]string) map[string]string {
@@ -162,7 +172,7 @@ func extractRuntimeConfigFactors(container *corev1.Container) map[string]string 
 		if !ok {
 			continue
 		}
-		if normalized, ok := normalizeFactorValue(definition.ValueType, value); ok {
+		if normalized, ok := normalizeFactorValue(definition.ValueType, value); ok && normalized != definition.Default {
 			factors[key] = normalized
 		}
 	}

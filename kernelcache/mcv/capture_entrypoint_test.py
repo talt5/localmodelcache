@@ -85,7 +85,7 @@ class CaptureEntrypointTest(unittest.TestCase):
                 capture_entrypoint.capture_config(),
             )
             self.assertEqual(
-                READINESS_CONFIG,
+                {**READINESS_CONFIG, "probeTimeoutSeconds": 1, "httpHeaders": {}},
                 capture_entrypoint.readiness_config(),
             )
             self.assertEqual(RUNTIME_INFO, capture_entrypoint.runtime_info())
@@ -200,6 +200,85 @@ class CaptureEntrypointTest(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+
+    def test_readiness_uses_the_probe_timeout_and_headers(self):
+        config = {
+            "url": "http://127.0.0.1:8080/health",
+            "mcvCaptureReadinessTimeoutSeconds": 60,
+            "probeTimeoutSeconds": 5,
+            "httpHeaders": [{"name": "Authorization", "value": "Bearer key"}],
+        }
+        with (
+            mock.patch.dict(
+                os.environ, {"MCV_READINESS_CONFIG": json.dumps(config)}, clear=True
+            ),
+            mock.patch.object(
+                capture_entrypoint.urllib.request,
+                "urlopen",
+                return_value=FakeHTTPResponse({}),
+            ) as urlopen,
+        ):
+            capture_entrypoint.wait_for_readiness()
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, config["url"])
+        self.assertEqual(request.get_header("Authorization"), "Bearer key")
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 5)
+
+    def test_access_wait_stops_at_its_timeout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(
+                capture_entrypoint.AccessUnavailable,
+                "reporter access was not granted within 0 seconds",
+            ):
+                capture_entrypoint.wait_for_json_access(
+                    os.path.join(directory, "access.json"), "reporter", 0
+                )
+
+    def test_create_packs_into_the_capture_oci_path_and_retries(self):
+        failure = subprocess.CalledProcessError(1, ["/mcv"])
+        with (
+            mock.patch.object(capture_entrypoint, "CREATE_RETRY_DELAY_SECONDS", 0),
+            mock.patch.object(
+                capture_entrypoint, "run_command", side_effect=[failure, None]
+            ) as run_command,
+        ):
+            capture_entrypoint.create_image(
+                GROUPED_CAPTURE_CONFIG, "/workspace/cache/0", "registry.example/cache:session"
+            )
+
+        self.assertEqual(run_command.call_count, 2)
+        command = run_command.call_args.args[0]
+        self.assertEqual(
+            command[command.index("--oci-path") + 1],
+            GROUPED_CAPTURE_CONFIG["cachePaths"][0]["ociPath"],
+        )
+
+    def test_create_does_not_retry_a_cache_without_kernels(self):
+        failure = subprocess.CalledProcessError(
+            capture_entrypoint.MCV_EXIT_NO_KERNELS, ["/mcv"]
+        )
+        with (
+            mock.patch.object(capture_entrypoint, "CREATE_RETRY_DELAY_SECONDS", 0),
+            mock.patch.object(
+                capture_entrypoint, "run_command", side_effect=failure
+            ) as run_command,
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            capture_entrypoint.create_image(
+                GROUPED_CAPTURE_CONFIG, "/workspace/cache/0", "registry.example/cache:session"
+            )
+        self.assertEqual(run_command.call_count, 1)
+
+    def test_unchanged_message_says_when_the_runtime_wrote_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertIn(
+                "wrote nothing", capture_entrypoint.unchanged_message(directory)
+            )
+            os.mkdir(os.path.join(directory, "torch_compile_cache"))
+            self.assertIn(
+                "added no kernels", capture_entrypoint.unchanged_message(directory)
+            )
 
     def test_readiness_retries_when_the_runtime_drops_the_connection(self):
         responses = [

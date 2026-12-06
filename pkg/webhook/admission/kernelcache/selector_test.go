@@ -335,20 +335,50 @@ func TestIdentityForPodRequiresContainerAnnotationForSeveralContainers(t *testin
 	require.ErrorContains(t, err, constants.KernelCacheContainerAnnotationKey)
 }
 
-func TestCacheCanMountToPodResolvesOptionalContainerPath(t *testing.T) {
+func TestCacheMountProblemResolvesOptionalContainerPath(t *testing.T) {
 	pod := selectionPod("registry.example/vllm:v0.10")
 	pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/runtime/cache"}}
 	cache := readyCache("manual", v1alpha1.KernelCacheIdentity{})
 	cache.Spec.Artifact.CachePaths[0].ContainerName = ""
 	cache.Spec.Artifact.CachePaths[0].ContainerPath = ""
 
-	require.True(t, cacheCanMountToPod(&cache, pod, &kernelcacheconfig.KernelCacheConfig{}))
+	require.NoError(t, cacheMountProblem(&cache, pod, &kernelcacheconfig.KernelCacheConfig{}))
 
 	pod.Spec.Containers[0].Env[0] = corev1.EnvVar{
 		Name:      "VLLM_CACHE_ROOT",
 		ValueFrom: &corev1.EnvVarSource{},
 	}
-	require.False(t, cacheCanMountToPod(&cache, pod, &kernelcacheconfig.KernelCacheConfig{}))
+	require.Error(t, cacheMountProblem(&cache, pod, &kernelcacheconfig.KernelCacheConfig{}))
+}
+
+// A PersistentVolumeClaim at the cache path outlives the Pod, so the cache is not linked into it.
+// The Pod's creator learns why, instead of the Pod starting without its cache in silence.
+func TestSelectKernelCacheReportsCacheThatCannotBeMounted(t *testing.T) {
+	pod := selectionPod("registry.example/vllm@sha256:" + strings.Repeat("b", 64))
+	pod.Annotations = map[string]string{constants.KernelCacheModelURIAnnotationKey: "hf://Qwen/Qwen3-0.6B"}
+	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	require.NoError(t, err)
+	cache := readyCache("workload", requested)
+	pod.Spec.Volumes = []corev1.Volume{{Name: "cache", VolumeSource: corev1.VolumeSource{
+		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "cache"},
+	}}}
+	pod.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "cache", MountPath: cache.Spec.Artifact.CachePaths[0].ContainerPath}}
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	node := kernelCacheNode("node-a", cache, v1alpha1.KernelCacheNodePreparationStateReady)
+	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&node, &cache).Build()}
+	config := &kernelcacheconfig.KernelCacheConfig{ArtifactSecurity: kernelcacheconfig.KernelCacheArtifactSecurityConfig{Mode: "none"}}
+
+	_, found, err := mutator.findKernelCacheSelectionWithConfig(context.Background(), pod, config)
+	require.ErrorContains(t, err, "not an emptyDir")
+	require.False(t, found)
+
+	pod.Spec.Volumes[0].VolumeSource = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+	selection, found, err := mutator.findKernelCacheSelectionWithConfig(context.Background(), pod, config)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, cache.Name, selection.cache.Name)
 }
 
 func selectionPod(image string) *corev1.Pod {

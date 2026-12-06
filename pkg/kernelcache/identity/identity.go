@@ -36,6 +36,10 @@ const (
 	TensorParallelSizeFactor = "option.tensorParallelSize"
 	CommandHashFactor        = "commandHash"
 	ArgsHashFactor           = "argsHash"
+	// RuntimeArgsHashFactor identifies the arguments that can change compiled kernels.
+	RuntimeArgsHashFactor = "runtimeArgsHash"
+	// RuntimeEnvHashFactor identifies the environment and user that can change them.
+	RuntimeEnvHashFactor = "runtimeEnvHash"
 )
 
 // KernelCacheIdentityFactors contains the factors used to build a KernelCache identity.
@@ -47,6 +51,8 @@ type KernelCacheIdentityFactors struct {
 	ModelURIHash         string
 	CommandHash          string
 	ArgsHash             string
+	RuntimeArgsHash      string
+	RuntimeEnvHash       string
 	RuntimeConfigFactors map[string]string
 }
 
@@ -87,7 +93,12 @@ func validateAndClassifyIdentityFactors(identityFactors KernelCacheIdentityFacto
 		return KernelCacheIdentityFactors{}, imageReferenceFloating, errors.New("model URI hash is required and must be a SHA-256 value")
 	}
 
-	identityFactors.RuntimeImage = strings.TrimSpace(identityFactors.RuntimeImage)
+	for _, hash := range []string{identityFactors.RuntimeArgsHash, identityFactors.RuntimeEnvHash} {
+		if hash != "" && !IsSHA256(hash) {
+			return KernelCacheIdentityFactors{}, imageReferenceFloating, errors.New("runtime argument and environment hashes must be SHA-256 values")
+		}
+	}
+	identityFactors.RuntimeImage = NormalizeRuntimeImage(identityFactors.RuntimeImage)
 	imageType, err := classifyImageReference(identityFactors.RuntimeImage)
 	if err != nil {
 		return KernelCacheIdentityFactors{}, imageReferenceFloating, err
@@ -105,6 +116,8 @@ func buildIdentityFactors(identityFactors KernelCacheIdentityFactors) map[string
 	}
 	addOptionalFactor(factorValues, CommandHashFactor, identityFactors.CommandHash)
 	addOptionalFactor(factorValues, ArgsHashFactor, identityFactors.ArgsHash)
+	addOptionalFactor(factorValues, RuntimeArgsHashFactor, identityFactors.RuntimeArgsHash)
+	addOptionalFactor(factorValues, RuntimeEnvHashFactor, identityFactors.RuntimeEnvHash)
 	addRuntimeConfigFactors(factorValues, identityFactors.RuntimeConfigFactors)
 	return factorValues
 }
@@ -114,6 +127,8 @@ func calculateCompatibilityFootprint(identityFactors KernelCacheIdentityFactors)
 		RuntimeImageFactor: identityFactors.RuntimeImage,
 		ModelURIHashFactor: identityFactors.ModelURIHash,
 	}
+	addOptionalFactor(compatibility, RuntimeArgsHashFactor, identityFactors.RuntimeArgsHash)
+	addOptionalFactor(compatibility, RuntimeEnvHashFactor, identityFactors.RuntimeEnvHash)
 	addRuntimeConfigFactors(compatibility, identityFactors.RuntimeConfigFactors)
 	return Calculate(compatibility)
 }
@@ -143,6 +158,14 @@ func ModelURIHash(raw string) string {
 	uri.RawQuery = ""
 	uri.ForceQuery = false
 	uri.Fragment = ""
+	// One model, however it is spelled: scheme and host are case-insensitive, and a trailing
+	// slash names the same folder.
+	uri.Scheme = strings.ToLower(uri.Scheme)
+	uri.Host = strings.ToLower(uri.Host)
+	if trimmed := strings.TrimRight(uri.Path, "/"); trimmed != "" {
+		uri.Path = trimmed
+	}
+	uri.RawPath = ""
 	return HashStrings([]string{uri.String()})
 }
 

@@ -46,7 +46,10 @@ const (
 	exitCreateError   = 2
 	exitLogError      = 3
 	exitSnapshotError = 4
-	version           = "1.0.0" // Application version
+	// exitNoKernels reports a cache directory without a cache that mcv can pack. Capturing
+	// the same runtime again would find none either.
+	exitNoKernels = 5
+	version       = "1.0.0" // Application version
 )
 
 func main() {
@@ -85,6 +88,7 @@ func buildRootCommand() *cobra.Command {
 	var excludedDirectories []string
 	var createFlag, extractFlag, snapshotFlag, deltaFromSnapshotFlag, baremetalFlag, noGPUFlag, checkCompatFlag, gpuInfoFlag, stubFlag, versionFlag bool
 	var timeout int
+	var ociPath string
 
 	cmd := &cobra.Command{
 		Use:   "mcv",
@@ -102,12 +106,14 @@ and performing hardware compatibility checks.`,
 				fmt.Printf("mcv version %s\n", version)
 				os.Exit(exitNormal)
 			}
+			config.SetOCIPath(ociPath)
 			handleRunCommand(imageName, cacheDirName, logLevel, builder, resultPath, snapshotPath, excludedDirectories, createFlag, extractFlag, snapshotFlag, deltaFromSnapshotFlag, baremetalFlag, noGPUFlag, checkCompatFlag, gpuInfoFlag, stubFlag, timeout)
 		},
 	}
 
 	addFlags(cmd, &imageName, &cacheDirName, &logLevel, &builder, &resultPath, &snapshotPath, &excludedDirectories, &createFlag, &extractFlag, &snapshotFlag, &deltaFromSnapshotFlag, &baremetalFlag, &noGPUFlag, &checkCompatFlag, &gpuInfoFlag, &stubFlag, &timeout)
 	cmd.Flags().BoolVar(&versionFlag, "version", false, "Display the version of the application")
+	cmd.Flags().StringVar(&ociPath, "oci-path", "", "Image directory that --create packs the cache into (default: the directory of the detected cache type)")
 	return cmd
 }
 
@@ -415,6 +421,9 @@ func runDeltaCreate(builderInstance imgbuild.ImageBuilder, imageName, cacheDir, 
 	result, err := deltaBuilder.CreateDeltaImageWithResult(imageName, cacheDir, snapshotPath)
 	if err != nil {
 		logging.Errorf("Failed to create OCI cache image from snapshot delta: %v", err)
+		if errors.Is(err, imgbuild.ErrNoKernels) {
+			os.Exit(exitNoKernels)
+		}
 		os.Exit(exitDeltaError)
 	}
 	if resultPath != "" {

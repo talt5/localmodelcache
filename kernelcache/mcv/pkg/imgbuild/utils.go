@@ -29,6 +29,7 @@ import (
 	logging "github.com/sirupsen/logrus"
 
 	"github.com/talt5/localmodelcache/kernelcache/mcv/pkg/cache"
+	"github.com/talt5/localmodelcache/kernelcache/mcv/pkg/config"
 	"github.com/talt5/localmodelcache/kernelcache/mcv/pkg/constants"
 	"github.com/talt5/localmodelcache/kernelcache/mcv/pkg/utils"
 )
@@ -76,18 +77,21 @@ func prepareBuildContext(buildType, cacheDir string) (*buildContext, error) {
 	return prepareBuildContextAt(filepath.Join(constants.MCVBuildDir, buildType), cacheDir)
 }
 
+// ErrNoKernels reports a cache directory that holds no vLLM, Triton or Habana cache.
+var ErrNoKernels = errors.New("no compiled kernels found")
+
 // noKernelsError explains a cache directory without a vLLM, Triton or Habana cache. A runtime
 // that compiled nothing there, such as vLLM's CPU build, leaves only metadata behind.
 func noKernelsError(cacheDir string) error {
 	entries, err := os.ReadDir(cacheDir)
 	if err != nil || len(entries) == 0 {
-		return errors.New("no compiled kernels found: the cache directory is empty")
+		return fmt.Errorf("%w: the cache directory is empty", ErrNoKernels)
 	}
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	return fmt.Errorf("no compiled kernels found: no vLLM, Triton or Habana cache among %s", strings.Join(names, ", "))
+	return fmt.Errorf("%w: no vLLM, Triton or Habana cache among %s", ErrNoKernels, strings.Join(names, ", "))
 }
 
 func prepareBuildContextAt(buildRoot, cacheDir string) (*buildContext, error) {
@@ -100,6 +104,13 @@ func prepareBuildContextAt(buildRoot, cacheDir string) (*buildContext, error) {
 	manifestTag, cacheTag, err := cache.GetTagsFromCaches(caches)
 	if err != nil {
 		return nil, fmt.Errorf("error retrieving manifest/cache tags: %w", err)
+	}
+	if forced := config.OCIPath(); forced != "" {
+		// Pods look for the cache where the capture said it would be, whatever the runtime
+		// compiled: a vLLM that compiled only Triton kernels keeps them under vLLM's directory.
+		if cacheTag, err = normalizeOCIPrefix(forced); err != nil {
+			return nil, fmt.Errorf("--oci-path: %w", err)
+		}
 	}
 	logging.Debugf("manifestTag: %s", manifestTag)
 	logging.Debugf("cacheTag: %s", cacheTag)

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
 
@@ -57,7 +59,11 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 	}
 
 	// Pods opt in through their template with the kernelcache-supported annotation.
-	if pod.Annotations[constants.KernelCacheSupportedAnnotationKey] != "true" {
+	supported, valid := parseAnnotationBool(pod.Annotations, constants.KernelCacheSupportedAnnotationKey)
+	if !valid {
+		return skipped(fmt.Errorf("%s must be true or false, got %q", constants.KernelCacheSupportedAnnotationKey, pod.Annotations[constants.KernelCacheSupportedAnnotationKey]))
+	}
+	if !supported {
 		return admission.ValidationResponse(true, "")
 	}
 	logger.Info("Mutating Pod for KernelCache", "pod", pod.GenerateName, "namespace", req.Namespace)
@@ -93,18 +99,18 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 	pod.Labels[constants.KernelCacheWorkloadLabelKey] = deployment.Name
 
 	sidecarInjection := kernelCacheConfig.DefaultSidecarInjection
-	if value, exists := pod.Annotations[constants.KernelCacheSidecarInjectionAnnotationKey]; exists {
-		switch value {
-		case "true":
-			sidecarInjection = true
-		case "false":
-			sidecarInjection = false
-		default:
+	if value := pod.Annotations[constants.KernelCacheSidecarInjectionAnnotationKey]; strings.TrimSpace(value) != "" {
+		parsed, valid := parseAnnotationBool(pod.Annotations, constants.KernelCacheSidecarInjectionAnnotationKey)
+		if !valid {
 			return skipped(fmt.Errorf("%s must be true or false, got %q", constants.KernelCacheSidecarInjectionAnnotationKey, value))
 		}
+		sidecarInjection = parsed
 	}
 	// Both change the Pod only when they succeed.
 	var warnings []string
+	if modelURI := strings.TrimSpace(pod.Annotations[constants.KernelCacheModelURIAnnotationKey]); modelURI == "" || cacheidentity.ModelURIHash(modelURI) == "" {
+		warnings = append(warnings, fmt.Sprintf("kernel cache skipped: the Pod needs a valid %s annotation, which names the model that its caches are kept for", constants.KernelCacheModelURIAnnotationKey))
+	}
 	cacheMounted, err := m.injectKernelCacheArtifact(ctx, pod, kernelCacheConfig)
 	if err != nil {
 		logger.Error(err, "Kernel cache mount skipped", "pod", pod.GenerateName, "namespace", req.Namespace)
@@ -123,6 +129,19 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
 	return admission.PatchResponseFromRaw(req.Object.Raw, patchedPod).WithWarnings(warnings...)
+}
+
+// parseAnnotationBool reads a true or false annotation, in any case. A missing or empty one is
+// false; valid is false for any other value.
+func parseAnnotationBool(annotations map[string]string, key string) (value, valid bool) {
+	switch strings.ToLower(strings.TrimSpace(annotations[key])) {
+	case "true":
+		return true, true
+	case "false", "":
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 // skipped admits a Pod unchanged and tells its creator why.

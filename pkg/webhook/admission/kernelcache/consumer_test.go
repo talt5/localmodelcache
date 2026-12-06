@@ -42,9 +42,16 @@ func TestInjectKernelCacheMountResolvesOptionalContainerPath(t *testing.T) {
 		{
 			name:          "preserves explicit path",
 			requestedPath: "/explicit/cache",
-			env:           []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/runtime/cache"}},
 			mountType:     v1alpha1.KernelCacheMountTypeOCI,
 			wantPath:      "/explicit/cache",
+		},
+		{
+			// vLLM reads its cache where its own VLLM_CACHE_ROOT points, whatever the producer used.
+			name:          "follows the consumer's VLLM_CACHE_ROOT over the recorded path",
+			requestedPath: "/explicit/cache",
+			env:           []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/runtime/cache"}},
+			mountType:     v1alpha1.KernelCacheMountTypeOCI,
+			wantPath:      "/runtime/cache",
 		},
 		{
 			name:      "uses runtime environment",
@@ -194,7 +201,9 @@ func TestKernelCacheLinkerCanRunAgain(t *testing.T) {
 	}
 	source, target := t.TempDir(), filepath.Join(t.TempDir(), "cache")
 	require.NoError(t, os.MkdirAll(filepath.Join(source, "torch", "rank_0"), 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(source, "torch", "rank_0", "model"), []byte("captured"), 0o600))
+	model := append([]byte("captured"), make([]byte, 2<<20)...)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "torch", "rank_0", "model"), model, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(source, "torch", "rank_0", "index"), []byte("captured"), 0o400))
 	link := func() {
 		t.Helper()
 		output, err := exec.CommandContext(t.Context(), "/bin/sh", "-c", kernelCacheLinkerScript, kernelCacheLinkerName, source, target).CombinedOutput() // #nosec G204 -- fixed script
@@ -207,11 +216,27 @@ func TestKernelCacheLinkerCanRunAgain(t *testing.T) {
 
 	content, err := os.ReadFile(filepath.Join(target, "torch", "rank_0", "model")) // #nosec G304 -- test directory
 	require.NoError(t, err)
-	require.Equal(t, "captured", string(content))
+	require.Equal(t, model, content)
 	destination, err := os.Readlink(filepath.Join(target, "torch", "rank_0", "model"))
-	require.NoError(t, err)
+	require.NoError(t, err, "large cache files stay linked")
 	require.Equal(t, filepath.Join(source, "torch", "rank_0", "model"), filepath.Clean(destination))
 	require.FileExists(t, filepath.Join(target, "torch", "new"))
+	requireWritableCopy(t, filepath.Join(target, "torch", "rank_0", "index"))
+}
+
+// requireWritableCopy checks that a small cache file is a copy that the runtime can rewrite in
+// place, as vLLM does with the index of its compiled graphs.
+func requireWritableCopy(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Lstat(path)
+	require.NoError(t, err)
+	require.True(t, info.Mode().IsRegular(), "small cache files are copied")
+	content, err := os.ReadFile(path) // #nosec G304 -- test directory
+	require.NoError(t, err)
+	require.Equal(t, "captured", string(content))
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0) // #nosec G304 -- test directory
+	require.NoError(t, err, "the runtime can rewrite small cache files")
+	require.NoError(t, file.Close())
 }
 
 // Inductor opens the lock files it captured for writing. Links to them would point into the
@@ -233,8 +258,7 @@ func TestKernelCacheLinkerSkipsLockFiles(t *testing.T) {
 
 	require.NoFileExists(t, filepath.Join(target, "inductor", "locks", "kernel.lock"))
 	require.DirExists(t, filepath.Join(target, "inductor", "locks"))
-	_, err := os.Readlink(filepath.Join(target, "inductor", "kernel.py"))
-	require.NoError(t, err, "cache content stays linked")
+	requireWritableCopy(t, filepath.Join(target, "inductor", "kernel.py"))
 	lock, err := os.OpenFile(filepath.Join(target, "inductor", "locks", "kernel.lock"), os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- test directory
 	require.NoError(t, err)
 	require.NoError(t, lock.Close())

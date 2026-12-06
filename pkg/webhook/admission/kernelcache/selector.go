@@ -17,6 +17,7 @@ limitations under the License.
 package kernelcache
 
 import (
+	"fmt"
 	"sort"
 
 	corev1 "k8s.io/api/core/v1"
@@ -126,14 +127,24 @@ func kernelCacheVerificationAllowsUse(cache *v1alpha1.KernelCache, cfg *kernelca
 		verification.Verified
 }
 
-// cacheCanMountToPod tries the mount on a copy of the Pod. The Pod's own volumes can be in the way.
-func cacheCanMountToPod(cache *v1alpha1.KernelCache, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig) bool {
-	if cache.Namespace != pod.Namespace {
-		return false
-	}
+// cacheMountError says why a cache that fits a Pod cannot be mounted into it.
+type cacheMountError struct {
+	cache client.ObjectKey
+	err   error
+}
+
+func (e *cacheMountError) Error() string {
+	return fmt.Sprintf("KernelCache %s fits the Pod but cannot be mounted into it: %v", e.cache, e.err)
+}
+
+func (e *cacheMountError) Unwrap() error { return e.err }
+
+// cacheMountProblem tries the mount on a copy of the Pod, and returns a *cacheMountError when the
+// Pod's own volumes or settings are in the way.
+func cacheMountProblem(cache *v1alpha1.KernelCache, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig) error {
 	if err := injectKernelCacheMount(pod.DeepCopy(), cache, cfg); err != nil {
 		logger.Info("KernelCache cannot be mounted", "kernelCache", client.ObjectKeyFromObject(cache), "reason", err.Error())
-		return false
+		return &cacheMountError{cache: client.ObjectKeyFromObject(cache), err: err}
 	}
-	return true
+	return nil
 }
