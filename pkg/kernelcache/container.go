@@ -93,6 +93,20 @@ func ResolveContainerPath(container *corev1.Container, requested string) (string
 	return defaultVLLMCachePath, nil
 }
 
+// ResolveConsumerContainerPath resolves where a Pod that uses a cache needs it. vLLM reads its
+// cache from VLLM_CACHE_ROOT, so a runtime that sets its own gets the vLLM cache there, whatever
+// path the Pod that captured it used. Otherwise the recorded path applies.
+func ResolveConsumerContainerPath(container *corev1.Container, ociPath, recorded string) (string, error) {
+	if ociPath == defaultOCIPath && container != nil {
+		for _, env := range container.Env {
+			if env.Name == vllmCacheRootEnv {
+				return ResolveContainerPath(container, "")
+			}
+		}
+	}
+	return ResolveContainerPath(container, recorded)
+}
+
 // PinVLLMCacheRoot points vLLM at the vLLM cache path that the kernel cache mounts. Without
 // VLLM_CACHE_ROOT, vLLM derives its cache from HOME, which the image or the platform sets
 // (OpenShift runs images with HOME=/), and would write beside the mount. A value the container

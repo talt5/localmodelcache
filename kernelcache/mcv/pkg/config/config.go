@@ -151,6 +151,20 @@ func SetEnabledBaremetal(enabled bool) {
 	instance.MCV.EnabledBaremetal = &b
 }
 
+// ociPath is the directory of the image that mcv --create packs a cache into.
+var ociPath string
+
+// SetOCIPath packs created caches into the given directory of the image, whatever caches mcv
+// detects in them. Empty keeps the directory of the detected cache type.
+func SetOCIPath(path string) {
+	ociPath = path
+}
+
+// OCIPath returns the directory that SetOCIPath set.
+func OCIPath() string {
+	return ociPath
+}
+
 func SetKubeConfig(k string) {
 	instance.MCV.KubeConfig = k
 }

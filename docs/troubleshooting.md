@@ -335,7 +335,12 @@ kubectl logs -n localmodelcache deployment/localmodelcache-controller-manager | 
 | No kernel cache, no log | The Pod is not owned by a Deployment, lacks `local.cache.ai/kernelcache-supported: "true"`, or the controller was down when it was created | See [Opt in a Deployment](kernel-cache.md#opt-in-a-deployment). |
 | `Kernel cache mount skipped` in the controller's log | The cache could not be mounted, for example because its registry does not answer, or a volume of the Pod overlaps its path | Fix what the log names. |
 | `Kernel cache capture skipped` in the controller's log | The capture sidecar could not be added, for example because the runtime container has no HTTP readiness probe | Fix what the log names. |
-| The `KernelCacheCapture` is `Failed` with `no compiled kernels found` | The runtime compiled nothing into the cache path | See [Limits and cleanup](kernel-cache.md#limits-and-cleanup). |
+| The `KernelCacheCapture` is `Failed` with `NoKernels` | The runtime compiled nothing into the cache path | See [Limits and cleanup](kernel-cache.md#limits-and-cleanup). |
+| The `KernelCacheCapture` is `Failed` with `CaptureFailed` | The registry did not take the image, or the runtime was not ready in time. The message says which | The next Pod of the revision captures again. To make one now, delete a Pod of the Deployment. |
+| The `KernelCacheCapture` is `Unchanged` with `the runtime wrote nothing` | The runtime does not keep its compile caches in the cache path | Point them there, as [Limits and cleanup](kernel-cache.md#limits-and-cleanup) shows. |
+| A `KernelCacheCapture` gets a `CaptureNotUsed` event, and the capture sidecar logs `reporter access was not granted` | The capture was not created by the controller for this revision | Delete it. The next Pod of the revision captures. |
+| A deleted `KernelCache` stays deleted, and the Pods start without a cache | The controller does not create it again from its capture | Delete the `KernelCacheCapture` as well, and the next Pod captures. |
+| `kernel-cache-linker: skipped` in the init container's log | The cache image lacks the path that the `KernelCache` names | Delete the `KernelCache` and its `KernelCacheCapture` to capture again. |
 | A `KernelCacheCapture` gets an `AmbiguousNodeGroup` event | Its node is in several `KernelCacheNodeGroup`s | Set `local.cache.ai/kernelcache-nodegroup` on the Pod template. |
 | A `KernelCacheCapture` gets a `NoMatchingNodeGroup` event | Its node is in no `KernelCacheNodeGroup` | Add the node to a group. |
 

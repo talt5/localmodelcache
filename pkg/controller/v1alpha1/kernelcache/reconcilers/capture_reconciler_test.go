@@ -250,7 +250,7 @@ func TestReopenProducerGoneCaptureClearsStaleState(t *testing.T) {
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(capture).WithStatusSubresource(capture).Build()
 
-	reopened, err := reopenProducerGoneCapture(t.Context(), k8sClient, k8sClient, client.ObjectKeyFromObject(capture))
+	reopened, err := reopenCapture(t.Context(), k8sClient, k8sClient, client.ObjectKeyFromObject(capture))
 	require.NoError(t, err)
 	require.NotNil(t, reopened)
 	require.Equal(t, v1alpha1.KernelCacheCapturePhasePending, reopened.Status.Phase)

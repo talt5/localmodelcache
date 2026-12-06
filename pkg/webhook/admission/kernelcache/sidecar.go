@@ -34,6 +34,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -41,6 +42,7 @@ import (
 	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/podconfig"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registryauth"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/reporter"
@@ -131,6 +133,9 @@ func (m *PodMutator) injectMCVSidecar(ctx context.Context, pod *corev1.Pod, cfg 
 		return nil
 	}
 	container := &pod.Spec.Containers[containerIndex]
+	if !cacheidentity.IsVersionedRuntimeImage(container.Image) {
+		return fmt.Errorf("image %q names no version or digest, so no Pod could tell that a cache fits it; use a version tag or a digest", container.Image)
+	}
 	if len(updatedConfig.CachePaths) == 0 {
 		updatedConfig.CachePaths, err = defaultCachePaths(container)
 		if err != nil {
@@ -141,7 +146,7 @@ func (m *PodMutator) injectMCVSidecar(ctx context.Context, pod *corev1.Pod, cfg 
 	if err != nil {
 		return err
 	}
-	runtimeInfo := runtimeInfoConfig(container, modelURI)
+	runtimeInfo := runtimeInfoConfig(pod, container, modelURI)
 	if updatedConfig.TargetImage == "" {
 		if updatedConfig.Registry.Endpoint == "" {
 			return errors.New("kernelcache.registry.endpoint is required when no KernelCacheCapture target is configured")
@@ -168,6 +173,13 @@ func (m *PodMutator) injectMCVSidecar(ctx context.Context, pod *corev1.Pod, cfg 
 	}
 	mutatedPod := pod.DeepCopy()
 	sidecar := &manifests.Containers[0]
+	sidecar.SecurityContext = injectedSecurityContext(container)
+	if user, nonRoot := runtimeUser(pod, container); user == nil && !nonRoot && !m.assignsUserIDs(ctx, pod.Namespace) {
+		// The runtime runs as its image's user, root in the vLLM and SGLang images, and some
+		// files it writes are readable by their owner only: torch 2.14 saves vLLM's compiled
+		// model 0600, and the CUDA driver makes its cache directory 0700.
+		sidecar.SecurityContext.RunAsUser = ptr.To[int64](0)
+	}
 	for _, volume := range pod.Spec.Volumes {
 		if volume.Name == kernelCacheSourceVolumeName {
 			sidecar.VolumeMounts = append(sidecar.VolumeMounts, corev1.VolumeMount{
@@ -218,7 +230,7 @@ func skipSidecarForTerminalCapture(capture *v1alpha1.KernelCacheCapture) bool {
 			return true
 		}
 		condition := meta.FindStatusCondition(capture.Status.Conditions, kernelcacheutil.KernelCacheCaptureReadyConditionType)
-		return condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != kernelcacheutil.KernelCacheCaptureReasonProducerGone
+		return condition == nil || condition.Status != metav1.ConditionFalse || !kernelcacheutil.CaptureCanRetry(condition.Reason)
 	default:
 		return false
 	}
@@ -302,12 +314,14 @@ func getSidecarManifestsWithConfigs(cfg *kernelcacheconfig.KernelCacheConfig, re
 	return manifests, nil
 }
 
-func runtimeInfoConfig(container *corev1.Container, modelURI string) captureconfig.RuntimeInfo {
-	runtime := buildRuntimeIdentityFactors(container, modelURI)
+func runtimeInfoConfig(pod *corev1.Pod, container *corev1.Container, modelURI string) captureconfig.RuntimeInfo {
+	runtime := buildRuntimeIdentityFactors(pod, container, modelURI)
 	return captureconfig.RuntimeInfo{
-		CommandHash:  runtime.CommandHash,
-		ArgsHash:     runtime.ArgsHash,
-		ModelURIHash: runtime.ModelURIHash,
+		CommandHash:     runtime.CommandHash,
+		ArgsHash:        runtime.ArgsHash,
+		ModelURIHash:    runtime.ModelURIHash,
+		RuntimeArgsHash: runtime.RuntimeArgsHash,
+		RuntimeEnvHash:  runtime.RuntimeEnvHash,
 	}
 }
 
@@ -409,10 +423,37 @@ func readinessProbeConfig(container *corev1.Container, timeoutSeconds int64) (ca
 	if timeoutSeconds <= 0 {
 		timeoutSeconds = kernelcacheconfig.DefaultKernelCacheMCVCaptureReadinessTimeoutSeconds
 	}
+	// A runtime that the kubelet gives longer to start would never be captured.
+	if startup := startupProbeSeconds(container.StartupProbe); startup > 0 {
+		timeoutSeconds = max(timeoutSeconds, startup+int64(probeOrDefault(probe.PeriodSeconds, 10)))
+	}
+	headers := make([]captureconfig.HTTPHeader, 0, len(probe.HTTPGet.HTTPHeaders))
+	for _, header := range probe.HTTPGet.HTTPHeaders {
+		headers = append(headers, captureconfig.HTTPHeader{Name: header.Name, Value: header.Value})
+	}
 	return captureconfig.ReadinessConfig{
 		URL:                               fmt.Sprintf("%s://%s%s", strings.ToLower(scheme), net.JoinHostPort(host, port), pathValue),
 		MCVCaptureReadinessTimeoutSeconds: timeoutSeconds,
+		ProbeTimeoutSeconds:               int64(probeOrDefault(probe.TimeoutSeconds, 1)),
+		HTTPHeaders:                       headers,
 	}, nil
+}
+
+// startupProbeSeconds is how long the kubelet lets a container start before it restarts it.
+func startupProbeSeconds(probe *corev1.Probe) int64 {
+	if probe == nil {
+		return 0
+	}
+	return int64(probe.InitialDelaySeconds) + int64(probeOrDefault(probe.PeriodSeconds, 10))*int64(probeOrDefault(probe.FailureThreshold, 3))
+}
+
+// probeOrDefault applies the API server's default to a probe field that a Pod in a unit test
+// can leave unset.
+func probeOrDefault(value, fallback int32) int32 {
+	if value <= 0 {
+		return fallback
+	}
+	return value
 }
 
 func readinessProbeHost(host string) (string, error) {

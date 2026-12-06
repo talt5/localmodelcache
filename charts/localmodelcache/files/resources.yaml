@@ -217,12 +217,12 @@ rules:
   - local.cache.ai
   resources:
   - kernelcachecaptures
-  - kernelcachenodes
   verbs:
   - create
   - delete
   - get
   - list
+  - patch
   - watch
 - apiGroups:
   - local.cache.ai
@@ -238,6 +238,16 @@ rules:
   resources:
   - kernelcachenodegroups
   verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - local.cache.ai
+  resources:
+  - kernelcachenodes
+  verbs:
+  - create
+  - delete
   - get
   - list
   - watch
@@ -1008,8 +1018,7 @@ webhooks:
   failurePolicy: Ignore
   matchConditions:
   - expression: has(object.metadata.annotations) && 'local.cache.ai/kernelcache-supported'
-      in object.metadata.annotations && object.metadata.annotations['local.cache.ai/kernelcache-supported']
-      == 'true'
+      in object.metadata.annotations
     name: kernelcache-opt-in
   name: kernelcache-pod-mutator.webhook.local.cache.ai
   namespaceSelector:

@@ -76,12 +76,12 @@ rules:
   - local.cache.ai
   resources:
   - kernelcachecaptures
-  - kernelcachenodes
   verbs:
   - create
   - delete
   - get
   - list
+  - patch
   - watch
 - apiGroups:
   - local.cache.ai
@@ -97,6 +97,16 @@ rules:
   resources:
   - kernelcachenodegroups
   verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - local.cache.ai
+  resources:
+  - kernelcachenodes
+  verbs:
+  - create
+  - delete
   - get
   - list
   - watch

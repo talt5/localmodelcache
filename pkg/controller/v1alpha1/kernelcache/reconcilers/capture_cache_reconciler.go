@@ -91,6 +91,9 @@ func (r *KernelCacheReconciler) reconcileCaptureKernelCache(ctx context.Context,
 		if !apierrors.IsNotFound(err) {
 			return err
 		}
+		if deleted, err := r.kernelCacheWasDeleted(ctx, capture, req.NamespacedName); err != nil || deleted {
+			return err
+		}
 		kernelCache = &v1alpha1.KernelCache{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      req.Name,
@@ -123,6 +126,28 @@ func (r *KernelCacheReconciler) reconcileCaptureKernelCache(ctx context.Context,
 		return err
 	}
 	return nil
+}
+
+// kernelCacheWasDeleted reports whether someone deleted the KernelCache that the capture made.
+// It stays deleted. Deleting the capture as well makes the next Pod of the revision capture again.
+func (r *KernelCacheReconciler) kernelCacheWasDeleted(ctx context.Context, capture *v1alpha1.KernelCacheCapture, key types.NamespacedName) (bool, error) {
+	ref := capture.Status.KernelCacheRef
+	if ref == nil || ref.Namespace != key.Namespace || ref.Name != key.Name {
+		return false, nil
+	}
+	reader := r.Reader
+	if reader == nil {
+		reader = r.Client
+	}
+	// The cache can lag behind a KernelCache that was just created.
+	if err := reader.Get(ctx, key, &v1alpha1.KernelCache{}); !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	if r.Recorder != nil {
+		r.Recorder.Eventf(capture, nil, corev1.EventTypeNormal, "KernelCacheDeleted", "CreateKernelCache",
+			"KernelCache %s was deleted and is not created again; delete this capture as well to capture the revision again", key.Name)
+	}
+	return true, nil
 }
 
 func (r *KernelCacheReconciler) findCompletedCapture(ctx context.Context, key types.NamespacedName) (*v1alpha1.KernelCacheCapture, error) {

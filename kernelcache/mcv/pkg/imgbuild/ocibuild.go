@@ -213,6 +213,11 @@ func snapshotOCICacheDirectories(ctx context.Context, source, destination string
 	}
 	return fs.WalkDir(root.FS(), ".", func(relative string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			if relative != "." && entry != nil && entry.IsDir() && errors.Is(walkErr, fs.ErrPermission) {
+				// The snapshot leaves these out as well, so the delta stays consistent.
+				logging.Warnf("Skipping cache directory the capture cannot read: %s", relative)
+				return filepath.SkipDir
+			}
 			return walkErr
 		}
 		if err := ctx.Err(); err != nil {

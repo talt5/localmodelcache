@@ -43,8 +43,8 @@ A Deployment opts in with annotations on its Pod template:
 
 | Annotation | Value |
 | --- | --- |
-| `local.cache.ai/kernelcache-supported` | `"true"` to opt in. |
-| `local.cache.ai/kernelcache-model-uri` | The model the Pod serves. It is part of the cache identity. |
+| `local.cache.ai/kernelcache-supported` | `"true"` to opt in, in any case. |
+| `local.cache.ai/kernelcache-model-uri` | The model the Pod serves. It is part of the cache identity, and a Pod without it starts without the kernel cache. |
 | `local.cache.ai/kernelcache-container` | The runtime container. Needed only when the Pod has more than one. |
 | `local.cache.ai/kernelcache-nodegroup` | The `KernelCacheNodeGroup` of the cache. Needed only when the node is in more than one. |
 | `local.cache.ai/kernelcache-sidecar-injection` | `"true"` or `"false"` to override capture for this workload. |
@@ -54,15 +54,30 @@ A full example is [docs/samples/vllm-kernel-cache.yaml](samples/vllm-kernel-cach
 The cache is the runtime container's `VLLM_CACHE_ROOT`, or `/var/cache/vllm` when it sets none.
 In that case the webhook sets `VLLM_CACHE_ROOT` to `/var/cache/vllm`, so vLLM writes there
 whatever `HOME` the image or the platform gives it. vLLM's own default, `~/.cache/vllm`, does not
-work on OpenShift: images run there with `HOME=/` and often cannot enter `/root`.
+work on OpenShift: images run there with `HOME=/` and often cannot enter `/root`. A Pod whose own
+`VLLM_CACHE_ROOT` differs from the one its cache was captured with gets the cache at its own.
+
+A cache fits a Pod with the same image, model, options, environment and user, because vLLM keys
+its compiled kernels by all of them:
+
+- Options that only change how the runtime serves, such as `--port`, `--api-key`,
+  `--served-model-name` or `--gpu-memory-utilization`, do not count. Neither do options set to
+  the runtime's default, such as `--tensor-parallel-size 1`.
+- Every `VLLM_*`, `TORCH_*`, `TORCHINDUCTOR_*`, `TRITON_*`, `CUDA_*`, `FLASHINFER_*` and
+  `SGLANG_*` variable counts, and so do `USER`, `LOGNAME`, `HOME` and the user that the Pod sets.
+- The image must name a version tag or a digest. A Pod with a `latest` or untagged image is not
+  captured, because no Pod could tell which image its cache was made with.
 
 ## Limits and cleanup
 
 A Pod that cannot use or capture a cache starts without it, with an admission warning. Reasons
 include:
 
-- a volume of its own at a parent of the cache path, such as `/var/cache`;
-- an invalid `local.cache.ai/kernelcache-sidecar-injection` value;
+- a volume of its own at a parent of the cache path, such as `/var/cache`, or a volume other than
+  an `emptyDir` at the cache path itself, such as a PersistentVolumeClaim;
+- an invalid `local.cache.ai/kernelcache-supported` or `local.cache.ai/kernelcache-sidecar-injection`
+  value;
+- an image without a version tag or digest, for capture;
 - a cache whose registry does not answer. The node would have to reach the registry before the Pod
   starts, even when it has the image.
 
@@ -71,17 +86,32 @@ While the controller is down, Pods start without the kernel cache and without a 
 The capture sidecar requests `mcvResources` of the `kernelcache` settings, by default 100m CPU and
 256Mi of memory with limits of 1 CPU and 1Gi, so that namespaces with a `ResourceQuota` accept it.
 
-The capture sidecar runs as UID 1000, or as the namespace's UID on OpenShift. It leaves out the
-files it cannot read, such as those a runtime that runs as root writes with mode `0600`. vLLM's
-compiled kernels are readable by all users.
+The injected containers drop all capabilities and do not allow privilege escalation, so namespaces
+that enforce the `restricted` Pod Security Standard accept them. They run as the runtime's user:
+the user that the Pod or the runtime container sets, the namespace's UID on OpenShift, and
+otherwise root, unless the Pod requires a non-root user. A runtime that runs as root writes some
+files with mode `0600`, as vLLM 0.34 and later do with their compiled models. The capture leaves
+out the files and directories that it still cannot read.
 
-A runtime that compiles nothing into the cache path, such as vLLM's CPU build, which keeps
-Inductor's cache in `/tmp/torchinductor_<user>`, fails its capture with `no compiled kernels
-found`. To capture it, set `TORCHINDUCTOR_CACHE_DIR` under the cache path's
-`torch_compile_cache`, such as `/var/cache/vllm/torch_compile_cache/inductor`.
+A capture that fails, because the registry did not take the image or the runtime was not ready
+within `mcvCaptureReadinessTimeoutSeconds` or its startup probe's time, is captured again by the
+next Pod of the revision. The sidecar retries the push three times first.
+
+A runtime that compiles nothing into the cache path fails its capture with `NoKernels`, and the
+next Pods do not capture again. vLLM's CPU build keeps Inductor's cache in
+`/tmp/torchinductor_<user>`: to capture it, set `TORCHINDUCTOR_CACHE_DIR` under the cache path's
+`torch_compile_cache`, such as `/var/cache/vllm/torch_compile_cache/inductor`. On OpenShift, where
+`HOME` is `/`, also set `TRITON_CACHE_DIR`, such as `/var/cache/vllm/triton`. Without it, vLLM
+does not start, with or without the kernel cache.
+
+On GPUs, the CUDA driver compiles PTX again at every start, which takes about 10 seconds for vLLM.
+Set `CUDA_CACHE_PATH` under the cache path, such as `/var/cache/vllm/nv`, to capture that as well.
 
 For a test registry without TLS, set `registry.insecure: true`. The container runtime of the
 nodes must allow the registry as well.
 
 A cache outlives its Deployment, so that the next Deployment with the same runtime and model starts
-fast. To remove one, delete its `KernelCache` and, in the registry, its image and signature.
+fast. To remove one, delete its `KernelCache` and, in the registry, its image and signature. The
+controller does not create a deleted `KernelCache` again. To capture the revision again instead,
+delete its `KernelCacheCapture` as well, and the next Pod of the revision captures. Nodes keep the
+image of a deleted cache until the kubelet's image garbage collection removes it.

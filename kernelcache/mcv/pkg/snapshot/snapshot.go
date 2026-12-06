@@ -131,7 +131,7 @@ func CaptureRoots(roots []RootOptions) (*Document, error) {
 		files := make([]File, 0)
 		walkErr := fs.WalkDir(rootFS.FS(), ".", func(relative string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
-				return walkErr
+				return skipUnreadableDirectory(relative, entry, walkErr)
 			}
 			if relative == "." {
 				return nil
@@ -260,6 +260,17 @@ func Compare(before, after *Document) ([]Delta, error) {
 		})
 	}
 	return deltas, nil
+}
+
+// skipUnreadableDirectory leaves out a directory that the capture cannot read, and fails the
+// walk for any other error. A runtime can keep a directory to itself: the CUDA driver makes its
+// JIT cache private to the user that the runtime runs as.
+func skipUnreadableDirectory(relative string, entry fs.DirEntry, walkErr error) error {
+	if relative != "." && entry != nil && entry.IsDir() && errors.Is(walkErr, fs.ErrPermission) {
+		logging.Warnf("Skipping cache directory the capture cannot read: %s", filepath.ToSlash(relative))
+		return filepath.SkipDir
+	}
+	return walkErr
 }
 
 func fileDigest(root *os.Root, path string) (string, error) {

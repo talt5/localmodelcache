@@ -31,6 +31,23 @@ SNAPSHOT_RETRY_DELAY_SECONDS = 5
 COMMAND_POLL_INTERVAL_SECONDS = 0.2
 COMMAND_TERMINATION_TIMEOUT_SECONDS = 10
 SHUTDOWN_POLL_INTERVAL_SECONDS = 1
+CREATE_RETRY_ATTEMPTS = 3
+CREATE_RETRY_DELAY_SECONDS = 15
+# mcv --create found files, but no cache that it can pack.
+MCV_EXIT_NO_KERNELS = 5
+
+
+def env_seconds(name, default):
+    try:
+        value = int(os.environ.get(name, default))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+# The controller grants access within seconds. Without it, no Pod can capture into this
+# KernelCacheCapture, and the controller says why in its events.
+ACCESS_TIMEOUT_SECONDS = env_seconds("MCV_ACCESS_TIMEOUT_SECONDS", 600)
 SESSION_TEST_FAILURE_MARKERS = (
     "runtimeResult.sourcePodName is already claimed",
     "reporter identity is not authorized for this KernelCacheCapture",
@@ -45,6 +62,10 @@ class CaptureConfigurationError(RuntimeError):
 
 class ShutdownRequested(Exception):
     """The sidecar received a termination signal."""
+
+
+class AccessUnavailable(Exception):
+    """The controller did not grant the sidecar access in time."""
 
 
 def parse_json_env(name):
@@ -104,7 +125,25 @@ def validate_readiness_config(config):
         raise CaptureConfigurationError(
             "MCV_READINESS_CONFIG.mcvCaptureReadinessTimeoutSeconds must be greater than zero"
         )
-    return {"url": url, "mcvCaptureReadinessTimeoutSeconds": timeout}
+    # The probe's own timeout: runtimes such as SGLang answer their health check with a
+    # generation, which takes longer than a second.
+    probe_timeout = config.get("probeTimeoutSeconds", 1)
+    if (
+        isinstance(probe_timeout, bool)
+        or not isinstance(probe_timeout, (int, float))
+        or probe_timeout <= 0
+    ):
+        probe_timeout = 1
+    headers = {}
+    for header in config.get("httpHeaders") or []:
+        if isinstance(header, dict) and isinstance(header.get("name"), str) and header["name"]:
+            headers[header["name"]] = str(header.get("value", ""))
+    return {
+        "url": url,
+        "mcvCaptureReadinessTimeoutSeconds": timeout,
+        "probeTimeoutSeconds": probe_timeout,
+        "httpHeaders": headers,
+    }
 
 
 def validate_runtime_info(config):
@@ -220,17 +259,22 @@ def run_command(command):
             terminate_process(process)
 
 
-def wait_for_json_access(path, description):
+def wait_for_json_access(path, description, timeout=None):
     if not path:
         raise_if_shutdown()
         raise RuntimeError(f"{description} access file is required")
     logger.info("Waiting for %s access", description)
+    deadline = None if timeout is None else time.monotonic() + timeout
     while True:
         raise_if_shutdown()
         access = read_json_access(path)
         if access is not None and access.get("token"):
             logger.info("%s access is available", description)
             return access
+        if deadline is not None and time.monotonic() >= deadline:
+            raise AccessUnavailable(
+                f"{description} access was not granted within {timeout} seconds"
+            )
         if shutdown_event.wait(1):
             raise ShutdownRequested()
 
@@ -291,6 +335,8 @@ def wait_for_readiness():
         raise RuntimeError("MCV_READINESS_CONFIG url is required")
     context = readiness_context(url)
     timeout = config["mcvCaptureReadinessTimeoutSeconds"]
+    probe_timeout = config.get("probeTimeoutSeconds", 1)
+    request = urllib.request.Request(url, headers=config.get("httpHeaders") or {})
     deadline = time.monotonic() + timeout
     logger.info("Waiting for workload readiness probe")
     while True:
@@ -301,7 +347,9 @@ def wait_for_readiness():
                 f"workload readiness probe did not succeed within {timeout} seconds"
             )
         try:
-            with urllib.request.urlopen(url, timeout=min(1, remaining), context=context):
+            with urllib.request.urlopen(
+                request, timeout=min(probe_timeout, remaining), context=context
+            ):
                 logger.info("Workload readiness probe succeeded")
                 return
         # A starting runtime refuses, resets or garbles connections: all mean not ready yet.
@@ -472,7 +520,62 @@ def wait_for_registry_access():
     access_file = registry_access_file()
     if access_file:
         logger.info("Waiting for registry access")
-        wait_for_json_access(access_file, "registry")
+        try:
+            wait_for_json_access(access_file, "registry", ACCESS_TIMEOUT_SECONDS)
+        except AccessUnavailable as error:
+            raise RuntimeError(str(error)) from error
+
+
+def create_image(config, cache_dir, target_image):
+    command = [
+        "/mcv",
+        "--create",
+        "--builder",
+        "oci",
+        "--image",
+        target_image,
+        "--dir",
+        cache_dir,
+        "--result",
+        RESULT_PATH,
+        "--delta-from-snapshot",
+        "--snapshot-file",
+        SNAPSHOT_PATH,
+    ]
+    # Pods look for the cache where the capture says it is, whatever the runtime compiled.
+    cache_paths = config.get("cachePaths") or [{}]
+    if isinstance(cache_paths[0], dict) and cache_paths[0].get("ociPath"):
+        command += ["--oci-path", cache_paths[0]["ociPath"]]
+    for attempt in range(1, CREATE_RETRY_ATTEMPTS + 1):
+        try:
+            run_command(command)
+            return
+        except subprocess.CalledProcessError as error:
+            # A registry that is down for a moment, or a file that is still being written.
+            if error.returncode == MCV_EXIT_NO_KERNELS or attempt == CREATE_RETRY_ATTEMPTS:
+                raise
+            logger.warning(
+                "OCI cache image creation failed with exit code %s; retrying (%s/%s)",
+                error.returncode,
+                attempt,
+                CREATE_RETRY_ATTEMPTS,
+            )
+            if shutdown_event.wait(CREATE_RETRY_DELAY_SECONDS * attempt):
+                raise ShutdownRequested()
+
+
+def unchanged_message(cache_dir):
+    try:
+        with os.scandir(cache_dir) as entries:
+            empty = next(entries, None) is None
+    except OSError:
+        empty = False
+    if empty:
+        return (
+            f"the runtime wrote nothing under {cache_dir}; check that it keeps its "
+            "compile caches there, for example with VLLM_CACHE_ROOT or TRITON_CACHE_DIR"
+        )
+    return f"the runtime added no kernels under {cache_dir} after the Pod started"
 
 
 def create_snapshot(cache_dir):
@@ -509,13 +612,14 @@ def create_snapshot(cache_dir):
 def main():
     logger.info("KernelCache capture sidecar started")
     install_signal_handlers()
+    cache_dir = ""
     try:
         config = capture_config()
         cache_dir = config.get("cacheDir", "")
         if not cache_dir:
             raise RuntimeError("MCV_CAPTURE_CONFIG cacheDir is required for capture")
         create_snapshot(cache_dir)
-        wait_for_json_access(reporter_access_file(), "reporter")
+        wait_for_json_access(reporter_access_file(), "reporter", ACCESS_TIMEOUT_SECONDS)
         capture_session_id = config["capture"]["sessionID"]
         report(
             {
@@ -540,25 +644,10 @@ def main():
         if not target_image:
             raise RuntimeError("MCV_CAPTURE_CONFIG targetImage is required for capture")
         logger.info("Starting OCI cache image creation")
-        run_command(
-            [
-                "/mcv",
-                "--create",
-                "--builder",
-                "oci",
-                "--image",
-                target_image,
-                "--dir",
-                cache_dir,
-                "--result",
-                RESULT_PATH,
-                "--delta-from-snapshot",
-                "--snapshot-file",
-                SNAPSHOT_PATH,
-            ]
-        )
+        create_image(config, cache_dir, target_image)
         result = capture_result()
         if result.get("state") == "Unchanged":
+            result.setdefault("message", unchanged_message(cache_dir))
             logger.info("No new cache directories found; OCI image creation skipped")
         else:
             logger.info("OCI cache image creation completed")
@@ -566,17 +655,38 @@ def main():
     except ShutdownRequested:
         logger.info("Shutdown requested; stopping capture sidecar")
         return
-    except subprocess.CalledProcessError as error:
+    except AccessUnavailable as error:
+        # Without reporter access the sidecar cannot report either.
         logger.error(
-            "OCI cache image creation failed with exit code %s", error.returncode
+            "KernelCache capture stopped: %s; the events of the KernelCacheCapture say why",
+            error,
         )
-        report(failure_result("CaptureFailed", "MCV OCI image creation failed"))
+    except subprocess.CalledProcessError as error:
+        if error.returncode == MCV_EXIT_NO_KERNELS:
+            message = (
+                f"the runtime wrote files under {cache_dir}, but no vLLM, Triton or Habana "
+                "kernel cache; the capture sidecar's log lists them"
+            )
+            logger.error("KernelCache capture found no kernels: %s", message)
+            report(failure_result("NoKernels", message))
+        else:
+            logger.error(
+                "OCI cache image creation failed with exit code %s", error.returncode
+            )
+            report(
+                failure_result(
+                    "CaptureFailed",
+                    f"creating or pushing the cache image failed {CREATE_RETRY_ATTEMPTS} "
+                    f"times (mcv exit code {error.returncode}); the next Pod of the "
+                    "revision captures again",
+                )
+            )
     except ReadinessTimeout as error:
         logger.error("KernelCache readiness wait failed: %s", error)
         report(failure_result("CaptureFailed", str(error)))
     except (OSError, RuntimeError, json.JSONDecodeError) as error:
         logger.error("KernelCache capture failed: %s", error)
-        report(failure_result("CaptureFailed", "KernelCache capture failed"))
+        report(failure_result("CaptureFailed", f"KernelCache capture failed: {error}"))
 
     logger.info("KernelCache capture sidecar is idle")
     wait_for_shutdown()

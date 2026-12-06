@@ -79,13 +79,17 @@ const (
 	kernelCacheCaptureReasonPushing              = "Pushing"
 	kernelCacheCaptureReasonComplete             = "CaptureComplete"
 	kernelCacheCaptureReasonUnchanged            = "CacheUnchanged"
-	kernelCacheCaptureReasonFailed               = "CaptureFailed"
+	kernelCacheCaptureReasonFailed               = kernelcacheutil.KernelCacheCaptureReasonFailed
+	kernelCacheCaptureReasonNoKernels            = kernelcacheutil.KernelCacheCaptureReasonNoKernels
 	kernelCacheCaptureReasonProducerGone         = kernelcacheutil.KernelCacheCaptureReasonProducerGone
 	kernelCacheCaptureReasonRetryingProducerGone = "RetryingProducerGone"
+	kernelCacheCaptureReasonRetryingFailure      = "RetryingAfterFailure"
 	kernelCacheCaptureReasonInvalidResult        = "InvalidRuntimeResult"
 	runtimeInfoCommandHashKey                    = cacheidentity.CommandHashFactor
 	runtimeInfoArgsHashKey                       = cacheidentity.ArgsHashFactor
 	runtimeInfoModelURIHashKey                   = cacheidentity.ModelURIHashFactor
+	runtimeInfoRuntimeArgsHashKey                = cacheidentity.RuntimeArgsHashFactor
+	runtimeInfoRuntimeEnvHashKey                 = cacheidentity.RuntimeEnvHashFactor
 )
 
 var errCaptureProducerGone = errors.New("capture producer Pod is no longer available")
@@ -463,10 +467,14 @@ func (r *KernelCacheCaptureReconciler) reconcileCurrentRuntimeResult(ctx context
 		}
 	case runtimeResultUnchangedState:
 		desired.Phase = v1alpha1.KernelCacheCapturePhaseUnchanged
-		setCaptureCondition(desired, metav1.ConditionTrue, kernelCacheCaptureReasonUnchanged, "no new kernel cache directories were created", capture.Generation)
+		setCaptureCondition(desired, metav1.ConditionTrue, kernelCacheCaptureReasonUnchanged, runtimeMessage(capture.Status.RuntimeResult, "no new kernel cache directories were created"), capture.Generation)
 	case runtimeResultFailedState:
 		desired.Phase = v1alpha1.KernelCacheCapturePhaseFailed
-		setCaptureCondition(desired, metav1.ConditionFalse, kernelCacheCaptureReasonFailed, runtimeMessage(capture.Status.RuntimeResult, "kernel cache capture failed"), capture.Generation)
+		reason := kernelCacheCaptureReasonFailed
+		if capture.Status.RuntimeResult[runtimeResultReasonKey] == kernelCacheCaptureReasonNoKernels {
+			reason = kernelCacheCaptureReasonNoKernels
+		}
+		setCaptureCondition(desired, metav1.ConditionFalse, reason, runtimeMessage(capture.Status.RuntimeResult, "kernel cache capture failed"), capture.Generation)
 	default:
 		return r.failInvalidRuntimeResult(ctx, capture, state)
 	}
@@ -770,6 +778,8 @@ func (r *KernelCacheCaptureReconciler) completeCaptureStatus(ctx context.Context
 		ModelURIHash:         runtimeInfo[runtimeInfoModelURIHashKey],
 		CommandHash:          runtimeInfo[runtimeInfoCommandHashKey],
 		ArgsHash:             runtimeInfo[runtimeInfoArgsHashKey],
+		RuntimeArgsHash:      runtimeInfo[runtimeInfoRuntimeArgsHashKey],
+		RuntimeEnvHash:       runtimeInfo[runtimeInfoRuntimeEnvHashKey],
 		RuntimeConfigFactors: runtimeConfigFactors,
 	})
 	if err != nil {
@@ -867,7 +877,7 @@ func parseRuntimeInfo(result map[string]string) (map[string]string, error) {
 	if info[runtimeInfoModelURIHashKey] == "" {
 		return nil, errors.New("runtimeInfo.modelURIHash is required")
 	}
-	for _, key := range []string{runtimeInfoCommandHashKey, runtimeInfoArgsHashKey, runtimeInfoModelURIHashKey} {
+	for _, key := range []string{runtimeInfoCommandHashKey, runtimeInfoArgsHashKey, runtimeInfoModelURIHashKey, runtimeInfoRuntimeArgsHashKey, runtimeInfoRuntimeEnvHashKey} {
 		if value := info[key]; value != "" && !cacheidentity.IsSHA256(value) {
 			return nil, fmt.Errorf("runtimeInfo.%s must be a SHA-256 value", key)
 		}

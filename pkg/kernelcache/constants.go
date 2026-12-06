@@ -19,7 +19,19 @@ package kernelcache
 const (
 	KernelCacheCaptureReadyConditionType = "Ready"
 	KernelCacheCaptureReasonProducerGone = "ProducerGone"
-	RegistryInsecureEnv                  = "MCV_REGISTRY_INSECURE"
-	RuntimeResultSourcePodNameKey        = "sourcePodName"
-	RuntimeResultCaptureSessionIDKey     = "captureSessionID"
+	// KernelCacheCaptureReasonFailed marks a capture that its sidecar could not complete, such
+	// as when the workload was not ready in time or the registry did not take the image.
+	KernelCacheCaptureReasonFailed = "CaptureFailed"
+	// KernelCacheCaptureReasonNoKernels marks a capture of a runtime that wrote nothing that a
+	// kernel cache holds. Capturing it again would find nothing either.
+	KernelCacheCaptureReasonNoKernels = "NoKernels"
+	RegistryInsecureEnv               = "MCV_REGISTRY_INSECURE"
+	RuntimeResultSourcePodNameKey     = "sourcePodName"
+	RuntimeResultCaptureSessionIDKey  = "captureSessionID"
 )
+
+// CaptureCanRetry reports whether the next Pod of a revision captures again after the
+// revision's capture failed for this reason.
+func CaptureCanRetry(reason string) bool {
+	return reason == KernelCacheCaptureReasonProducerGone || reason == KernelCacheCaptureReasonFailed
+}

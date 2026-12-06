@@ -18,6 +18,7 @@ package kernelcache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"reflect"
@@ -27,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -40,6 +42,10 @@ const (
 	kernelCacheSourceMountPath  = "/var/run/gkm/kernel-cache"
 	kernelCacheLinkerName       = "kernel-cache-linker"
 
+	// kernelCacheLinkerCopyLimit is the size up to which the linker copies a file instead of
+	// linking it, in the units of find -size.
+	kernelCacheLinkerCopyLimit = "-1025k"
+
 	kernelCacheLinkerScript = `set -eu
 echo "kernel-cache-linker: starting cache materialization"
 while [ "$#" -gt 0 ]; do
@@ -48,15 +54,23 @@ while [ "$#" -gt 0 ]; do
     shift 2
     echo "kernel-cache-linker: linking $source to $target"
     if [ ! -d "$source" ]; then
-        echo "kernel-cache-linker: source directory does not exist: $source" >&2
-        exit 1
+        # The Pod starts without this cache rather than not at all.
+        echo "kernel-cache-linker: skipped $target: the cache image has no $source" >&2
+        continue
     fi
     mkdir -p "$target"
     # -f: after a node reboot the links of the first run are still there.
     cp -srf "$source"/. "$target"/
-    # Runtimes open their lock files for writing, which a link into the read-only image
-    # volume refuses (EROFS). They create the locks again on demand.
-    find "$target" -type l -name '*.lock' -exec rm -f {} +
+    # Runtimes open their lock and log files for writing, which a link into the read-only
+    # image volume refuses (EROFS). They create them again on demand.
+    find "$target" -type l \( -name '*.lock' -o -name '*.log' \) -exec rm -f {} +
+    # Runtimes also rewrite some small files in place, such as vLLM's index of its compiled
+    # graphs. They get copies of the small files; the large ones stay linked.
+    (cd "$source" && find . -type f ! -name '*.lock' ! -name '*.log' -size ` + kernelCacheLinkerCopyLimit + ` \
+        -exec cp --remove-destination --parents -t "$target" {} +)
+    # The runtime can run as another user than the linker: it must still add and rewrite
+    # files. Files that the runtime wrote before a node reboot are not the linker's to change.
+    find "$target" \( -type d -o -type f \) -exec chmod a+rwX {} + 2>/dev/null || true
     echo "kernel-cache-linker: completed $target"
 done
 echo "kernel-cache-linker: cache materialization completed"`
@@ -82,6 +96,23 @@ func (m *PodMutator) injectKernelCacheArtifact(
 	mutatedPod := pod.DeepCopy()
 	if err := injectKernelCacheMount(mutatedPod, selection.cache, cfg); err != nil {
 		return false, err
+	}
+	runtimeName, err := resolveRuntimeContainerName(mutatedPod, selection.cache.Spec.Artifact.CachePaths[0].ContainerName)
+	if err != nil {
+		return false, err
+	}
+	runtime := &mutatedPod.Spec.Containers[findContainerIndex(mutatedPod.Spec.Containers, runtimeName)]
+	if user, nonRoot := runtimeUser(mutatedPod, runtime); user == nil && nonRoot && !m.assignsUserIDs(ctx, pod.Namespace) {
+		// The linker image runs as root, which a Pod that must run as non-root refuses, and
+		// nothing names the runtime's user. The files that the linker makes are writable by
+		// all, so any user does.
+		if index := findContainerIndex(mutatedPod.Spec.InitContainers, kernelCacheLinkerName); index >= 0 {
+			linker := &mutatedPod.Spec.InitContainers[index]
+			if linker.SecurityContext == nil {
+				linker.SecurityContext = &corev1.SecurityContext{}
+			}
+			linker.SecurityContext.RunAsUser = ptr.To(kernelCacheLinkerUser)
+		}
 	}
 	*pod = *mutatedPod
 	return true, nil
@@ -133,7 +164,9 @@ func (m *PodMutator) findKernelCacheSelectionWithConfig(
 	return nil, false, nil
 }
 
-// selectKernelCacheCandidate prefers workload matches and then compatibility matches.
+// selectKernelCacheCandidate prefers workload matches and then compatibility matches. When caches
+// fit the Pod but none can be mounted into it, it returns why, so that the Pod's creator learns
+// it instead of the Pod starting without a cache in silence.
 func selectKernelCacheCandidate(
 	ctx context.Context,
 	reader client.Reader,
@@ -142,33 +175,35 @@ func selectKernelCacheCandidate(
 	candidates []kernelCacheNodeCandidate,
 	cfg *kernelcacheconfig.KernelCacheConfig,
 ) (*kernelCacheSelection, bool, error) {
-	for _, candidate := range candidates {
-		if !candidateMatchesWorkload(requested, candidate) {
-			continue
-		}
-
-		cache, found, err := loadKernelCacheCandidate(ctx, reader, pod, candidate, cfg)
-		if err != nil {
-			return nil, false, err
-		}
-		if found {
-			return &kernelCacheSelection{cache: cache, matchType: kernelCacheMatchWorkload}, true, nil
+	var mountProblem error
+	for _, match := range []struct {
+		matches   func(v1alpha1.KernelCacheIdentity, kernelCacheNodeCandidate) bool
+		matchType kernelCacheMatch
+	}{
+		{candidateMatchesWorkload, kernelCacheMatchWorkload},
+		{candidateMatchesCompatibility, kernelCacheMatchCompatibility},
+	} {
+		for _, candidate := range candidates {
+			if !match.matches(requested, candidate) {
+				continue
+			}
+			cache, found, err := loadKernelCacheCandidate(ctx, reader, pod, candidate, cfg)
+			var unmountable *cacheMountError
+			if errors.As(err, &unmountable) {
+				if mountProblem == nil {
+					mountProblem = err
+				}
+				continue
+			}
+			if err != nil {
+				return nil, false, err
+			}
+			if found {
+				return &kernelCacheSelection{cache: cache, matchType: match.matchType}, true, nil
+			}
 		}
 	}
-	for _, candidate := range candidates {
-		if !candidateMatchesCompatibility(requested, candidate) {
-			continue
-		}
-
-		cache, found, err := loadKernelCacheCandidate(ctx, reader, pod, candidate, cfg)
-		if err != nil {
-			return nil, false, err
-		}
-		if found {
-			return &kernelCacheSelection{cache: cache, matchType: kernelCacheMatchCompatibility}, true, nil
-		}
-	}
-	return nil, false, nil
+	return nil, false, mountProblem
 }
 
 func loadKernelCacheCandidate(
@@ -186,8 +221,11 @@ func loadKernelCacheCandidate(
 		}
 		return nil, false, err
 	}
-	if !candidateMatchesKernelCache(candidate, cache) || !kernelCacheVerificationAllowsUse(cache, cfg) || !cacheCanMountToPod(cache, pod, cfg) {
+	if cache.Namespace != pod.Namespace || !candidateMatchesKernelCache(candidate, cache) || !kernelCacheVerificationAllowsUse(cache, cfg) {
 		return nil, false, nil
+	}
+	if err := cacheMountProblem(cache, pod, cfg); err != nil {
+		return nil, false, err
 	}
 	return cache, true, nil
 }
@@ -212,16 +250,16 @@ func injectKernelCacheMount(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache, 
 		if containerIndex < 0 {
 			return fmt.Errorf("cache container %q was not found", cachePath.ContainerName)
 		}
-		containerPath, err := kernelcacheutil.ResolveContainerPath(&pod.Spec.Containers[containerIndex], cachePath.ContainerPath)
-		if err != nil {
-			return err
-		}
-		cachePath.ContainerPath = containerPath
 		ociPath, err := kernelcacheutil.ResolveOCIPath(cachePath.OCIPath)
 		if err != nil {
 			return err
 		}
 		cachePath.OCIPath = ociPath
+		containerPath, err := kernelcacheutil.ResolveConsumerContainerPath(&pod.Spec.Containers[containerIndex], ociPath, cachePath.ContainerPath)
+		if err != nil {
+			return err
+		}
+		cachePath.ContainerPath = containerPath
 		resolvedCachePaths[index] = cachePath
 		if err := validateCachePath(cachePath); err != nil {
 			return err
@@ -290,6 +328,7 @@ func injectKernelCacheMount(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache, 
 		}
 	}
 	linker.Args = linkerArgs
+	linker.SecurityContext = injectedSecurityContext(&pod.Spec.Containers[containerIndexes[resolvedCachePaths[0].ContainerName]])
 
 	if findContainerIndex(pod.Spec.InitContainers, kernelCacheLinkerName) < 0 {
 		pod.Spec.InitContainers = append([]corev1.Container{linker}, pod.Spec.InitContainers...)
@@ -353,6 +392,13 @@ func ensureKernelCacheTargetMount(
 		if existing.MountPath == cachePath.ContainerPath {
 			if existing.ReadOnly {
 				return corev1.VolumeMount{}, fmt.Errorf("cache path %q is read-only", cachePath.ContainerPath)
+			}
+			// The linker fills the volume with links into the cache image, which exist only in
+			// this Pod. On a volume that outlives the Pod, such as a PersistentVolumeClaim, they
+			// would replace the files that other Pods find there.
+			if index := slices.IndexFunc(podSpec.Volumes, func(volume corev1.Volume) bool { return volume.Name == existing.Name }); index < 0 ||
+				podSpec.Volumes[index].EmptyDir == nil {
+				return corev1.VolumeMount{}, fmt.Errorf("cache path %q is volume %q, which is not an emptyDir; the kernel cache is mounted only into an emptyDir", cachePath.ContainerPath, existing.Name)
 			}
 			return existing, nil
 		}

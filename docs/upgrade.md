@@ -1,5 +1,20 @@
 # Upgrade
 
+## From v0.5.0 to v0.5.1
+
+**Kernel caches are captured once more.** A cache's identity now covers the runtime's options,
+environment and user, and ignores how the image and the model are spelled. No cache made before
+the upgrade fits the new identity, so each Deployment captures again when its next Pod starts, and
+its Pods start without a cache until then. Delete the old `KernelCache`s once the new ones are
+`Ready`, and their images in the registry. See [Opt in a Deployment](kernel-cache.md#opt-in-a-deployment).
+
+A Deployment with a `latest` or untagged image is no longer captured: give its image a version tag
+or a digest.
+
+The injected containers drop all capabilities, and run as the runtime's user: as root when the
+runtime runs as root, unless the Pod requires a non-root user. The controller's role can now patch
+`KernelCacheCapture`s, to adopt those that lost their owner, such as after a restore from a backup.
+
 ## From v0.4.1 to v0.5
 
 Upgrade the CRD chart first, then `localmodelcache`.
