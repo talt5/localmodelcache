@@ -31,6 +31,8 @@ spec:
           args: ["--model", "Qwen/Qwen3-0.6B"]
           ports:
             - containerPort: 8000
+          # Required for capture: the capture sidecar copies the cache once this answers. It must
+          # be an httpGet probe.
           readinessProbe:
             httpGet:
               path: /health
