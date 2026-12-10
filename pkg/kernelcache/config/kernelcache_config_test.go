@@ -49,6 +49,7 @@ func TestNewKernelCacheConfigDefaults(t *testing.T) {
 		g.Expect(config.Registry.Endpoint).To(gomega.BeEmpty())
 		g.Expect(config.Registry.Insecure).To(gomega.BeFalse())
 		g.Expect(config.Registry.CAConfigMapRef).To(gomega.BeNil())
+		g.Expect(config.Registry.ImagePolicy).To(gomega.Equal(KernelCacheRegistryImagePolicyDelete))
 		g.Expect(config.Registry.Auth.Type).To(gomega.Equal(KernelCacheRegistryAuthTypeNone))
 		g.Expect(config.Registry.Auth.TokenTTLSeconds).To(gomega.Equal(int64(0)))
 		g.Expect(config.Registry.Auth.PushRoleRef).To(gomega.BeNil())
@@ -445,6 +446,11 @@ func TestNewKernelCacheConfigRejectsInvalidValues(t *testing.T) {
 			config:      `{"abandonedCapturePolicy":"invalid"}`,
 			expectedErr: "kernelcache.abandonedCapturePolicy must be retain or delete",
 		},
+		{
+			name:        "invalid registry image policy",
+			config:      `{"registry":{"imagePolicy":"keep"}}`,
+			expectedErr: `kernelcache.registry.imagePolicy must be delete or retain, got "keep"`,
+		},
 	}
 
 	for _, test := range tests {
@@ -456,6 +462,19 @@ func TestNewKernelCacheConfigRejectsInvalidValues(t *testing.T) {
 
 			_, err := NewKernelCacheConfig(configMap)
 			g.Expect(err).To(gomega.MatchError(test.expectedErr))
+		})
+	}
+}
+
+func TestNewKernelCacheConfigRegistryImagePolicy(t *testing.T) {
+	for _, policy := range []string{KernelCacheRegistryImagePolicyDelete, KernelCacheRegistryImagePolicyRetain} {
+		t.Run(policy, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			config, err := NewKernelCacheConfig(&corev1.ConfigMap{Data: map[string]string{
+				KernelCacheConfigKeyName: `{"registry":{"imagePolicy":"` + policy + `"}}`,
+			}})
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(config.Registry.ImagePolicy).To(gomega.Equal(policy))
 		})
 	}
 }

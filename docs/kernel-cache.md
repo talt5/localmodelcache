@@ -111,7 +111,18 @@ For a test registry without TLS, set `registry.insecure: true`. The container ru
 nodes must allow the registry as well.
 
 A cache outlives its Deployment, so that the next Deployment with the same runtime and model starts
-fast. To remove one, delete its `KernelCache` and, in the registry, its image and signature. The
-controller does not create a deleted `KernelCache` again. To capture the revision again instead,
+fast. To remove one, delete its `KernelCache`. The controller then deletes its image and signature
+from the registry. On OpenShift it deletes their tags from the image stream instead, and the
+cluster's image pruner frees the space. It keeps the image of a `KernelCache` that you created
+yourself, an image that another `KernelCache` uses, and an image outside `registry.endpoint`. Set
+`registry.imagePolicy: retain` to keep every image.
+
+The registry must let the controller delete. Distribution (`registry:2`) does so only with
+`REGISTRY_STORAGE_DELETE_ENABLED=true`, and with `auth.type: none` the registry must allow it without
+credentials. While the registry cannot be reached or fails, the `KernelCache` stays `Terminating`
+for up to ten minutes. After that, or at once when the registry refuses, it goes, with an
+`ImageDeletionFailed` event that names the image to delete by hand.
+
+The controller does not create a deleted `KernelCache` again. To capture the revision again instead,
 delete its `KernelCacheCapture` as well, and the next Pod of the revision captures. Nodes keep the
 image of a deleted cache until the kubelet's image garbage collection removes it.

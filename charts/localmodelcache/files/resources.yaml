@@ -214,6 +214,18 @@ rules:
   - list
   - watch
 - apiGroups:
+  - image.openshift.io
+  resources:
+  - imagestreams
+  verbs:
+  - get
+- apiGroups:
+  - image.openshift.io
+  resources:
+  - imagestreamtags
+  verbs:
+  - delete
+- apiGroups:
   - local.cache.ai
   resources:
   - kernelcachecaptures
@@ -259,6 +271,7 @@ rules:
   - create
   - get
   - list
+  - patch
   - watch
 - apiGroups:
   - rbac.authorization.k8s.io
@@ -631,6 +644,7 @@ data:
         "jobTTLSecondsAfterFinished": 86400
       },
       "registry": {
+        "imagePolicy": "delete",
         "auth": {
           "type": "none"
         }

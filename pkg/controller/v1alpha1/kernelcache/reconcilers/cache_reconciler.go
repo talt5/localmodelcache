@@ -87,12 +87,15 @@ func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 	if !kernelCache.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		return r.finalizeKernelCache(ctx, kernelCache)
 	}
 
 	config, err := kernelcacheconfig.Load(ctx, r.Client)
 	if err != nil {
 		return ctrl.Result{}, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, 0, reasonConfigError, err.Error(), kernelCache.Spec.MountType)
+	}
+	if err := r.reconcileImageFinalizer(ctx, kernelCache, config); err != nil {
+		return ctrl.Result{}, err
 	}
 	mountType := kernelCache.Spec.MountType
 	if mountType == "" {

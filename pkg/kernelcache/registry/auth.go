@@ -72,20 +72,8 @@ func NewControllerServiceAccountAuthenticator(config kernelcacheconfig.KernelCac
 		return nil, fmt.Errorf("unsupported registry authentication provider %q", config.Auth.Type)
 	}
 
-	options := []name.Option{}
-	if config.Insecure {
-		options = append(options, name.Insecure)
-	}
-	ref, err := name.ParseReference(imageRef, options...)
-	if err != nil {
-		return nil, fmt.Errorf("parse registry image reference %q: %w", imageRef, err)
-	}
-	configured, err := name.NewRegistry(config.Endpoint, name.StrictValidation)
-	if err != nil {
-		return nil, fmt.Errorf("parse configured registry endpoint %q: %w", config.Endpoint, err)
-	}
-	if !strings.EqualFold(ref.Context().RegistryStr(), configured.RegistryStr()) {
-		return nil, fmt.Errorf("registry image %q is outside configured endpoint %q", ref.Context().RegistryStr(), configured.RegistryStr())
+	if err := checkWithinEndpoint(config, imageRef); err != nil {
+		return nil, err
 	}
 
 	token, err := readServiceAccountToken(projectedCredentialPath)
@@ -96,4 +84,24 @@ func NewControllerServiceAccountAuthenticator(config kernelcacheconfig.KernelCac
 		return nil, errors.New("controller ServiceAccount token is empty")
 	}
 	return authn.FromConfig(authn.AuthConfig{Username: "unused", Password: string(token)}), nil
+}
+
+// checkWithinEndpoint returns an error unless an image is in the configured registry.
+func checkWithinEndpoint(config kernelcacheconfig.KernelCacheRegistryConfig, imageRef string) error {
+	options := []name.Option{}
+	if config.Insecure {
+		options = append(options, name.Insecure)
+	}
+	ref, err := name.ParseReference(imageRef, options...)
+	if err != nil {
+		return fmt.Errorf("parse registry image reference %q: %w", imageRef, err)
+	}
+	configured, err := name.NewRegistry(config.Endpoint, name.StrictValidation)
+	if err != nil {
+		return fmt.Errorf("parse configured registry endpoint %q: %w", config.Endpoint, err)
+	}
+	if !strings.EqualFold(ref.Context().RegistryStr(), configured.RegistryStr()) {
+		return fmt.Errorf("registry image %q is outside configured endpoint %q", ref.Context().RegistryStr(), configured.RegistryStr())
+	}
+	return nil
 }

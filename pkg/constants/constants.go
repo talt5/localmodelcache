@@ -81,6 +81,10 @@ var (
 	KernelCacheNodeGroupSelectionSourceAnnotationKey = InternalAnnotationsPrefix + "/kernelcache-nodegroup-selection-source"
 )
 
+// KernelCacheImageFinalizer holds a KernelCache that the controller captured until the controller
+// deleted its image and signature from the registry, as kernelcache.registry.imagePolicy asks.
+const KernelCacheImageFinalizer = APIGroupName + "/kernelcache-image-finalizer"
+
 // StorageSpec Constants
 var (
 	DefaultStorageSpecSecret = "storage-config"

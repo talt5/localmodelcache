@@ -363,6 +363,24 @@ kubectl describe kernelcache <cache> -n <namespace>
 | `PreparationFailed` | A node could not pull its image. |
 | `CacheReady` | The nodes can mount it. |
 
+## A `KernelCache` stays `Terminating`, or its image stays in the registry
+
+The controller deletes the image of a `KernelCache` that it captured before the `KernelCache` goes,
+as `kernelcache.registry.imagePolicy: delete` asks. Its events say what happened:
+
+```sh
+kubectl get events -n <namespace> --field-selector involvedObject.name=<cache>
+```
+
+| Sign | Cause | Fix |
+| --- | --- | --- |
+| `Terminating` for up to ten minutes, and `Cannot delete the image of a deleted KernelCache yet` in the controller's log | The registry cannot be reached, or fails | Wait. After ten minutes the `KernelCache` goes with `ImageDeletionFailed`. |
+| `ImageDeletionFailed` with `UNSUPPORTED` or `405` | The registry does not allow deletes | Delete the image by hand, or allow deletes, such as `REGISTRY_STORAGE_DELETE_ENABLED=true` for Distribution. |
+| `ImageDeletionFailed` with `401`, `403` or `forbidden` | The controller may not delete in the registry, or the image stream tags on OpenShift | Delete the image by hand, and grant the controller the right to delete. |
+| `ImageDeletionFailed` with `outside configured endpoint` | The image is in another registry than `registry.endpoint` | Delete the image by hand. |
+| `ImageRetained` | Another `KernelCache` uses the same image | Nothing: the image goes with the last of them. |
+| `Terminating` for longer, with no event | The controller does not run | Start it. Remove the finalizer `local.cache.ai/kernelcache-image-finalizer` by hand only when you uninstall without the controller: the image then stays. |
+
 ## Report a problem
 
 Include the version (`helm list -n localmodelcache`), the YAML of the cache, of the node group and of

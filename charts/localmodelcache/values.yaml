@@ -78,6 +78,8 @@ localmodelcache:
       endpoint: ''
       # -- Push and pull cache images over plain HTTP, for a test registry without TLS. It excludes caConfigMapRef and the serviceAccountToken auth type, and the nodes' container runtime must allow the registry too.
       insecure: false
+      # -- `delete` or `retain`: whether deleting a KernelCache that the controller captured also deletes its image and signature from the registry. A KernelCache you create yourself never loses its image.
+      imagePolicy: 'delete'
       caConfigMapRef:
         name: ''
         key: ''

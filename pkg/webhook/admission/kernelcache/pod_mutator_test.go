@@ -261,6 +261,20 @@ func TestPodMutatorMountsAMatchingCache(t *testing.T) {
 	require.True(t, patchesSpec(response))
 }
 
+// A KernelCache that is being deleted may lose its image at any moment.
+func TestPodMutatorSkipsACacheThatIsBeingDeleted(t *testing.T) {
+	fixture, mutator := mountableFixture(t)
+	cache := &v1alpha1.KernelCache{}
+	require.NoError(t, mutator.Client.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: "captured"}, cache))
+	cache.Finalizers = []string{constants.KernelCacheImageFinalizer}
+	require.NoError(t, mutator.Client.Update(t.Context(), cache))
+	require.NoError(t, mutator.Client.Delete(t.Context(), cache))
+
+	response := mutator.Handle(t.Context(), podCreateRequest(t, fixture.pod))
+	require.True(t, response.Allowed, response.Result)
+	require.False(t, patchesSpec(response))
+}
+
 // The kernel cache only saves time, so a Pod that cannot use it starts without it.
 func TestPodMutatorAdmitsPodsThatCannotMountTheCache(t *testing.T) {
 	tests := map[string]func(*corev1.PodSpec){

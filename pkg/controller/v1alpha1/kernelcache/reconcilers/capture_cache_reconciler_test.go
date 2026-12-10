@@ -239,6 +239,8 @@ func TestKernelCacheReconcilerCreatesKernelCacheFromCompletedCapture(t *testing.
 		t.Fatalf("expected artifact image %q, got %q", capture.Status.Artifact.ImageReference, kernelCache.Spec.Artifact.ImageReference)
 	}
 	require.Equal(t, capture.Status.Artifact.CachePaths, kernelCache.Spec.Artifact.CachePaths)
+	require.Equal(t, []string{constants.KernelCacheImageFinalizer}, kernelCache.Finalizers,
+		"a captured cache is created with the finalizer that deletes its image, so that none slips through")
 
 	updatedCapture := &v1alpha1.KernelCacheCapture{}
 	if err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(capture), updatedCapture); err != nil {
@@ -247,6 +249,10 @@ func TestKernelCacheReconcilerCreatesKernelCacheFromCompletedCapture(t *testing.
 	if updatedCapture.Status.KernelCacheRef == nil || updatedCapture.Status.KernelCacheRef.Name != kernelCache.Name {
 		t.Fatalf("expected KernelCacheRef to point to %q, got %#v", kernelCache.Name, updatedCapture.Status.KernelCacheRef)
 	}
+
+	// With imagePolicy retain, a captured cache gets no finalizer.
+	configMap.Data["kernelcache"] = `{"enabled":true,"defaultMountType":"oci","defaultNodeGroup":"config-group","registry":{"imagePolicy":"retain"}}`
+	require.NoError(t, k8sClient.Update(context.Background(), configMap))
 
 	// A result from another capture must create a new cache without changing the first capture.
 	requests := reconciler.enqueueKCForCompletedKCC(context.Background(), secondCapture)
@@ -263,6 +269,9 @@ func TestKernelCacheReconcilerCreatesKernelCacheFromCompletedCapture(t *testing.
 	if updatedSecondCapture.Status.KernelCacheRef == nil || updatedSecondCapture.Status.KernelCacheRef.Name != requests[0].Name {
 		t.Fatal("second capture must reference the new cache")
 	}
+	secondCache := &v1alpha1.KernelCache{}
+	require.NoError(t, k8sClient.Get(context.Background(), requests[0].NamespacedName, secondCache))
+	require.Empty(t, secondCache.Finalizers)
 	if err := reconciler.reconcileCaptureKernelCacheRef(context.Background(), kernelCache); err != nil {
 		t.Fatalf("old cache reconciliation must remain independent: %v", err)
 	}
