@@ -19,6 +19,7 @@ package localmodelcache
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -85,6 +86,22 @@ func TestNewLocalModelConfig(t *testing.T) {
 		require.NotNil(t, cfg.ReconcilationFrequencyInSecs)
 		assert.Equal(t, int64(60), *cfg.ReconcilationFrequencyInSecs)
 		assert.True(t, cfg.DisableVolumeManagement)
+	})
+
+	t.Run("the stall timeout of downloads", func(t *testing.T) {
+		for setting, want := range map[string]time.Duration{
+			``:                                    15 * time.Minute,
+			`"downloadStallTimeoutSeconds": 120,`: 2 * time.Minute,
+			`"downloadStallTimeoutSeconds": 0,`:   0,
+			`"downloadStallTimeoutSeconds": -5,`:  0,
+		} {
+			cfg, err := NewLocalModelConfig(&corev1.ConfigMap{Data: map[string]string{
+				LocalModelConfigKeyName: `{` + setting + `"jobNamespace": "test-ns"}`,
+			}})
+			require.NoError(t, err)
+			assert.Equal(t, want, cfg.DownloadStallTimeout(), setting)
+		}
+		assert.Equal(t, 15*time.Minute, (&LocalModelConfig{}).DownloadStallTimeout(), "a ConfigMap without the key")
 	})
 
 	t.Run("invalid json is an error", func(t *testing.T) {

@@ -138,6 +138,7 @@ The storage key is the first 16 hex digits of the SHA-256 of `sourceModelUri`. W
 | How often the node agent checks its models when nothing happens | 60 seconds | `localmodelcache.localmodel.agent.reconcilationFrequencyInSecs` |
 | How long a finished download Job stays | one hour | `localmodelcache.localmodel.jobTTLSecondsAfterFinished` |
 | Retries of a download Pod in its Job | six | Kubernetes' default `backoffLimit` |
+| How long a download Pod may write nothing to the model's folder before the node agent restarts it | 15 minutes; 0 turns it off | `localmodelcache.localmodel.agent.downloadStallTimeoutSeconds` |
 | Finished downloads without a model folder before `ModelDownloadError` | two | fixed |
 | How long a found folder of no cache of the node's groups stays | ten minutes, once no Pod uses it | fixed |
 | How long a Pod waits for its mount after the download ends | up to about two minutes | the kubelet's retry delay |

@@ -51,6 +51,8 @@ localmodelcache:
     disableVolumeManagement: false
     agent:
       reconcilationFrequencyInSecs: 60
+      # -- How long a download Pod may write nothing to its model's folder before the node agent restarts it. Its Job counts a failed attempt and starts another Pod in the same folder. 0 turns it off.
+      downloadStallTimeoutSeconds: 900
   kernelcache:
     enabled: false
     defaultSidecarInjection: true

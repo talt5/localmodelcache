@@ -663,6 +663,7 @@ data:
       "sharedPVCImportFSGroup": 1000,
       "jobTTLSecondsAfterFinished": 3600,
       "reconcilationFrequencyInSecs": 60,
+      "downloadStallTimeoutSeconds": 900,
       "disableVolumeManagement": false
     }
   storageInitializer: |-

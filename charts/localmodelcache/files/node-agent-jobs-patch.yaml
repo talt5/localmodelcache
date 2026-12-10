@@ -26,6 +26,13 @@ rules:
   - get
   - list
   - watch
+# To restart a download Pod that hangs: its Job then starts another.
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - delete
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

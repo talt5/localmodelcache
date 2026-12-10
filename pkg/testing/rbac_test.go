@@ -105,7 +105,12 @@ func requireLeastPrivilege(t *testing.T, grants []grant, systemNamespace, jobNam
 			require.Equal(t, "update", granted.verb)
 		case "tokenreviews", "subjectaccessreviews": // To serve metrics.
 			require.Equal(t, "create", granted.verb)
-		case "pods": // Of its own node only, with a field selector: the models Pods use there.
+		case "pods":
+			if granted.namespace == jobNamespace { // To restart a download Pod that hangs.
+				require.Equal(t, "delete", granted.verb)
+				break
+			}
+			// Of its own node only, with a field selector: the models Pods use there.
 			require.Equal(t, "", granted.namespace)
 			require.Contains(t, []string{"list", "watch"}, granted.verb)
 		case "persistentvolumeclaims", "persistentvolumes": // The model folder behind a claim of such a Pod.
@@ -127,6 +132,7 @@ func requireLeastPrivilege(t *testing.T, grants []grant, systemNamespace, jobNam
 		{"", "localmodelnodes", "watch"},
 		{"", "localmodelnodes/status", "update"},
 		{"", "pods", "watch"},
+		{jobNamespace, "pods", "delete"},
 		{"", "persistentvolumeclaims", "get"},
 		{"", "persistentvolumes", "get"},
 		{"", "events", "create"},

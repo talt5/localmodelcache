@@ -21,6 +21,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
+	"time"
 )
 
 type FileSystemInterface interface {
@@ -40,6 +42,19 @@ type FileSystemInterface interface {
 	getStagedFolders() ([]os.DirEntry, error)
 	// removeStaged removes the staging folder of a model.
 	removeStaged(modelName string) error
+	// stagedProgress returns a fingerprint of what the download of a model wrote to its staging
+	// folder so far. Every write changes it.
+	stagedProgress(modelName string) (stagedProgress, error)
+}
+
+// stagedProgress is a fingerprint of a staging folder. A download that writes, creates or renames
+// a file changes it, even one that writes into a file it created at its full size.
+type stagedProgress struct {
+	entries int
+	// allocated is the space its files take on the disk.
+	allocated int64
+	// newest is the newest modification time in it.
+	newest time.Time
 }
 
 // stagingFolder is the folder, next to the models folder, where downloads write until they finish.
@@ -155,4 +170,35 @@ func (f *FileSystemHelper) getStagedFolders() ([]os.DirEntry, error) {
 
 func (f *FileSystemHelper) removeStaged(modelName string) error {
 	return os.RemoveAll(getModelFolder(f.stagingRootFolder, modelName))
+}
+
+func (f *FileSystemHelper) stagedProgress(modelName string) (stagedProgress, error) {
+	progress := stagedProgress{}
+	err := filepath.WalkDir(getModelFolder(f.stagingRootFolder, modelName), func(_ string, entry fs.DirEntry, err error) error {
+		if err == nil {
+			var info fs.FileInfo
+			if info, err = entry.Info(); err == nil {
+				progress.entries++
+				progress.allocated += allocatedBytes(info)
+				if info.ModTime().After(progress.newest) {
+					progress.newest = info.ModTime()
+				}
+			}
+		}
+		// A download renames and removes its temporary files as it goes.
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	})
+	return progress, err
+}
+
+// allocatedBytes returns the space that a file takes on the disk, or its size where the system does
+// not tell.
+func allocatedBytes(info fs.FileInfo) int64 {
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		return int64(stat.Blocks) * 512 //nolint:unconvert // Blocks is int32 on some systems
+	}
+	return info.Size()
 }
