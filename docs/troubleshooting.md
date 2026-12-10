@@ -71,6 +71,11 @@ kubectl describe pod <pod> -n <namespace>
 directory` means that the model is not on the node yet. That is how a Pod waits for its download.
 Other mount errors, such as a claim that does not exist, have nothing to do with the download.
 
+A `ModelDownloadError` Warning event from `localmodelcache-node-agent` means that the download of the
+model to the Pod's node failed. It names the cache, the source and the download Job, and says why:
+see [A model shows `ModelDownloadError`](#a-model-shows-modeldownloaderror). The Pod keeps waiting, and
+starts once a later download succeeds.
+
 Then look at the state of the model on the Pod's node, in the `status.nodeStatus` of the cache whose
 claim the Pod mounts:
 

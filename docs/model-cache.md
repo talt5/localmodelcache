@@ -188,7 +188,9 @@ spec:
 The volume is pinned to the node group, so the Pod runs on one of its nodes. A download writes to a
 staging folder that becomes the model's folder only once it finishes, so on a node without the model
 the Pod waits in `ContainerCreating`, with `FailedMount` events, until the download ends. The kubelet
-then mounts the model on its next try, at most about two minutes later. A Deployment may report that
+then mounts the model on its next try, at most about two minutes later. If the download fails, the
+node agent records a `ModelDownloadError` Warning event on the Pod that says why and names the
+download Job; the Pod keeps waiting until a later download succeeds. A Deployment may report that
 it exceeded its `progressDeadlineSeconds` while a large model downloads, but its Pods keep waiting;
 raise the deadline to avoid the noise. To have a model on every node before you deploy, pin its
 cache and wait until `status.copies.available` equals `status.copies.total`.

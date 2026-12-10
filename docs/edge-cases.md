@@ -79,7 +79,7 @@ Two rules explain most of what follows:
 
 | Case | What happens |
 | --- | --- |
-| A download Pod fails | The model shows `ModelDownloadError` on that node from the first failure, while the Job retries its Pod, six times by Kubernetes' default. A retry that succeeds makes it `ModelDownloaded`. |
+| A download Pod fails | The model shows `ModelDownloadError` on that node from the first failure, while the Job retries its Pod, six times by Kubernetes' default. A retry that succeeds makes it `ModelDownloaded`. Each Pod on the node that waits for the model gets a `ModelDownloadError` Warning event that names the Job, and another one if the Job fails for good. |
 | The download Job fails for good | The model is not downloaded again on that node until the Job is deleted, by you or when it expires after `jobTTLSecondsAfterFinished`, one hour by default. |
 | Caches of one source name different credentials | They share a folder. When the Jobs of the others have failed, each cache gets a Job of its own, with its own credentials. |
 | A `ClusterStorageContainer` is created, changed or deleted | Downloads of the URIs it matches that failed or have not started restart with the new settings. A download that runs finishes with the old ones, and finished downloads are kept. |

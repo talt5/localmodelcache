@@ -82,6 +82,14 @@ The events of the kernel cache:
 | `KernelCacheCapture` | `KernelCacheDeleted` | Normal | Its `KernelCache` was deleted, and the controller does not create it again. |
 | `KernelCacheNode` | `ReconcileError` | Warning | The kernel cache agent failed to reconcile the node. |
 
+The node agent records this event on a Pod that has not started and waits for a model whose download
+to its node failed, with the download Job, if there is one, as the related object. A Pod gets it once
+for each cause.
+
+| Reason | Type | Message |
+| --- | --- | --- |
+| `ModelDownloadError` | Warning | `Waits for the model <cache> (<sourceModelUri>), whose download to node <node> failed:`, followed by the cause: a Pod of the Job failed and the Job retries, the Job failed with its reason, the Jobs succeeded but the folder did not appear, or the agent cannot start the Job. See [A model shows ModelDownloadError](troubleshooting.md#a-model-shows-modeldownloaderror). |
+
 The kubelet records `FailedMount` on a Pod that waits for its model to download.
 
 ## Labels and annotations

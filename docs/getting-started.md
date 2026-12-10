@@ -103,6 +103,11 @@ kubectl get events -n inference --field-selector reason=FailedMount
 While the model downloads, the Pod's events say
 `hostPath type check failed: <hostPath>/models/<storage key> is not a directory`. That is expected:
 the model's folder appears only once the download is complete, so the Pod never reads half a model.
+If the download fails, a `ModelDownloadError` event on the Pod says why:
+
+```sh
+kubectl get events -n inference --field-selector reason=ModelDownloadError
+```
 
 Follow the download:
 

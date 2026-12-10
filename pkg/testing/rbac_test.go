@@ -110,6 +110,9 @@ func requireLeastPrivilege(t *testing.T, grants []grant, systemNamespace, jobNam
 			require.Contains(t, []string{"list", "watch"}, granted.verb)
 		case "persistentvolumeclaims", "persistentvolumes": // The model folder behind a claim of such a Pod.
 			require.Equal(t, grant{"", granted.resource, "get"}, granted)
+		case "events": // On such a Pod that waits for a model whose download failed, as the kubelet records them.
+			require.Equal(t, "", granted.namespace)
+			require.Contains(t, []string{"create", "patch"}, granted.verb)
 		default:
 			t.Errorf("unexpected permission %+v", granted)
 		}
@@ -126,6 +129,7 @@ func requireLeastPrivilege(t *testing.T, grants []grant, systemNamespace, jobNam
 		{"", "pods", "watch"},
 		{"", "persistentvolumeclaims", "get"},
 		{"", "persistentvolumes", "get"},
+		{"", "events", "create"},
 	} {
 		require.Contains(t, grants, needed)
 	}

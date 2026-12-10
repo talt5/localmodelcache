@@ -146,9 +146,7 @@ func nextDownload(models []v1alpha1.LocalModelInfo, folderExists bool, previous 
 			return getModelStatusFromJobStatus(folderJobs[i].Status), nil
 		}
 	}
-	latest := slices.MaxFunc(folderJobs, func(a, b batchv1.Job) int {
-		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), cmp.Compare(a.Status.Succeeded, b.Status.Succeeded))
-	})
+	latest := newestJob(folderJobs)
 	if latest.Status.Succeeded > 0 {
 		if folderExists {
 			return v1alpha1.ModelDownloaded, nil
@@ -223,9 +221,7 @@ func finishedInStaging(folderJobs []batchv1.Job) bool {
 	if len(folderJobs) == 0 || slices.ContainsFunc(folderJobs, func(job batchv1.Job) bool { return job.Status.Succeeded == 0 && !jobFailed(&job) }) {
 		return false
 	}
-	latest := slices.MaxFunc(folderJobs, func(a, b batchv1.Job) int {
-		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), cmp.Compare(a.Status.Succeeded, b.Status.Succeeded))
-	})
+	latest := newestJob(folderJobs)
 	if latest.Status.Succeeded == 0 {
 		return false
 	}
@@ -262,6 +258,67 @@ func (c *LocalModelNodeReconciler) removeUnvouchedStaging(ctx context.Context, n
 	return fsHelper.removeStaged(storageKey)
 }
 
+// newestJob returns the Job created last, and of Jobs created in the same second one that succeeded.
+func newestJob(jobs []batchv1.Job) batchv1.Job {
+	return slices.MaxFunc(jobs, func(a, b batchv1.Job) int {
+		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), cmp.Compare(a.Status.Succeeded, b.Status.Succeeded))
+	})
+}
+
+// downloadFailure is why the download of a model folder failed, which the Pods that wait for the
+// folder are told.
+type downloadFailure struct {
+	// job is the download Job that failed, if there is one.
+	job *batchv1.Job
+	// cause tells what failed, and what to do about it.
+	cause string
+}
+
+// failureOf tells why the Jobs of a folder have not downloaded it, as nextDownload decides: a Job
+// that has not finished retries a Pod that failed, or else the newest Job failed, or the downloads
+// succeeded but the folder never appeared. It returns nil when no Job failed.
+func failureOf(folderJobs []batchv1.Job) *downloadFailure {
+	if len(folderJobs) == 0 {
+		return nil
+	}
+	if i := slices.IndexFunc(folderJobs, func(job batchv1.Job) bool { return job.Status.Succeeded == 0 && !jobFailed(&job) }); i >= 0 {
+		job := folderJobs[i]
+		if job.Status.Failed == 0 {
+			return nil
+		}
+		return &downloadFailure{job: &job, cause: fmt.Sprintf(
+			"a Pod of its Job %s failed, and the Job retries. The Job's log in namespace %s tells why", job.Name, job.Namespace)}
+	}
+	latest := newestJob(folderJobs)
+	if latest.Status.Succeeded > 0 {
+		completed := 0
+		for i := range folderJobs {
+			if folderJobs[i].Status.Succeeded > 0 {
+				completed++
+			}
+		}
+		if completed < maxCompletedJobs {
+			return nil
+		}
+		return &downloadFailure{job: &latest, cause: "its Jobs succeeded, but the model's folder did not appear. " +
+			"The path of the node group's volume differs from the node agent's hostPath"}
+	}
+	cause := "its Job " + latest.Name + " failed"
+	if i := slices.IndexFunc(latest.Status.Conditions, func(condition batchv1.JobCondition) bool {
+		return condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue && condition.Reason != ""
+	}); i >= 0 {
+		condition := latest.Status.Conditions[i]
+		cause += " (" + condition.Reason
+		if condition.Message != "" {
+			cause += ": " + condition.Message
+		}
+		cause += ")"
+	}
+	cause += fmt.Sprintf(". Read its log in namespace %s, fix the cause and delete the Job: the node agent then starts "+
+		"a new one, as it does once the Job expires", latest.Namespace)
+	return &downloadFailure{job: &latest, cause: cause}
+}
+
 func jobFailed(job *batchv1.Job) bool {
 	return slices.ContainsFunc(job.Status.Conditions, func(condition batchv1.JobCondition) bool {
 		return condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue
@@ -279,27 +336,32 @@ func launchErrorStatus(err error) v1alpha1.ModelStatus {
 
 // downloadModels starts the Jobs that download missing models, moves finished downloads into
 // place, and returns the state of every model, which the caller records in the status of the
-// LocalModelNode. A model that cannot be downloaded does not hold up the others. A folder that a
-// Pod on the node may use is not replaced.
-func (c *LocalModelNodeReconciler) downloadModels(ctx context.Context, localModelNode *v1alpha1.LocalModelNode, report usageReport) (map[string]v1alpha1.ModelStatus, error) {
+// LocalModelNode, and why the download of each missing folder failed, by storage key. A model that
+// cannot be downloaded does not hold up the others. A folder that a Pod on the node may use is not
+// replaced.
+func (c *LocalModelNodeReconciler) downloadModels(ctx context.Context, localModelNode *v1alpha1.LocalModelNode, report usageReport) (map[string]v1alpha1.ModelStatus, map[string]downloadFailure, error) {
 	nodeJobs, err := listDownloadJobs(ctx, c.Client, client.MatchingLabels{nodeLabel: jobs.LabelValue(localModelNode.Name)})
 	if err != nil {
-		return localModelNode.Status.ModelStatus, err
+		return localModelNode.Status.ModelStatus, nil, err
 	}
 
 	newStatus := map[string]v1alpha1.ModelStatus{}
+	failures := map[string]downloadFailure{}
 	var errs []error
 	for _, models := range groupByFolder(localModelNode.Spec.LocalModels) {
-		statuses, err := c.downloadFolder(ctx, localModelNode, models, nodeJobs, report)
+		statuses, failure, err := c.downloadFolder(ctx, localModelNode, models, nodeJobs, report)
 		maps.Copy(newStatus, statuses)
 		errs = append(errs, err)
+		if failure != nil {
+			failures[models[0].StorageKey()] = *failure
+		}
 	}
-	return newStatus, errors.Join(errs...)
+	return newStatus, failures, errors.Join(errs...)
 }
 
 // downloadFolder starts the download of the folder that models share if it needs one, and
-// returns the status of each model.
-func (c *LocalModelNodeReconciler) downloadFolder(ctx context.Context, localModelNode *v1alpha1.LocalModelNode, models []v1alpha1.LocalModelInfo, nodeJobs []batchv1.Job, report usageReport) (map[string]v1alpha1.ModelStatus, error) {
+// returns the status of each model, and why the folder is missing when its download failed.
+func (c *LocalModelNodeReconciler) downloadFolder(ctx context.Context, localModelNode *v1alpha1.LocalModelNode, models []v1alpha1.LocalModelInfo, nodeJobs []batchv1.Job, report usageReport) (map[string]v1alpha1.ModelStatus, *downloadFailure, error) {
 	storageKey := models[0].StorageKey()
 	previous := localModelNode.Status.ModelStatus
 	unchanged := sameStatus(models, v1alpha1.ModelDownloadPending)
@@ -311,15 +373,15 @@ func (c *LocalModelNodeReconciler) downloadFolder(ctx context.Context, localMode
 
 	folderExists, err := fsHelper.hasModelFolder(storageKey)
 	if err != nil {
-		return unchanged, fmt.Errorf("check model folder %s: %w", storageKey, err)
+		return unchanged, nil, fmt.Errorf("check model folder %s: %w", storageKey, err)
 	}
 	folderJobs := slices.DeleteFunc(slices.Clone(nodeJobs), func(job batchv1.Job) bool { return job.Labels[storageKeyLabel] != storageKey })
 	folderJobs, wait, err := c.replaceJobs(ctx, models[0].SourceModelUri, folderJobs)
 	if err != nil || wait {
-		return sameStatus(models, v1alpha1.ModelDownloadPending), err
+		return sameStatus(models, v1alpha1.ModelDownloadPending), nil, err
 	}
 	if folderExists, err = c.publishDownload(storageKey, folderExists, folderJobs, report); err != nil {
-		return unchanged, err
+		return unchanged, nil, err
 	}
 	status, candidates := nextDownload(models, folderExists, previous, folderJobs)
 	if len(candidates) > 0 {
@@ -328,11 +390,11 @@ func (c *LocalModelNodeReconciler) downloadFolder(ctx context.Context, localMode
 			nodeLabel: jobs.LabelValue(localModelNode.Name), storageKeyLabel: storageKey,
 		})
 		if err != nil {
-			return unchanged, fmt.Errorf("list download Jobs of model folder %s: %w", storageKey, err)
+			return unchanged, nil, fmt.Errorf("list download Jobs of model folder %s: %w", storageKey, err)
 		}
 		folderJobs, wait, err = c.replaceJobs(ctx, models[0].SourceModelUri, folderJobs)
 		if err != nil || wait {
-			return sameStatus(models, v1alpha1.ModelDownloadPending), err
+			return sameStatus(models, v1alpha1.ModelDownloadPending), nil, err
 		}
 		status, candidates = nextDownload(models, folderExists, previous, folderJobs)
 	}
@@ -340,24 +402,39 @@ func (c *LocalModelNodeReconciler) downloadFolder(ctx context.Context, localMode
 		if err := c.removeUnvouchedStaging(ctx, localModelNode.Name, storageKey, folderJobs); err != nil {
 			c.Log.Error(err, "Cannot remove a staging folder that no download Job vouches for", "storageKey", storageKey)
 		}
-		return sameStatus(models, status), nil
+		var failure *downloadFailure
+		if status == v1alpha1.ModelDownloadError && !folderExists {
+			failure = failureOf(folderJobs)
+		}
+		return sameStatus(models, status), failure, nil
 	}
 
 	// Models whose Job failed before are not among the candidates.
 	statuses := sameStatus(models, v1alpha1.ModelDownloadError)
+	var failure *downloadFailure
 	var errs []error
 	for _, model := range candidates {
 		job, err := c.launchJob(ctx, *localModelNode, model)
 		if err == nil {
-			return sameStatus(models, getModelStatusFromJobStatus(job.Status)), nil
+			return sameStatus(models, getModelStatusFromJobStatus(job.Status)), nil, nil
 		}
 		c.Log.Error(err, "Failed to launch download Job", "model", model.GetStatusKey(), "storageKey", storageKey)
 		statuses[model.GetStatusKey()] = launchErrorStatus(err)
+		if statuses[model.GetStatusKey()] == v1alpha1.ModelDownloadError && failure == nil {
+			failure = &downloadFailure{cause: fmt.Sprintf("the node agent cannot start its download Job: %v", err)}
+		}
 		if !errors.Is(err, errInvalidImagePullSecret) {
 			errs = append(errs, fmt.Errorf("launch download Job of %s: %w", model.GetStatusKey(), err))
 		}
 	}
-	return statuses, errors.Join(errs...)
+	if failure == nil && len(candidates) < len(models) {
+		// The Jobs of the others failed.
+		failure = failureOf(slices.DeleteFunc(folderJobs, func(job batchv1.Job) bool { return !jobFailed(&job) }))
+	}
+	if folderExists {
+		failure = nil
+	}
+	return statuses, failure, errors.Join(errs...)
 }
 
 // replaceJobs applies replacedJobs to the download Jobs of a source URI: it deletes the Jobs to

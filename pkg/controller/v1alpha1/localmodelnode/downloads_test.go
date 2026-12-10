@@ -22,11 +22,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
@@ -386,6 +390,97 @@ func TestPublishDownload(t *testing.T) {
 				t.Fatalf("publishDownload() = %v, folder %v, staged %v; want folder %v, staged %v",
 					folderExists, hasFolder, mock.isStaged(key), tc.wantFolder, tc.wantStaged)
 			}
+		})
+	}
+}
+
+// downloadFolder tells why a folder that Pods wait for is missing, but not about a folder that
+// exists, which Pods mount.
+func TestDownloadFolderFailure(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, batchv1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	previousNamespace := jobNamespace
+	jobNamespace = "localmodelcache-jobs"
+	t.Cleanup(func() { jobNamespace = previousNamespace })
+
+	const uri = "hf://org/model"
+	key := v1alpha1.GetStorageKey(uri, nil)
+	model := v1alpha1.LocalModelInfo{ModelName: "qwen3", SourceModelUri: uri, NodeGroup: "gpu"}
+	failedJob := batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "qwen3-worker-1-abcde", Namespace: jobNamespace, Labels: downloadJobLabels(&model, "worker-1")},
+		Status: batchv1.JobStatus{Failed: 7, Conditions: []batchv1.JobCondition{
+			{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded"},
+		}},
+	}
+	runningJob := failedJob
+	runningJob.Status = batchv1.JobStatus{Active: 1, Ready: ptr.To(int32(1))}
+	withSecret := model
+	withSecret.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "missing"}}
+
+	tests := map[string]struct {
+		model        v1alpha1.LocalModelInfo
+		jobs         []batchv1.Job
+		folderExists bool
+		previous     v1alpha1.ModelStatus
+		wantStatus   v1alpha1.ModelStatus
+		wantCause    string
+		wantJob      bool
+	}{
+		"a failed download of a missing folder": {
+			model: model, jobs: []batchv1.Job{failedJob},
+			wantStatus: v1alpha1.ModelDownloadError, wantCause: "its Job qwen3-worker-1-abcde failed (BackoffLimitExceeded)", wantJob: true,
+		},
+		"a failed download of a folder that exists, which Pods mount": {
+			model: model, jobs: []batchv1.Job{failedJob}, folderExists: true, previous: v1alpha1.ModelDownloading,
+			wantStatus: v1alpha1.ModelDownloadError,
+		},
+		"a download Job that cannot start": {
+			model:      withSecret,
+			wantStatus: v1alpha1.ModelDownloadError, wantCause: `the node agent cannot start its download Job: invalid image pull secret: imagePullSecret "missing" not found`,
+		},
+		"a download Job that cannot start, of a folder that an earlier version may have left incomplete": {
+			model: withSecret, folderExists: true, previous: v1alpha1.ModelDownloading,
+			wantStatus: v1alpha1.ModelDownloadError,
+		},
+		"a download that runs": {
+			model: model, jobs: []batchv1.Job{runningJob},
+			wantStatus: v1alpha1.ModelDownloading,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			mock := newMockFileSystem()
+			previous := fsHelper
+			fsHelper = mock
+			t.Cleanup(func() { fsHelper = previous })
+			if tc.folderExists {
+				mock.mockModel(&MockFileInfo{name: key, isDir: true})
+			}
+			builder := fake.NewClientBuilder().WithScheme(scheme)
+			for i := range tc.jobs {
+				builder = builder.WithObjects(&tc.jobs[i])
+			}
+			cl := builder.Build()
+			reconciler := &LocalModelNodeReconciler{Client: cl, APIReader: cl, Log: logr.Discard()}
+			localModelNode := &v1alpha1.LocalModelNode{
+				ObjectMeta: metav1.ObjectMeta{Name: "worker-1"},
+				Spec:       v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{tc.model}},
+			}
+			if tc.previous != "" {
+				localModelNode.Status.ModelStatus = map[string]v1alpha1.ModelStatus{tc.model.GetStatusKey(): tc.previous}
+			}
+
+			statuses, failure, _ := reconciler.downloadFolder(t.Context(), localModelNode, localModelNode.Spec.LocalModels, tc.jobs, usageReport{inUse: sets.New[string](), complete: true})
+			require.Equal(t, map[string]v1alpha1.ModelStatus{"qwen3": tc.wantStatus}, statuses)
+			if tc.wantCause == "" {
+				require.Nil(t, failure)
+				return
+			}
+			require.NotNil(t, failure)
+			require.Contains(t, failure.cause, tc.wantCause)
+			require.Equal(t, tc.wantJob, failure.job != nil)
 		})
 	}
 }
