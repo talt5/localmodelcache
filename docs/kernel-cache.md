@@ -51,6 +51,15 @@ A Deployment opts in with annotations on its Pod template:
 
 A full example is [docs/samples/vllm-kernel-cache.yaml](samples/vllm-kernel-cache.yaml).
 
+> **Capture needs an HTTP readiness probe.** The runtime container must have a `readinessProbe`
+> with `httpGet`, such as vLLM's `/health` on port 8000. The capture sidecar calls that URL and
+> copies the cache only once the runtime answers, after it has compiled its kernels. An `exec` or
+> `tcpSocket` probe is not enough. Without an HTTP probe, the Pod starts without capture, with the
+> admission warning
+> `kernel cache capture skipped: container "vllm" requires an HTTP readinessProbe for MCV capture`.
+> The sidecar waits for the runtime up to `mcvCaptureReadinessTimeoutSeconds`, ten minutes by
+> default, or longer when the container's startup probe allows more.
+
 The cache is the runtime container's `VLLM_CACHE_ROOT`, or `/var/cache/vllm` when it sets none.
 In that case the webhook sets `VLLM_CACHE_ROOT` to `/var/cache/vllm`, so vLLM writes there
 whatever `HOME` the image or the platform gives it. vLLM's own default, `~/.cache/vllm`, does not
@@ -78,6 +87,7 @@ include:
 - an invalid `local.cache.ai/kernelcache-supported` or `local.cache.ai/kernelcache-sidecar-injection`
   value;
 - an image without a version tag or digest, for capture;
+- a runtime container without an HTTP readiness probe, for capture;
 - a cache whose registry does not answer. The node would have to reach the registry before the Pod
   starts, even when it has the image.
 
