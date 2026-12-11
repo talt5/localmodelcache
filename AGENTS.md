@@ -59,6 +59,7 @@ Read this before changing the controllers:
 - Download Pods on the nodes run as the node agent's own UID (`downloadUser`), so that it can delete what any image writes. Shared-PVC imports do not: OpenShift gives them a UID from their namespace's range.
 - The controller reads Secrets without the cache (`clientOptions` in `cmd/localmodel/cache.go`), since its RBAC has `get` only. It caches only kernel cache Pods and its own ConfigMap (`cacheOptions`): read others with `APIReader`.
 - Deployments opt into the kernel cache with Pod template annotations. The Pod webhook must never hold up a Pod: without a usable cache the Pod starts without it, with a warning.
+- A `KernelCache` that the controller captured (it has the node group selection annotation) carries `local.cache.ai/kernelcache-image-finalizer` while `kernelcache.registry.imagePolicy` is `delete`. On deletion the controller deletes its signature, then its image, by digest, unless another `KernelCache` has the same image, and only in the configured registry. It retries an unreachable or failing registry for ten minutes after the deletion and gives up at once on a refusal, with a Warning event. Meanwhile the Pod webhook and the node agents ignore the `KernelCache`.
 
 ## Commands
 

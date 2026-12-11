@@ -221,7 +221,9 @@ func loadKernelCacheCandidate(
 		}
 		return nil, false, err
 	}
-	if cache.Namespace != pod.Namespace || !candidateMatchesKernelCache(candidate, cache) || !kernelCacheVerificationAllowsUse(cache, cfg) {
+	// A KernelCache that is being deleted may lose its image from the registry at any moment.
+	if cache.Namespace != pod.Namespace || !cache.DeletionTimestamp.IsZero() ||
+		!candidateMatchesKernelCache(candidate, cache) || !kernelCacheVerificationAllowsUse(cache, cfg) {
 		return nil, false, nil
 	}
 	if err := cacheMountProblem(cache, pod, cfg); err != nil {

@@ -101,6 +101,7 @@ func (r *KernelCacheReconciler) reconcileCaptureKernelCache(ctx context.Context,
 				Annotations: map[string]string{
 					constants.KernelCacheNodeGroupSelectionSourceAnnotationKey: selection.Source,
 				},
+				Finalizers: imageFinalizers(config),
 			},
 			Spec: v1alpha1.KernelCacheSpec{
 				Artifact:     *capture.Status.Artifact.DeepCopy(),

@@ -124,7 +124,8 @@ func (r *KernelCacheNodeReconciler) discoverCaches(ctx context.Context, kernelCa
 	}
 	for i := range caches.Items {
 		kernelCache := &caches.Items[i]
-		if !matchesNodeGroup(kernelCache, matchingGroupNames, defaultNodeGroup) {
+		// A KernelCache that is being deleted may lose its image from the registry at any moment.
+		if !kernelCache.DeletionTimestamp.IsZero() || !matchesNodeGroup(kernelCache, matchingGroupNames, defaultNodeGroup) {
 			continue
 		}
 		if usage := kernelCache.Status.Usage; usage != nil {

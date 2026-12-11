@@ -56,6 +56,11 @@ const (
 	// KernelCacheRegistryAuthTypeServiceAccountToken uses the Kubernetes
 	// TokenRequest API to issue short-lived registry credentials.
 	KernelCacheRegistryAuthTypeServiceAccountToken = "serviceAccountToken"
+	// KernelCacheRegistryImagePolicyDelete deletes the image and signature of a captured
+	// KernelCache from the registry when the KernelCache is deleted. It is the default.
+	KernelCacheRegistryImagePolicyDelete = "delete"
+	// KernelCacheRegistryImagePolicyRetain leaves them in the registry.
+	KernelCacheRegistryImagePolicyRetain = "retain"
 )
 
 type KernelCacheRuntimeImagePrefetchConfig struct {
@@ -117,6 +122,9 @@ type KernelCacheRegistryConfig struct {
 	// CAConfigMapRef optionally references a ConfigMap key containing the
 	// registry CA bundle.
 	CAConfigMapRef *KernelCacheConfigMapKeyRef `json:"caConfigMapRef,omitempty"`
+	// ImagePolicy is delete or retain: whether deleting a KernelCache that the controller
+	// captured also deletes its image and signature from the registry. The default is delete.
+	ImagePolicy string `json:"imagePolicy,omitempty"`
 }
 
 // KernelCacheRegistryAuth defines how KernelCache obtains registry credentials.
@@ -157,6 +165,11 @@ type KernelCacheConfigMapKeyRef struct {
 func (c *KernelCacheRegistryConfig) Validate() error {
 	if c.CAConfigMapRef != nil && (c.CAConfigMapRef.Name == "" || c.CAConfigMapRef.Key == "") {
 		return errors.New("registry.caConfigMapRef requires name and key")
+	}
+	switch c.ImagePolicy {
+	case "", KernelCacheRegistryImagePolicyDelete, KernelCacheRegistryImagePolicyRetain:
+	default:
+		return fmt.Errorf("kernelcache.registry.imagePolicy must be delete or retain, got %q", c.ImagePolicy)
 	}
 	if c.Insecure && c.CAConfigMapRef != nil {
 		return errors.New("registry.insecure cannot be used with registry.caConfigMapRef")
@@ -360,6 +373,9 @@ func NewKernelCacheConfig(configMap *corev1.ConfigMap) (*KernelCacheConfig, erro
 	if kernelCacheConfig.Registry.Auth.Type == KernelCacheRegistryAuthTypeServiceAccountToken &&
 		kernelCacheConfig.Registry.Auth.TokenTTLSeconds == 0 {
 		kernelCacheConfig.Registry.Auth.TokenTTLSeconds = DefaultKernelCacheRegistryTokenTTLSeconds
+	}
+	if kernelCacheConfig.Registry.ImagePolicy == "" {
+		kernelCacheConfig.Registry.ImagePolicy = KernelCacheRegistryImagePolicyDelete
 	}
 	if err := kernelCacheConfig.Registry.Validate(); err != nil {
 		return nil, err

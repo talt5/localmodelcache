@@ -75,6 +75,7 @@ data:
         "jobTTLSecondsAfterFinished": 86400
       },
       "registry": {
+        "imagePolicy": "delete",
         "auth": {
           "type": "none"
         }

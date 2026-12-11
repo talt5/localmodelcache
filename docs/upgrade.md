@@ -1,5 +1,17 @@
 # Upgrade
 
+## From v0.5.1 to v0.6
+
+**Deleting a captured `KernelCache` now deletes its image and signature from the registry.** The
+controller adds the finalizer `local.cache.ai/kernelcache-image-finalizer` to each `KernelCache`
+that it captured, including those captured before the upgrade. A `KernelCache` you created yourself
+is not affected. To keep the images, set `localmodelcache.kernelcache.registry.imagePolicy: retain`.
+See [Limits and cleanup](kernel-cache.md#limits-and-cleanup).
+
+The controller's role can now patch `KernelCache`s and, on OpenShift, read image streams and delete
+image stream tags. Before you go back to an earlier release, set `imagePolicy: retain` and wait until
+the controller removed the finalizers, or a deleted `KernelCache` stays `Terminating`.
+
 ## From v0.5.0 to v0.5.1
 
 **Kernel caches are captured once more.** A cache's identity now covers the runtime's options,

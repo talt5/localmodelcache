@@ -180,3 +180,39 @@ func TestDiscoverCachesRemovesAndRestoresEntryWithNodeReadiness(t *testing.T) {
 		t.Fatal("expected cache status to be restored for a Ready node")
 	}
 }
+
+// A KernelCache that is being deleted may lose its image, so the node no longer offers it.
+func TestDiscoverCachesDropsACacheThatIsBeingDeleted(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-node-1", Labels: map[string]string{"kubernetes.io/hostname": "gpu-node-1"}},
+		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
+	}
+	nodeGroup := &v1alpha1.KernelCacheNodeGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-workers"},
+		Spec:       v1alpha1.KernelCacheNodeGroupSpec{NodeSelector: map[string]string{"kubernetes.io/hostname": "gpu-node-1"}},
+	}
+	deleting := &v1alpha1.KernelCache{ObjectMeta: metav1.ObjectMeta{
+		Name: "qwen-cache", Namespace: "staging",
+		Finalizers:        []string{"local.cache.ai/kernelcache-image-finalizer"},
+		DeletionTimestamp: &metav1.Time{Time: metav1.Now().Time},
+	}}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, nodeGroup, deleting).Build()
+	reconciler := &KernelCacheNodeReconciler{Client: k8sClient, NodeName: node.Name}
+	kernelCacheNode := &v1alpha1.KernelCacheNode{Status: v1alpha1.KernelCacheNodeStatus{CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
+		"staging/qwen-cache": {State: v1alpha1.KernelCacheNodePreparationStateReady},
+	}}}
+
+	if _, _, err := reconciler.discoverCaches(t.Context(), kernelCacheNode, nodeGroup.Name); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := kernelCacheNode.Status.CacheStatus["staging/qwen-cache"]; ok {
+		t.Fatal("a cache that is being deleted must not be offered by the node")
+	}
+}
