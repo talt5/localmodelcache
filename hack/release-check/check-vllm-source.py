@@ -72,7 +72,9 @@ def main():
         check("variable", name, f'"{name}"' in envs_py)
     for flag in flags:
         field = flag[2:].replace("-", "_")
-        check("option", flag, re.search(rf"^\s+{field}\s*:", arg_utils, re.M) is not None)
+        check(
+            "option", flag, re.search(rf"^\s+{field}\s*:", arg_utils, re.M) is not None
+        )
     for name in CACHE_LAYOUT:
         check("cache layout", name, name in code)
     check("route", "/health", re.search(r"[\"']/health[\"']", code) is not None)
