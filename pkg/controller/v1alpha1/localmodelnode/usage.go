@@ -61,6 +61,8 @@ type usageReport struct {
 	inUse sets.Set[string]
 	// complete is false when it could not tell which models some Pods use.
 	complete bool
+	// waiting are the Pods on the node that have not started, by the models they mount.
+	waiting map[string][]*corev1.Pod
 }
 
 // mayBeInUse reports whether a Pod on the node may use the model: always while the report is not
@@ -91,6 +93,7 @@ func (c *LocalModelNodeReconciler) recordUsage(ctx context.Context, localModelNo
 	}
 
 	seen := sets.New[types.UID]()
+	waiting := map[string][]*corev1.Pod{}
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		if pod.Spec.NodeName != nodeName || podFinished(pod) {
@@ -115,6 +118,9 @@ func (c *LocalModelNodeReconciler) recordUsage(ctx context.Context, localModelNo
 			counts[key]++
 			if podPending(pod) {
 				pending[key]++
+				if pod.DeletionTimestamp.IsZero() {
+					waiting[key] = append(waiting[key], pod)
+				}
 			}
 		}
 	}
@@ -137,7 +143,7 @@ func (c *LocalModelNodeReconciler) recordUsage(ctx context.Context, localModelNo
 	if !complete {
 		localModelNode.Status.UsageObservedTime = nil
 	}
-	report := usageReport{inUse: sets.New[string](), complete: complete}
+	report := usageReport{inUse: sets.New[string](), complete: complete, waiting: waiting}
 	for _, use := range usage {
 		if use.InUse() {
 			report.inUse.Insert(use.StorageKey)

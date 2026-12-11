@@ -26,9 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/kubernetes"
-	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
-	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -177,9 +175,7 @@ func main() {
 	}
 
 	// Setup LocalModelNode controller
-	localModelNodeEventBroadcaster := record.NewBroadcaster()
 	setupLog.Info("Setting up v1alpha1 LocalModelNode controller")
-	localModelNodeEventBroadcaster.StartRecordingToSink(&typedcorev1.EventSinkImpl{Interface: clientSet.CoreV1().Events("")})
 	reconciler := &localmodelnodecontroller.LocalModelNodeReconciler{
 		Client:       mgr.GetClient(),
 		APIReader:    mgr.GetAPIReader(),
@@ -187,6 +183,7 @@ func main() {
 		Clientset:    clientSet,
 		Log:          ctrl.Log.WithName("v1alpha1Controllers").WithName("LocalModelNode"),
 		Scheme:       mgr.GetScheme(),
+		Recorder:     mgr.GetEventRecorder("localmodelcache-node-agent"),
 	}
 
 	if err = reconciler.SetupWithManager(mgr); err != nil {

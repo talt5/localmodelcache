@@ -23,6 +23,7 @@ limitations under the License.
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=core,resources=pods,verbs=list;watch
 // +kubebuilder:rbac:groups=core,resources=persistentvolumeclaims;persistentvolumes,verbs=get
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
 // +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
 //
@@ -48,6 +49,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -88,12 +90,16 @@ type LocalModelNodeReconciler struct {
 	Scheme            *runtime.Scheme
 	CredentialBuilder *credentials.CredentialBuilder
 	ConfigMap         *corev1.ConfigMap
+	// Recorder records the events on the Pods that wait for a model whose download failed.
+	Recorder events.EventRecorder
 	// claimFolders remembers the model folder of each claim of the Pods on the node.
 	claimFolders map[podClaim]claimFolder
 	// reported holds the LocalModelNodes whose status this node agent wrote. Such a status can be
 	// empty again, while the agent cannot tell which models Pods use and the spec lists no model,
 	// but the folders on the disk are not then found ones.
 	reported sets.Set[types.UID]
+	// warned holds what the Pods that wait for a model folder were last told about its download.
+	warned map[podFolder]string
 }
 
 var (
@@ -478,10 +484,12 @@ func (c *LocalModelNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// 7. Download models not present locally
-	modelStatus, downloadErr := c.downloadModels(ctx, &localModelNode, report)
+	modelStatus, failures, downloadErr := c.downloadModels(ctx, &localModelNode, report)
 	if downloadErr != nil {
 		c.Log.Error(downloadErr, "Model download err")
 	}
+	// 8. Tell the Pods that wait for a model whose download failed why they wait.
+	c.warnWaitingPods(&localModelNode, report.waiting, failures)
 	localModelNode.Status.ModelStatus = modelStatus
 	var statusErr error
 	if !equality.Semantic.DeepEqual(stored, &localModelNode.Status) {

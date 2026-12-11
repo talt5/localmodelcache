@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -172,6 +173,58 @@ func TestRecordUsageWithAClaimItCannotRead(t *testing.T) {
 		{StorageKey: "old", Pods: 1, UseCount: 1},
 	}, localModelNode.Status.ModelUsage, "the model it can see is reported, and the one it cannot is kept")
 	require.Nil(t, localModelNode.Status.UsageObservedTime, "the controller evicts nothing from the node meanwhile")
+}
+
+// The Pods that wait for a model are those on the node that have not started and are not being
+// deleted.
+func TestRecordUsageWaitingPods(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	previousNode := nodeName
+	nodeName = "probe-node"
+	t.Cleanup(func() { nodeName = previousNode })
+	group := &v1alpha1.LocalModelNodeGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu"},
+		Spec: v1alpha1.LocalModelNodeGroupSpec{PersistentVolumeSpec: corev1.PersistentVolumeSpec{
+			PersistentVolumeSource: corev1.PersistentVolumeSource{Local: &corev1.LocalVolumeSource{Path: "/mnt/models"}},
+		}},
+	}
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "qwen3-gpu"}, Spec: corev1.PersistentVolumeClaimSpec{VolumeName: "qwen3"}}
+	volume := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "qwen3"}, Spec: corev1.PersistentVolumeSpec{
+		PersistentVolumeSource: corev1.PersistentVolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/mnt/models/models/qwen3"}},
+	}}
+	pod := func(name, node string, phase corev1.PodPhase, deleting bool) *corev1.Pod {
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: name, UID: types.UID("uid-" + name)},
+			Spec: corev1.PodSpec{NodeName: node, Volumes: []corev1.Volume{{Name: "model", VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "qwen3-gpu"},
+			}}}},
+			Status: corev1.PodStatus{Phase: phase},
+		}
+		if deleting {
+			pod.DeletionTimestamp = ptr.To(metav1.Now())
+			pod.Finalizers = []string{"hold"}
+		}
+		return pod
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, claim, volume,
+		pod("pending", "probe-node", corev1.PodPending, false),
+		pod("no-phase-yet", "probe-node", "", false),
+		pod("running", "probe-node", corev1.PodRunning, false),
+		pod("deleting", "probe-node", corev1.PodPending, true),
+		pod("elsewhere", "another-node", corev1.PodPending, false),
+	).Build()
+	reconciler := &LocalModelNodeReconciler{Client: cl, APIReader: cl}
+
+	report, err := reconciler.recordUsage(t.Context(), &v1alpha1.LocalModelNode{}, metav1.Now())
+	require.NoError(t, err)
+	names := make([]string, 0, len(report.waiting["qwen3"]))
+	for _, waiting := range report.waiting["qwen3"] {
+		names = append(names, waiting.Name)
+	}
+	require.ElementsMatch(t, []string{"pending", "no-phase-yet"}, names)
+	require.Len(t, report.waiting, 1)
 }
 
 func TestStripPod(t *testing.T) {

@@ -25,8 +25,10 @@ import (
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -306,6 +308,80 @@ var _ = Describe("Model usage on the node", func() {
 			return len(list.Items)
 		}, 2*time.Second, interval).Should(BeZero(), "the complete folder is not downloaded again")
 		Expect(hasFolder(key)()).To(BeTrue())
+	})
+
+	It("Should tell the Pods that wait for a model why its download failed", func(ctx SpecContext) {
+		const uri = "hf://org/failing"
+		key := v1alpha1.GetStorageKey(uri, nil)
+		hold(ctx, uri)
+		claimOf(ctx, "failing-gpu", root+"/models/"+key)
+		waiting := podOn(ctx, worker, "waiting", "failing-gpu")
+		running := podOn(ctx, worker, "running", "failing-gpu")
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(running), running); err != nil {
+				return err
+			}
+			running.Status.Phase = corev1.PodRunning
+			return k8sClient.Status().Update(ctx, running)
+		})).To(Succeed())
+		// A reader of its own: the suite's scheme has no events.
+		eventScheme := runtime.NewScheme()
+		Expect(eventsv1.AddToScheme(eventScheme)).To(Succeed())
+		reader, err := client.New(cfg, client.Options{Scheme: eventScheme})
+		Expect(err).NotTo(HaveOccurred())
+		podEvents := func(pod *corev1.Pod) func() ([]eventsv1.Event, error) {
+			return func() ([]eventsv1.Event, error) {
+				list := &eventsv1.EventList{}
+				if err := reader.List(ctx, list, client.InNamespace(namespace)); err != nil {
+					return nil, err
+				}
+				return slices.DeleteFunc(list.Items, func(event eventsv1.Event) bool { return event.Regarding.UID != pod.UID }), nil
+			}
+		}
+
+		var job batchv1.Job
+		Eventually(func() int {
+			list := &batchv1.JobList{}
+			if err := k8sClient.List(ctx, list, client.InNamespace("localmodelcache-jobs"), client.MatchingLabels{"node": worker, storageKeyLabel: key}); err != nil {
+				return 0
+			}
+			if len(list.Items) == 1 {
+				job = list.Items[0]
+			}
+			return len(list.Items)
+		}, timeout, interval).Should(Equal(1))
+		Consistently(podEvents(waiting), 2*time.Second, interval).Should(BeEmpty(), "a download that runs has not failed")
+
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(&job), &job); err != nil {
+				return err
+			}
+			now := metav1.Now()
+			job.Status.StartTime = &now
+			job.Status.Failed = 7
+			job.Status.Conditions = append(job.Status.Conditions,
+				batchv1.JobCondition{
+					Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, LastTransitionTime: now,
+					Reason: "BackoffLimitExceeded", Message: "Job has reached the specified backoff limit",
+				},
+				batchv1.JobCondition{
+					Type: batchv1.JobFailed, Status: corev1.ConditionTrue, LastTransitionTime: now,
+					Reason: "BackoffLimitExceeded", Message: "Job has reached the specified backoff limit",
+				})
+			return k8sClient.Status().Update(ctx, &job)
+		})).To(Succeed())
+
+		Eventually(podEvents(waiting), timeout, interval).Should(ConsistOf(SatisfyAll(
+			HaveField("Type", corev1.EventTypeWarning),
+			HaveField("Reason", ModelDownloadErrorReason),
+			HaveField("ReportingController", "localmodelcache-node-agent"),
+			HaveField("Related", HaveField("Name", job.Name)),
+			HaveField("Note", SatisfyAll(
+				HavePrefix("Waits for the model model-0 (hf://org/failing), whose download to node "+worker+" failed: "),
+				ContainSubstring("its Job "+job.Name+" failed (BackoffLimitExceeded: Job has reached the specified backoff limit)"),
+			)),
+		)))
+		Consistently(podEvents(running), 2*time.Second, interval).Should(BeEmpty(), "a Pod that runs does not wait for the model")
 	})
 
 	It("Should move a download into place only once it finished", func(ctx SpecContext) {

@@ -84,6 +84,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 			Clientset: clientset,
 			Scheme:    mgr.GetScheme(),
 			Log:       ctrl.Log.WithName("v1alpha1LocalModelAgent"),
+			Recorder:  mgr.GetEventRecorder("localmodelcache-node-agent"),
 		}).SetupWithManager(mgr)
 	}
 
