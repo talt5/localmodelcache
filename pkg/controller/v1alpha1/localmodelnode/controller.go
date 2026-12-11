@@ -28,7 +28,8 @@ limitations under the License.
 // +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
 //
 // The permissions in the job namespace, which is a setting, are in config/rbac/localmodelnode-jobs
-// and in the chart's files/node-agent-jobs-patch.yaml.
+// and in the chart's files/node-agent-jobs-patch.yaml: among them, deleting the download Pods that
+// hang.
 package localmodelnode
 
 import (
@@ -100,6 +101,8 @@ type LocalModelNodeReconciler struct {
 	reported sets.Set[types.UID]
 	// warned holds what the Pods that wait for a model folder were last told about its download.
 	warned map[podFolder]string
+	// watches holds, by storage key, what the node agent last saw of the downloads that run.
+	watches map[string]downloadWatch
 }
 
 var (
@@ -502,6 +505,10 @@ func (c *LocalModelNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			c.reported = sets.New[types.UID]()
 		}
 		c.reported.Insert(localModelNode.UID)
+	}
+	// Restart the download Pods that hang. The next check retries what fails here.
+	if err := c.restartStalledDownloads(ctx, &localModelNode, localModelConfig.DownloadStallTimeout(), now.Time); err != nil {
+		c.Log.Error(err, "Cannot restart a download that hangs")
 	}
 	if err := errors.Join(usageErr, downloadErr, deleteErr, statusErr); err != nil {
 		return reconcile.Result{}, err

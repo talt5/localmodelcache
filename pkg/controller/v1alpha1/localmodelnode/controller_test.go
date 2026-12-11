@@ -60,6 +60,29 @@ type mockFileSystem struct {
 	stagedLock sync.Mutex
 	// onRemove, if set, is called before a model folder is removed.
 	onRemove func(model string)
+	// progress is what stagedProgress returns for a model, and growing the models whose staging
+	// folder changes at every look.
+	progress map[string]stagedProgress
+	growing  map[string]bool
+}
+
+func (f *mockFileSystem) stagedProgress(model string) (stagedProgress, error) {
+	f.stagedLock.Lock()
+	defer f.stagedLock.Unlock()
+	progress := f.progress[model]
+	if f.growing[model] {
+		progress.allocated += 512
+		f.progress[model] = progress
+	}
+	return progress, nil
+}
+
+// setGrowing makes the staging folder of a model change at every look, as while it downloads, or
+// stop changing, as when its download hangs.
+func (f *mockFileSystem) setGrowing(model string, growing bool) {
+	f.stagedLock.Lock()
+	defer f.stagedLock.Unlock()
+	f.growing[model] = growing
 }
 
 func (f *mockFileSystem) prepareStaging(model string) error {
@@ -151,13 +174,17 @@ func (f *mockFileSystem) clear() {
 	f.subDirs = []os.DirEntry{}
 	f.stagedLock.Lock()
 	f.staged = map[string]bool{}
+	f.progress = map[string]stagedProgress{}
+	f.growing = map[string]bool{}
 	f.stagedLock.Unlock()
 }
 
 func newMockFileSystem() *mockFileSystem {
 	return &mockFileSystem{
-		subDirs: []os.DirEntry{},
-		staged:  map[string]bool{},
+		subDirs:  []os.DirEntry{},
+		staged:   map[string]bool{},
+		progress: map[string]stagedProgress{},
+		growing:  map[string]bool{},
 	}
 }
 

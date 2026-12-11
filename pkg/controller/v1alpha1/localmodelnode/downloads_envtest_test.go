@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
@@ -128,6 +129,47 @@ var _ = Describe("Download Jobs", func() {
 		}
 	}
 	addFolder := func(uri string) { fsMock.mockModel(&MockFileInfo{name: v1alpha1.GetStorageKey(uri, nil), isDir: true}) }
+
+	It("Should restart a download Pod that writes nothing to its folder, and leave one that writes", func(ctx SpecContext) {
+		configMap.Data["localModel"] = `{"jobNamespace": "localmodelcache-jobs", "reconcilationFrequencyInSecs": 1, "downloadStallTimeoutSeconds": 2}`
+		Expect(k8sClient.Update(ctx, configMap)).To(Succeed())
+		hung := v1alpha1.LocalModelInfo{ModelName: "hung", SourceModelUri: "hf://org/hung"}
+		busy := v1alpha1.LocalModelInfo{ModelName: "busy", SourceModelUri: "hf://org/busy"}
+		fsMock.setGrowing(busy.StorageKey(), true)
+		hold(ctx, hung, busy)
+		// Neither the Job controller nor the kubelet runs here: start the Pod of each Job by hand.
+		run := func(job batchv1.Job) *corev1.Pod {
+			GinkgoHelper()
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace, GenerateName: job.Name + "-", Labels: map[string]string{batchv1.ControllerUidLabel: string(job.UID)}},
+				Spec:       corev1.PodSpec{NodeName: worker, Containers: []corev1.Container{{Name: "download", Image: "initializer"}}},
+			}
+			Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+			pod.Status.Phase = corev1.PodRunning
+			Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(&job), &job); err != nil {
+					return err
+				}
+				now := metav1.Now()
+				job.Status.StartTime = &now
+				job.Status.Active, job.Status.Ready = 1, ptr.To(int32(1))
+				return k8sClient.Status().Update(ctx, &job)
+			})).To(Succeed())
+			return pod
+		}
+		deleting := func(pod *corev1.Pod) func() bool {
+			return func() bool {
+				current := &corev1.Pod{}
+				err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), current)
+				return apierrors.IsNotFound(err) || (err == nil && !current.DeletionTimestamp.IsZero())
+			}
+		}
+		hungPod, busyPod := run(onlyJobOf(ctx, hung)), run(onlyJobOf(ctx, busy))
+
+		Eventually(deleting(hungPod), timeout, interval).Should(BeTrue(), "its Job then starts another Pod")
+		Consistently(deleting(busyPod), 3*time.Second, interval).Should(BeFalse(), "a download that writes goes on")
+	})
 
 	It("Should run on the node by name, with the configured tolerations", func(ctx SpecContext) {
 		model := v1alpha1.LocalModelInfo{ModelName: "model", SourceModelUri: "hf://org/placed"}

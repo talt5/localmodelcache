@@ -69,6 +69,7 @@ $ helm install localmodelcache oci://ghcr.io/talt5/charts/localmodelcache --vers
 | localmodelcache.kernelcachenode.controller.resources.requests.cpu | string | `"10m"` |  |
 | localmodelcache.kernelcachenode.controller.resources.requests.memory | string | `"128Mi"` |  |
 | localmodelcache.kernelcachenode.controller.tag | string | `""` |  |
+| localmodelcache.localmodel.agent.downloadStallTimeoutSeconds | int | `900` | How long a download Pod may write nothing to its model's folder before the node agent restarts it. Its Job counts a failed attempt and starts another Pod in the same folder. 0 turns it off. |
 | localmodelcache.localmodel.agent.reconcilationFrequencyInSecs | int | `60` |  |
 | localmodelcache.localmodel.controller.extraArgs | list | `[]` | Additional container arguments. Example: ["--log-format=otel-json"]. |
 | localmodelcache.localmodel.controller.image | string | `"ghcr.io/talt5/localmodelcache-controller"` |  |

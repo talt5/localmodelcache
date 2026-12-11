@@ -18,6 +18,7 @@ data:
       "sharedPVCImportFSGroup": {{ $importFSGroup }},
       {{- end }}
       "reconcilationFrequencyInSecs": {{ .Values.localmodelcache.localmodel.agent.reconcilationFrequencyInSecs | toJson }},
+      "downloadStallTimeoutSeconds": {{ .Values.localmodelcache.localmodel.agent.downloadStallTimeoutSeconds | toJson }},
       {{- with .Values.localmodelcache.localmodelnode.controller.tolerations }}
       "tolerations": {{ toJson . }},
       {{- end }}

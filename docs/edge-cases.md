@@ -93,6 +93,7 @@ Two rules explain most of what follows:
 | A model's folder is deleted by hand | The agent downloads it again. |
 | Downloads succeed but the folder never appears | After two finished Jobs, the model shows `ModelDownloadError`. This happens when the path of the group's volume is not the node agent's `hostPath`. |
 | The disk fills during a download | The Job fails, and the model shows `ModelDownloadError`. |
+| A download hangs: its Pod runs but writes nothing to the model's folder | After `downloadStallTimeoutSeconds`, 15 minutes by default, the node agent deletes the Pod. Its Job counts a failed attempt and starts another Pod in the same folder: Hugging Face skips the files that are complete but starts an unfinished one over. A download that hangs every time fails its Job, and the model shows `ModelDownloadError`. A Pod that has not started, for example while its image is pulled, is not counted. |
 | A cache is deleted while its model downloads | The agent deletes the cache's download Job. If another cache of the source still needs the model on that node, a new download starts for it. Otherwise the partial files are removed. |
 | A complete folder is on the disk but its download status was lost | The agent trusts it: only complete downloads become a model's folder. |
 

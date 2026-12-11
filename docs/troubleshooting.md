@@ -81,7 +81,7 @@ claim the Pod mounts:
 
 | State on the Pod's node | Means | Next |
 | --- | --- | --- |
-| `ModelDownloading` | The download runs. | Wait. Follow it in the logs of the node's download Job. |
+| `ModelDownloading` | The download runs. | Wait. Follow it in the logs of the node's download Job. A download Pod that writes nothing to the model's folder for 15 minutes is restarted. |
 | `ModelDownloadPending` | The node needs the model, and its download has not started. | [A model stays `ModelDownloadPending`](#a-model-stays-modeldownloadpending). |
 | `ModelDownloadError` | The download failed. | [A model shows `ModelDownloadError`](#a-model-shows-modeldownloaderror). |
 | `ModelOnDemand` | The controller does not know that a Pod there needs the model. | [A model shows `ModelOnDemand` on the node of a Pod that needs it](#a-model-shows-modelondemand-on-the-node-of-a-pod-that-needs-it). |
@@ -124,6 +124,7 @@ For a `LocalModelNamespaceCache`, add `modelNamespace=<namespace>` to the select
 | The download ran out of memory | The Pod was `OOMKilled` | Raise `localmodelcache.storage.resources.limits.memory`. |
 | The Jobs succeed, but the model's folder never appears | Two finished Jobs | The group's volume path and the node agent's `hostPath` differ, so the download writes where the agent does not look. Make them the same. |
 | A custom download container fails | Its own log | See [Custom download container](model-cache.md#custom-download-container). It runs as UID 1000. |
+| The download hangs | `Restarting a download Pod that wrote nothing to its folder` in the node agent's log, once for each attempt | Check the network from the node to the source. If a source or a custom container is quiet for longer by design, raise `localmodelcache.localmodel.agent.downloadStallTimeoutSeconds`. |
 
 After you fix the cause, delete the failed Job. The node agent starts a new one. Otherwise it tries
 again only once the Job expires, after `jobTTLSecondsAfterFinished` (one hour by default). Creating,

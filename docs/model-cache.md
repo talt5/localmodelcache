@@ -192,7 +192,9 @@ then mounts the model on its next try, at most about two minutes later. If the d
 node agent records a `ModelDownloadError` Warning event on the Pod that says why and names the
 download Job; the Pod keeps waiting until a later download succeeds. A Deployment may report that
 it exceeded its `progressDeadlineSeconds` while a large model downloads, but its Pods keep waiting;
-raise the deadline to avoid the noise. To have a model on every node before you deploy, pin its
+raise the deadline to avoid the noise. A download Pod that writes nothing to the model's folder for
+15 minutes hangs: the node agent restarts it, and its Job tries again in the same folder
+(`localmodelcache.localmodel.agent.downloadStallTimeoutSeconds`). To have a model on every node before you deploy, pin its
 cache and wait until `status.copies.available` equals `status.copies.total`.
 
 ## How claims behave

@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -50,10 +51,27 @@ type LocalModelConfig struct {
 	SharedPVCImportFSGroup       *int64 `json:"sharedPVCImportFSGroup,omitempty"`
 	JobTTLSecondsAfterFinished   *int32 `json:"jobTTLSecondsAfterFinished,omitempty"`
 	ReconcilationFrequencyInSecs *int64 `json:"reconcilationFrequencyInSecs,omitempty"`
-	DisableVolumeManagement      bool   `json:"disableVolumeManagement,omitempty"`
+	// DownloadStallTimeoutSeconds is how long a download Pod may write nothing to its folder before
+	// the node agent restarts it. Unset means DefaultDownloadStallTimeoutSeconds; 0 turns it off.
+	DownloadStallTimeoutSeconds *int64 `json:"downloadStallTimeoutSeconds,omitempty"`
+	DisableVolumeManagement     bool   `json:"disableVolumeManagement,omitempty"`
 	// Tolerations of the per-node download Jobs. A Job can only download to a tainted node that
 	// it tolerates.
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+}
+
+// DefaultDownloadStallTimeoutSeconds is how long a download Pod may write nothing to its folder
+// before the node agent restarts it, unless the settings say otherwise: 15 minutes.
+const DefaultDownloadStallTimeoutSeconds = 900
+
+// DownloadStallTimeout returns how long a download Pod may write nothing to its folder before the
+// node agent restarts it. Zero means never.
+func (c *LocalModelConfig) DownloadStallTimeout() time.Duration {
+	seconds := int64(DefaultDownloadStallTimeoutSeconds)
+	if c.DownloadStallTimeoutSeconds != nil {
+		seconds = max(*c.DownloadStallTimeoutSeconds, 0)
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 // GetConfigMap returns the local model ConfigMap (constants.LocalModelConfigMapName) from

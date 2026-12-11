@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -225,14 +224,7 @@ func finishedInStaging(folderJobs []batchv1.Job) bool {
 	if latest.Status.Succeeded == 0 {
 		return false
 	}
-	for _, container := range latest.Spec.Template.Spec.Containers {
-		for _, mount := range container.VolumeMounts {
-			if mount.Name == constants.PvcSourceMountName && strings.HasPrefix(mount.SubPath, stagingFolder+"/") {
-				return true
-			}
-		}
-	}
-	return false
+	return writesToStaging(&latest)
 }
 
 // removeUnvouchedStaging removes the staging folder of a model that no download Job can finish or
