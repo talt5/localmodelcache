@@ -1,0 +1,242 @@
+name: Runtime release test
+
+# Tests each new stable release of vLLM and SGLang with the kernel cache: the options and
+# cache layout the code relies on (no GPU), and a cold start, capture, extract and warm start
+# on a GPU runner. See hack/release-check/README.md for the setup.
+
+on:
+  schedule:
+    # Daily. A release that a run already passed is not tested again.
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      vllm_version:
+        description: "vLLM version, such as 0.35.0. Empty: the newest stable release."
+        required: false
+        default: ""
+      sglang_version:
+        description: "SGLang version, such as 1.0.0. Empty: the newest stable release."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    outputs:
+      vllm: ${{ steps.pick.outputs.vllm }}
+      vllm_previous: ${{ steps.pick.outputs.vllm_previous }}
+      sglang: ${{ steps.pick.outputs.sglang }}
+      runtimes: ${{ steps.matrix.outputs.runtimes }}
+    steps:
+      - name: Pick versions
+        id: pick
+        env:
+          VLLM_INPUT: ${{ inputs.vllm_version }}
+          SGLANG_INPUT: ${{ inputs.sglang_version }}
+        run: |
+          stable() {
+            # Final releases that are not yanked, oldest first.
+            curl -fsS "https://pypi.org/pypi/$1/json" | python3 -c '
+          import json, re, sys
+          releases = json.load(sys.stdin)["releases"]
+          final = [v for v, files in releases.items()
+                   if re.fullmatch(r"\d+(\.\d+)*", v) and files and not all(f.get("yanked") for f in files)]
+          print("\n".join(sorted(final, key=lambda v: tuple(map(int, v.split("."))))))'
+          }
+          vllm_all=$(stable vllm)
+          vllm=${VLLM_INPUT:-$(tail -1 <<<"$vllm_all")}
+          vllm_previous=$(grep -B1 -xF "$vllm" <<<"$vllm_all" | head -1)
+          [ "$vllm_previous" != "$vllm" ] || vllm_previous=""
+          sglang=${SGLANG_INPUT:-$(stable sglang | tail -1)}
+          for v in "$vllm" "$sglang"; do
+            [[ "$v" =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "::error::not a version: $v"; exit 1; }
+          done
+          echo "vllm=$vllm" >> "$GITHUB_OUTPUT"
+          echo "vllm_previous=$vllm_previous" >> "$GITHUB_OUTPUT"
+          echo "sglang=$sglang" >> "$GITHUB_OUTPUT"
+          echo "vLLM $vllm (previous $vllm_previous), SGLang $sglang" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Look for an earlier pass of vLLM
+        id: vllm-done
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .release-check-passed
+          key: release-check-passed-vllm-${{ steps.pick.outputs.vllm }}
+          lookup-only: true
+
+      - name: Look for an earlier pass of SGLang
+        id: sglang-done
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .release-check-passed
+          key: release-check-passed-sglang-${{ steps.pick.outputs.sglang }}
+          lookup-only: true
+
+      - name: Choose the runtimes to test
+        id: matrix
+        env:
+          VLLM_DONE: ${{ steps.vllm-done.outputs.cache-hit }}
+          SGLANG_DONE: ${{ steps.sglang-done.outputs.cache-hit }}
+          VLLM: ${{ steps.pick.outputs.vllm }}
+          SGLANG: ${{ steps.pick.outputs.sglang }}
+        run: |
+          runtimes=()
+          if [ "$VLLM_DONE" != true ]; then runtimes+=("{\"runtime\":\"vllm\",\"version\":\"$VLLM\"}"); fi
+          if [ "$SGLANG_DONE" != true ]; then runtimes+=("{\"runtime\":\"sglang\",\"version\":\"$SGLANG\"}"); fi
+          json="[$(IFS=,; echo "${runtimes[*]}")]"
+          echo "runtimes=$json" >> "$GITHUB_OUTPUT"
+          echo "To test: $json" >> "$GITHUB_STEP_SUMMARY"
+
+  vllm-source:
+    needs: versions
+    if: contains(needs.versions.outputs.runtimes, 'vllm')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Check vLLM ${{ needs.versions.outputs.vllm }}
+        env:
+          VLLM: ${{ needs.versions.outputs.vllm }}
+          VLLM_PREVIOUS: ${{ needs.versions.outputs.vllm_previous }}
+        run: |
+          git clone -q --depth 1 --branch "v$VLLM" https://github.com/vllm-project/vllm "$RUNNER_TEMP/vllm"
+          {
+            echo "### vLLM $VLLM against the kernel cache code"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          python3 -I hack/release-check/check-vllm-source.py "$RUNNER_TEMP/vllm" . > "$RUNNER_TEMP/check.txt" || status=$?
+          cat "$RUNNER_TEMP/check.txt"
+          { grep -v '^ok' "$RUNNER_TEMP/check.txt" || echo "all present"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$VLLM_PREVIOUS" ]; then
+            git clone -q --depth 1 --branch "v$VLLM_PREVIOUS" https://github.com/vllm-project/vllm "$RUNNER_TEMP/vllm-previous"
+            python3 -I hack/release-check/check-vllm-source.py "$RUNNER_TEMP/vllm-previous" . > "$RUNNER_TEMP/previous.txt" || true
+            if ! diff -q "$RUNNER_TEMP/previous.txt" "$RUNNER_TEMP/check.txt" >/dev/null; then
+              { echo "Changed since $VLLM_PREVIOUS:"; echo '```'; diff "$RUNNER_TEMP/previous.txt" "$RUNNER_TEMP/check.txt" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          exit $status
+
+  gpu:
+    needs: versions
+    # Runs only once the repository variable GPU_RUNNER_LABEL names a GPU runner.
+    if: vars.GPU_RUNNER_LABEL != '' && needs.versions.outputs.runtimes != '[]'
+    runs-on: ${{ vars.GPU_RUNNER_LABEL }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.versions.outputs.runtimes) }}
+    name: gpu (${{ matrix.runtime }} ${{ matrix.version }})
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      WORK: ${{ github.workspace }}/.release-check-work
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          clean: false
+
+      - name: Clear leftovers from an earlier run
+        run: |
+          docker rm -f release-check-registry release-check-vllm release-check-sglang >/dev/null 2>&1 || true
+          [ ! -d "$WORK" ] || docker run --rm -v "$WORK:/work" ubuntu:24.04 sh -c 'rm -rf /work/* /work/.[!.]*'
+
+      - name: Log in to Docker Hub
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Check the GPU driver
+        env:
+          RUNTIME: ${{ matrix.runtime }}
+          VERSION: ${{ matrix.version }}
+        run: |
+          nvidia-smi
+          docker run --rm --gpus all ubuntu:24.04 nvidia-smi -L || {
+            echo "::error::Docker cannot reach the GPU. Install the NVIDIA Container Toolkit on the runner."
+            exit 1
+          }
+          image=vllm/vllm-openai:v$VERSION
+          [ "$RUNTIME" = sglang ] && image=lmsysorg/sglang:v$VERSION
+          docker pull -q "$image"
+          need=$(docker image inspect "$image" --format '{{range .Config.Env}}{{println .}}{{end}}' \
+            | sed -n 's/^CUDA_VERSION=\([0-9]*\.[0-9]*\).*/\1/p')
+          have=$(nvidia-smi | sed -n 's/.*CUDA Version: *\([0-9]*\.[0-9]*\).*/\1/p' | head -1)
+          echo "Image needs CUDA $need, driver supports CUDA $have"
+          if [ "${need%%.*}" -gt "${have%%.*}" ]; then
+            echo "::error::$image needs CUDA $need, but the driver supports only CUDA $have. Update the runner's NVIDIA driver."
+            exit 1
+          fi
+          if [ "$(printf '%s\n%s\n' "$need" "$have" | sort -V | tail -1)" != "$have" ]; then
+            echo "::warning::$image is built with CUDA $need and the driver supports CUDA $have. It may still run through CUDA minor version compatibility."
+          fi
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Build the mcv image from this commit
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          platforms: linux/amd64
+          context: .
+          file: kernelcache/mcv/mcv.Dockerfile
+          target: mcv-cuda
+          push: false
+          load: true
+          tags: localmodelcache-mcv:test
+          provenance: false
+
+      - name: Start a local registry
+        run: docker run -d --name release-check-registry -p 5000:5000 registry:2
+
+      - name: Test ${{ matrix.runtime }} ${{ matrix.version }}
+        run: hack/release-check/run-runtime-test.sh "${{ matrix.runtime }}" "${{ matrix.version }}"
+
+      - name: Summary
+        if: always()
+        run: |
+          { echo "### ${{ matrix.runtime }} ${{ matrix.version }} on GPU"; echo '```';
+            cat "$WORK/result.txt" 2>/dev/null || echo "no result"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-check-${{ matrix.runtime }}-${{ matrix.version }}
+          path: |
+            ${{ env.WORK }}/*.log
+            ${{ env.WORK }}/*.txt
+            ${{ env.WORK }}/*.json
+          if-no-files-found: ignore
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f release-check-registry release-check-${{ matrix.runtime }} >/dev/null 2>&1 || true
+          # The runtimes write the caches as root, so remove them from a container.
+          [ ! -d "$WORK" ] || docker run --rm -v "$WORK:/work" ubuntu:24.04 sh -c 'rm -rf /work/* /work/.[!.]*' || true
+          rm -rf "$WORK" || true
+
+      - name: Remember the pass
+        if: success() && github.event_name == 'schedule'
+        run: mkdir -p .release-check-passed && touch ".release-check-passed/${{ matrix.runtime }}-${{ matrix.version }}"
+
+      - name: Save the pass
+        if: success() && github.event_name == 'schedule'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .release-check-passed
+          key: release-check-passed-${{ matrix.runtime }}-${{ matrix.version }}
