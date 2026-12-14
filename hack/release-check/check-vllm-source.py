@@ -19,7 +19,8 @@
 
 It reads the options and variables of the cache identity from
 pkg/kernelcache/identity/factors.go, so the check follows the code. It prints one line for
-each item and exits 1 when any is missing.
+each item and exits 1 when any is missing. A variable listed in REMOVED_UPSTREAM may be
+missing, because factors.go keeps it for older releases.
 """
 
 import pathlib
@@ -41,6 +42,9 @@ CACHE_LAYOUT = [
 ]
 # Variables that kernelcache/mcv reads from a cache's key factors, and the cache root.
 MCV_ENV = ["VLLM_CACHE_ROOT", "VLLM_TARGET_DEVICE", "VLLM_MAIN_CUDA_VERSION"]
+# Variables that factors.go keeps for older vLLM releases after vLLM removed them, with the
+# release that removed them. A variable missing from a release passes only when it is here.
+REMOVED_UPSTREAM = {"VLLM_ENABLE_PREGRAD_PASSES": "0.35.0"}
 
 
 def identity_items(repo):
@@ -69,6 +73,9 @@ def main():
             missing.append(f"{kind} {name}")
 
     for name in sorted(set(envs + MCV_ENV)):
+        if name in REMOVED_UPSTREAM and f'"{name}"' not in envs_py:
+            print(f"removed variable: {name} (in vLLM before {REMOVED_UPSTREAM[name]})")
+            continue
         check("variable", name, f'"{name}"' in envs_py)
     for flag in flags:
         field = flag[2:].replace("-", "_")
