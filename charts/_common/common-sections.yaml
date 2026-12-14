@@ -10,6 +10,7 @@ localmodelcache:
         memory: 100Mi
         cpu: 100m
       limits:
+        # -- Memory of the download container. Hugging Face downloads buffer up to about a quarter of it.
         memory: 4Gi
         cpu: '2'
     # enableOciModelSupport turns on any OCI-backed model storage path (modelcar,

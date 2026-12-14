@@ -105,7 +105,7 @@ $ helm install localmodelcache oci://ghcr.io/talt5/charts/localmodelcache --vers
 | localmodelcache.storage.image | string | `"ghcr.io/talt5/localmodelcache-storage-initializer"` |  |
 | localmodelcache.storage.ociModelMode | string | `""` |  |
 | localmodelcache.storage.resources.limits.cpu | string | `"2"` |  |
-| localmodelcache.storage.resources.limits.memory | string | `"4Gi"` |  |
+| localmodelcache.storage.resources.limits.memory | string | `"4Gi"` | Memory of the download container. Hugging Face downloads buffer up to about a quarter of it. |
 | localmodelcache.storage.resources.requests.cpu | string | `"100m"` |  |
 | localmodelcache.storage.resources.requests.memory | string | `"100Mi"` |  |
 | localmodelcache.storage.s3.CABundle | string | `""` |  |
