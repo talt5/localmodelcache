@@ -44,8 +44,6 @@ The workflow `.github/workflows/runtime-release-test.yml` runs it daily and on d
 
 ## Known results
 
-- vLLM 0.35.0 removed `VLLM_ENABLE_PREGRAD_PASSES`, which `factors.go` still lists, so the
-  source check fails until that entry goes.
 - On CPU, vLLM 0.34.0 and 0.35.0 both fail to reload the AOT graph
   ("'function' object has no attribute 'finalize_loading'") and recompile. The CPU run warns
   about it. On GPU it fails the test.
