@@ -13,10 +13,13 @@
 # limitations under the License.
 
 import os
+import tomllib
 import unittest.mock as mock
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
+from packaging.version import Version
 
 from localmodelcache_storage import Storage
 
@@ -190,3 +193,32 @@ def test_invalid_uri(mock_snapshot_download, invalid_uri, error_message):
 
     # Ensure that snapshot_download was never called
     mock_snapshot_download.assert_not_called()
+
+
+# hf-xet sizes its download buffers from the container's memory limit from 1.7.0.
+# Before, it buffered up to 2 GB plus 512 MB per file whatever the limit, so on a
+# fast network a model of several files OOMKilled the default 4Gi download container.
+HF_XET_MEMORY_AWARE = Version("1.7.0")
+STORAGE_DIR = Path(__file__).parent.parent
+
+
+def test_locked_hf_xet_sizes_buffers_from_memory_limit():
+    # The image installs the locked version.
+    lock = tomllib.loads((STORAGE_DIR / "uv.lock").read_text())
+    locked = [p["version"] for p in lock["package"] if p["name"] == "hf-xet"]
+    assert locked, "hf-xet is not in uv.lock"
+    assert all(Version(v) >= HF_XET_MEMORY_AWARE for v in locked), locked
+
+
+def test_required_hf_xet_sizes_buffers_from_memory_limit():
+    # Installs from pyproject.toml without the lock must not resolve an older version.
+    project = tomllib.loads((STORAGE_DIR / "pyproject.toml").read_text())
+    requirements = [
+        Requirement(r)
+        for r in project["project"]["dependencies"]
+        if Requirement(r).name == "hf-xet"
+    ]
+    assert requirements, "hf-xet is not a dependency"
+    for requirement in requirements:
+        assert HF_XET_MEMORY_AWARE in requirement.specifier
+        assert not requirement.specifier.contains("1.6.0"), str(requirement)
