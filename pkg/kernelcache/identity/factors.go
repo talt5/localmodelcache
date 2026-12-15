@@ -87,7 +87,6 @@ var runtimeConfigFactorDefinitions = []FactorDefinition{
 	{Key: "env.VLLM_USE_AOT_COMPILE", EnvironmentName: "VLLM_USE_AOT_COMPILE", ValueType: factorValueBoolean, Scoring: true},
 	{Key: "env.VLLM_USE_MEGA_AOT_ARTIFACT", EnvironmentName: "VLLM_USE_MEGA_AOT_ARTIFACT", ValueType: factorValueBoolean, Scoring: true},
 	{Key: "env.VLLM_USE_STANDALONE_COMPILE", EnvironmentName: "VLLM_USE_STANDALONE_COMPILE", ValueType: factorValueBoolean, Scoring: true},
-	{Key: "env.VLLM_ENABLE_PREGRAD_PASSES", EnvironmentName: "VLLM_ENABLE_PREGRAD_PASSES", ValueType: factorValueBoolean, Scoring: true},
 	{Key: "env.VLLM_ENABLE_INDUCTOR_MAX_AUTOTUNE", EnvironmentName: "VLLM_ENABLE_INDUCTOR_MAX_AUTOTUNE", ValueType: factorValueBoolean, Scoring: true},
 	{Key: "env.VLLM_ENABLE_INDUCTOR_COORDINATE_DESCENT_TUNING", EnvironmentName: "VLLM_ENABLE_INDUCTOR_COORDINATE_DESCENT_TUNING", ValueType: factorValueBoolean, Scoring: true},
 	{Key: "env.VLLM_FLOAT32_MATMUL_PRECISION", EnvironmentName: "VLLM_FLOAT32_MATMUL_PRECISION", ValueType: factorValueString, Scoring: true},
