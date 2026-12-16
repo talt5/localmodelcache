@@ -20,9 +20,9 @@ Makefile prints how to set both up. `make help` lists the targets. The common on
 1. Set the version in `deps.env`, `charts/_common/common-sections.yaml` and the `Chart.yaml` files,
    run `make precommit`, and merge it to `master`. In the same pull request, bring the
    [compatibility list](https://github.com/talt5/localmodelcache#compatibility) in `README.md` up to date:
-   the version it is for, what the release needs, and what it was tested with. A version that was not
-   tested again keeps the release it was last tested with in brackets. `TestCompatibilityList` fails
-   until the list names the new version.
+   the version it is for, what that release works with, and what it was tested with. It covers only that
+   release, so drop what was tested with earlier ones. `TestCompatibilityList` fails until the list names
+   the new version.
 2. Push the tag, such as `v0.2.0`, on that merge commit. The workflows publish the images and attach
    the air-gapped bundle to a draft release.
 3. Check that every image the chart names can be pulled from GHCR without a login. A new package starts

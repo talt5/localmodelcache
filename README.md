@@ -69,23 +69,22 @@ volumes:
 
 ## Compatibility
 
-For v0.6.0. The tests ran with the release or with builds of its changes. A release in brackets means
-that the version was last tested with that release.
+For v0.6.0.
 
-| Dependency | Needed | Tested |
+| Dependency | Works with | Tested |
 | --- | --- | --- |
 | Kubernetes | 1.35 or later | 1.35 (kind and k3s) |
-| OpenShift | 4.22 or later | 4.22 (v0.5.1), 5.0 on OpenShift Local with one node (v0.5.0, and the deletion of kernel cache images with v0.6.0) |
-| vLLM | Any version for the model cache, a tested one for the kernel cache | 0.35.0, 0.34 (v0.5.1), 0.23 (v0.5.1) |
-| SGLang | Any version for the model cache, a tested one for the kernel cache | 1.0 (v0.5.1) |
+| OpenShift | 4.22 or later | 5.0 (OpenShift Local), only the deletion of kernel cache images |
+| vLLM | Any version for the model cache, 0.23 or later for the kernel cache | 0.35.0 |
+| SGLang | Any version for the model cache, 1.0 or later for the kernel cache | No |
 | cert-manager | 1.x, one that supports your Kubernetes version | v1.17.0, which is in the air-gapped bundle |
 | Helm | 3 or later | 4.2 |
 | Registry for kernel cache images | Any OCI registry. It must allow deletion, unless `imagePolicy` is `retain` | Distribution (`registry:2`), the integrated registry of OpenShift |
 | Nodes | amd64 or arm64. The air-gapped bundle is for amd64 only | Both |
-| GPU for the kernel cache | NVIDIA, with a driver for the CUDA version of the runtime's image: 13.2 for vLLM 0.35.0, 13.0 for SGLang 1.0.0 | T4, L4, RTX 5070 Ti (v0.5.1) |
+| GPU for the kernel cache | NVIDIA, with a driver for the CUDA version of the runtime's image: 13.2 for vLLM 0.35.0, 13.0 for SGLang 1.0.0 | T4, L4 |
 
-Not tested: several GPUs for one Pod, AMD and Intel GPUs, KAI Scheduler, OpenShift with several nodes,
-Quay and Harbor.
+Also not tested: several GPUs for one Pod, AMD and Intel GPUs, KAI Scheduler, OpenShift with several
+nodes, Quay and Harbor.
 
 ## Documentation
 
