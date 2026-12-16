@@ -1,8 +1,8 @@
 name: Docs site
 
-# Builds docs/ into the documentation site. Pull requests only check that it builds. A published
-# release deploys the docs of its tag to GitHub Pages, so that the site describes the version users
-# install. Run it by hand to deploy a tag again.
+# Builds docs/ into the documentation site. Pull requests only check that it builds, and that the
+# copy for the air-gapped bundle does. A published release deploys the docs of its tag to GitHub
+# Pages, so that the site describes the version users install. Run it by hand to deploy a tag again.
 on:
   release:
     types: [published]
@@ -11,6 +11,9 @@ on:
     paths:
       - "docs/**"
       - "mkdocs.yml"
+      - "charts/localmodelcache/README.md"
+      - "hack/airgapped/build-docs.sh"
+      - "hack/airgapped/docs-site/**"
       - "deps.env"
       - ".github/workflows/docs-site.yml"
 
@@ -38,6 +41,9 @@ jobs:
           python-version: "3.12"
       - name: Build the site
         run: make docs-site
+      - name: Build the copy for the air-gapped bundle
+        if: github.event_name == 'pull_request'
+        run: make airgapped-docs
       - name: Upload the site
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

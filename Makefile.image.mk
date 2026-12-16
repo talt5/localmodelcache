@@ -65,6 +65,9 @@ docker-build-mcv: docker-build-mcv-minimal docker-build-mcv-rocm docker-build-mc
 docker-push-mcv: docker-push-mcv-minimal docker-push-mcv-rocm docker-push-mcv-gaudi docker-push-mcv-cuda docker-push-mcv-unified
 
 # The bundle holds linux/amd64 images, so it takes much longer on other architectures.
-.PHONY: airgapped-bundle
-airgapped-bundle: ## Build the air-gapped bundle of this version in OUT (default dist). Needs Docker, Helm and network.
-	hack/airgapped/build.sh $(or $(OUT),dist)
+.PHONY: airgapped-bundle airgapped-docs
+airgapped-bundle: $(ZENSICAL) ## Build the air-gapped bundle of this version in OUT (default dist). Needs Docker, Helm and network.
+	ZENSICAL=$(ZENSICAL) hack/airgapped/build.sh $(or $(OUT),dist)
+
+airgapped-docs: $(ZENSICAL) ## Build only the bundle's copy of the documentation site, which opens from the disk, into docs/ in OUT (default dist).
+	ZENSICAL=$(ZENSICAL) hack/airgapped/build-docs.sh $(or $(OUT),dist)/docs

@@ -47,7 +47,8 @@ for all values.
 ## Air-gapped clusters
 
 Each [release](https://github.com/talt5/localmodelcache/releases) has a bundle for `linux/amd64` with the
-charts and every image, including cert-manager. Its README describes the installation.
+charts and every image, including cert-manager. Its README describes the installation, and its
+`docs/index.html` opens this documentation in a browser, without a web server or internet access.
 
 ## Without Helm
 

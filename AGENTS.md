@@ -38,7 +38,7 @@ The target platform is OpenShift 4.22 (Kubernetes 1.35), often air-gapped. Plain
 - Kernel capture image: `kernelcache/mcv`
 - Manifests: `config/` (kustomize) and `charts/` (Helm)
 - Air-gapped bundle: `hack/airgapped`
-- User documentation: `README.md` is the overview and the details are in `docs/`. The tests read `docs/model-cache.md` and `docs/samples`, and the bundle ships `docs/upgrade.md`
+- User documentation: `README.md` is the overview and the details are in `docs/`. The tests read `docs/model-cache.md` and `docs/samples`, and the bundle ships `docs/upgrade.md` and an offline copy of the site (`hack/airgapped/build-docs.sh`)
 
 ## Design
 

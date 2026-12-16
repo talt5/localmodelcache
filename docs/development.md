@@ -12,6 +12,7 @@ Makefile prints how to set both up. `make help` lists the targets. The common on
 | `make docker-build docker-push` | Builds and pushes the controller and node agent images (`KO_DOCKER_REPO`, `TAG`). |
 | `make deploy-helm` | Installs the charts from this checkout. |
 | `make airgapped-bundle` | Builds the air-gapped bundle of this version. |
+| `make airgapped-docs` | Builds only the bundle's copy of the documentation site, into `dist/docs`. It opens from the disk, and the build fails if a page loads something from the network or links to a file of the repository on GitHub. |
 | `make docs-site`, `make docs-serve` | Builds the documentation site from `docs/` and `mkdocs.yml` into `site/`, or previews it at http://localhost:8000. Add a new page to `nav` in `mkdocs.yml`. |
 
 ## Release

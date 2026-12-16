@@ -1,0 +1,22 @@
+# Changes to the documentation site for the copy in the air-gapped bundle, which opens from the
+# disk and loads nothing from the network. build-docs.sh puts this file next to mkdocs.yml.
+INHERIT: mkdocs.yml
+# These put links to the internet on every page, and the header asks GitHub for the latest release.
+site_url: ""
+repo_url: ""
+edit_uri: ""
+
+theme:
+  custom_dir: theme
+  # The fonts of the browser instead of Google Fonts.
+  font: false
+
+plugins:
+  - search
+  - offline
+
+extra:
+  # A browser starts no web worker for a page on the disk, and the search runs in one. The offline
+  # plugin loads this shim from unpkg.com unless it is listed here.
+  polyfills:
+    - assets/javascripts/iframe-worker.js
