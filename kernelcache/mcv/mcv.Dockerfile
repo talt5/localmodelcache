@@ -1,7 +1,9 @@
 # Build the mcv binary
 FROM golang:1.26.11-bookworm AS deps
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Install packages only with this script: it tries again when a server is behind the others.
+COPY kernelcache/mcv/apt-retry.sh /usr/local/bin/apt-retry
+RUN apt-retry install -y --no-install-recommends \
     libgpgme-dev \
     libbtrfs-dev \
     build-essential \
@@ -52,7 +54,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # ============================================================================
 FROM debian:bookworm-slim AS mcv-minimal
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+COPY kernelcache/mcv/apt-retry.sh /usr/local/bin/apt-retry
+RUN apt-retry install -y --no-install-recommends \
     libgpgme11 \
     libbtrfs0 \
     libffi8 \
@@ -115,7 +118,7 @@ ARG OPT_ROCM_VERSION=7.0.1
 # SHA-256 of amdgpu-install .deb from repo.radeon.com — update when bumping AMDGPU_VERSION
 ARG AMDGPU_INSTALLER_SHA256=f4cec24612039c03271e6ab494bc1e18cb5647d59188755aa8e31b6d74bb06df
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-retry install -y --no-install-recommends \
     wget \
     pciutils \
     python3 \
@@ -124,10 +127,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN wget -O /tmp/amdgpu-install.deb \
         https://repo.radeon.com/amdgpu-install/${ROCM_VERSION}/ubuntu/jammy/amdgpu-install_${AMDGPU_VERSION}-1_all.deb && \
     echo "${AMDGPU_INSTALLER_SHA256}  /tmp/amdgpu-install.deb" | sha256sum -c - && \
-    apt-get update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/amdgpu-install.deb && \
-    apt-get update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    DEBIAN_FRONTEND=noninteractive apt-retry install -y /tmp/amdgpu-install.deb && \
+    DEBIAN_FRONTEND=noninteractive apt-retry install -y --no-install-recommends \
         amd-smi-lib \
         rocm-smi-lib \
         libdrm2 && \
@@ -157,7 +158,8 @@ ARG TARGETARCH
 RUN [ "$TARGETARCH" = "amd64" ] || \
     { echo "ERROR: mcv-gaudi requires amd64 - Habana does not support ${TARGETARCH}"; exit 1; }
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+COPY kernelcache/mcv/apt-retry.sh /usr/local/bin/apt-retry
+RUN apt-retry install -y --no-install-recommends \
     libgpgme11t64 \
     libbtrfs0 \
     libffi8 \
@@ -192,8 +194,7 @@ RUN wget -nv -O /tmp/habana-key.asc https://repositories.intel.com/gaudisw/gaudi
     chmod 644 /usr/share/keyrings/habana-artifactory.gpg && \
     echo "deb [signed-by=/usr/share/keyrings/habana-artifactory.gpg] https://repositories.intel.com/gaudisw/debian noble main" \
         > /etc/apt/sources.list.d/habana.list && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends habanalabs-firmware-tools && \
+    apt-retry install -y --no-install-recommends habanalabs-firmware-tools && \
     rm -f /etc/apt/sources.list.d/habana.list && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
@@ -235,7 +236,8 @@ CMD ["/mcv"]
 # ============================================================================
 FROM nvcr.io/nvidia/cuda:12.6.3-base-ubuntu24.04 AS mcv-cuda
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+COPY kernelcache/mcv/apt-retry.sh /usr/local/bin/apt-retry
+RUN apt-retry install -y --no-install-recommends \
     libgpgme11t64 \
     libbtrfs0 \
     ca-certificates \
@@ -297,7 +299,8 @@ ARG AMDGPU_INSTALLER_SHA256=f4cec24612039c03271e6ab494bc1e18cb5647d59188755aa8e3
 # The key that signs Intel's Gaudi apt repository (see mcv-gaudi)
 ARG HABANA_SIGNING_FP="DEE60A35F728007CCBB0E447910EA37BA2D18D0C"
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+COPY kernelcache/mcv/apt-retry.sh /usr/local/bin/apt-retry
+RUN apt-retry install -y --no-install-recommends \
     ca-certificates \
     libgpgme11t64 \
     libbtrfs0 \
@@ -311,16 +314,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Install ROCm + Habana tools for AMD/Gaudi GPU detection (amd64 only).
 # On arm64 the image still provides NVIDIA/NVML support via the CUDA base.
 RUN if [ "$TARGETARCH" = "amd64" ]; then \
-    apt-get update && apt-get install -y --no-install-recommends \
+    apt-retry install -y --no-install-recommends \
         wget gnupg2 && \
     rm -rf /var/lib/apt/lists/* && \
     wget -O /tmp/amdgpu-install.deb \
         https://repo.radeon.com/amdgpu-install/${ROCM_VERSION}/ubuntu/jammy/amdgpu-install_${AMDGPU_VERSION}-1_all.deb && \
     echo "${AMDGPU_INSTALLER_SHA256}  /tmp/amdgpu-install.deb" | sha256sum -c - && \
-    apt-get update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/amdgpu-install.deb && \
-    apt-get update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    DEBIAN_FRONTEND=noninteractive apt-retry install -y /tmp/amdgpu-install.deb && \
+    DEBIAN_FRONTEND=noninteractive apt-retry install -y --no-install-recommends \
         amd-smi-lib rocm-smi-lib libdrm2 && \
     ln -s /opt/rocm-${OPT_ROCM_VERSION}/bin/amd-smi /usr/bin/amd-smi && \
     ln -s /opt/rocm-${OPT_ROCM_VERSION}/bin/rocm-smi /usr/bin/rocm-smi && \
@@ -335,8 +336,7 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then \
     chmod 644 /usr/share/keyrings/habana-artifactory.gpg && \
     echo "deb [signed-by=/usr/share/keyrings/habana-artifactory.gpg] https://repositories.intel.com/gaudisw/debian noble main" \
         > /etc/apt/sources.list.d/habana.list && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends habanalabs-firmware-tools && \
+    apt-retry install -y --no-install-recommends habanalabs-firmware-tools && \
     rm -f /etc/apt/sources.list.d/habana.list && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /tmp/amdgpu-install.deb; \
