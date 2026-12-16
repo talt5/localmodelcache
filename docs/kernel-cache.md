@@ -101,7 +101,11 @@ that enforce the `restricted` Pod Security Standard accept them. They run as the
 the user that the Pod or the runtime container sets, the namespace's UID on OpenShift, and
 otherwise root, unless the Pod requires a non-root user. A runtime that runs as root writes some
 files with mode `0600`, as vLLM 0.34 and later do with their compiled models. The capture leaves
-out the files and directories that it still cannot read.
+out the files and directories that it still cannot read, and the sidecar logs `Skipping cache file`.
+
+If the runtime's image has a non-root user of its own, set `runAsUser` to its UID, except on
+OpenShift. The webhook cannot see the image's user, and a sidecar with another UID captures a cache
+without the compiled model.
 
 A capture that fails, because the registry did not take the image or the runtime was not ready
 within `mcvCaptureReadinessTimeoutSeconds` or its startup probe's time, is captured again by the

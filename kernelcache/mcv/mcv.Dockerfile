@@ -85,7 +85,8 @@ RUN mkdir -p /home/appuser/.local/share/containers/storage \
     chown -R appuser:1000 /home/appuser/.local /home/appuser/.config
 WORKDIR /app
 RUN chown -R appuser:1000 /app
-USER appuser
+# appuser. The kubelet accepts only a number in a Pod with runAsNonRoot.
+USER 1000
 
 LABEL description="MCV minimal - cache creation/extraction without GPU libraries (use --no-gpu flag)"
 LABEL variant="minimal"
@@ -136,7 +137,7 @@ RUN wget -O /tmp/amdgpu-install.deb \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /tmp/amdgpu-install.deb
 
-USER appuser
+USER 1000
 
 LABEL description="MCV ROCm - includes ROCm libraries for GPU detection and validation"
 LABEL variant="rocm"
@@ -218,7 +219,7 @@ RUN mkdir -p /home/appuser/.local/share/containers/storage \
     chown -R appuser:1000 /home/appuser/.local /home/appuser/.config
 WORKDIR /app
 RUN chown -R appuser:1000 /app
-USER appuser
+USER 1000
 
 LABEL description="MCV Gaudi - includes Habana Labs tools for Intel Gaudi GPU detection and validation"
 LABEL variant="gaudi"
@@ -270,7 +271,7 @@ RUN mkdir -p /home/appuser/.local/share/containers/storage \
     chown -R appuser:1000 /home/appuser/.local /home/appuser/.config
 WORKDIR /app
 RUN chown -R appuser:1000 /app
-USER appuser
+USER 1000
 
 LABEL description="MCV NVIDIA - includes CUDA runtime and NVML for GPU detection"
 LABEL variant="cuda"
@@ -366,7 +367,7 @@ RUN mkdir -p /home/appuser/.local/share/containers/storage \
     chown -R appuser:1000 /home/appuser/.local /home/appuser/.config
 WORKDIR /app
 RUN chown -R appuser:1000 /app
-USER appuser
+USER 1000
 
 LABEL description="MCV Unified - NVIDIA (CUDA/NVML), AMD (ROCm), and Intel Gaudi support"
 LABEL variant="unified"
