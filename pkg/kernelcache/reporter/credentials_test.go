@@ -32,6 +32,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestScopedReporterNamesAreDeterministicAndBounded(t *testing.T) {
@@ -64,17 +66,16 @@ func TestIsReporterForCapture(t *testing.T) {
 
 func TestIssueForCaptureReusesUnexpiredCredential(t *testing.T) {
 	ctx := context.Background()
-	captureName := "model-kcc-abc123"
-	pod, owner := reporterTestPodAndOwner()
+	pod := reporterTestPod()
 	expiresAt := time.Now().Add(5 * time.Minute)
-	credential, err := json.Marshal(Credential{Token: "existing-token", ExpiresAt: metav1.NewTime(expiresAt)})
+	credential, err := json.Marshal(Credential{Target: reporterTestTarget, Token: "existing-token", ExpiresAt: metav1.NewTime(expiresAt)})
 	require.NoError(t, err)
-	secret := reporterTestSecret(owner, credential)
+	secret := reporterTestSecret(pod, credential)
 	clientset := kubernetesfake.NewSimpleClientset(pod, secret)
 	tokenRequests := 0
 	installReporterTokenReactor(clientset, &tokenRequests, "new-token", time.Now().Add(5*time.Minute))
 
-	got, err := (&Credentials{Client: clientset}).IssueForCapture(ctx, pod, captureName, owner)
+	got, err := (&Credentials{Client: clientset}).IssueForCapture(ctx, pod, reporterTestTarget)
 	require.NoError(t, err)
 	require.Equal(t, secret.Data[AccessKey], got.Data[AccessKey])
 	require.Zero(t, tokenRequests)
@@ -82,16 +83,15 @@ func TestIssueForCaptureReusesUnexpiredCredential(t *testing.T) {
 
 func TestIssueForCaptureRefreshesExpiringCredential(t *testing.T) {
 	ctx := context.Background()
-	captureName := "model-kcc-abc123"
-	pod, owner := reporterTestPodAndOwner()
-	oldCredential, err := json.Marshal(Credential{Token: "old-token", ExpiresAt: metav1.NewTime(time.Now().Add(30 * time.Second))})
+	pod := reporterTestPod()
+	oldCredential, err := json.Marshal(Credential{Target: reporterTestTarget, Token: "old-token", ExpiresAt: metav1.NewTime(time.Now().Add(30 * time.Second))})
 	require.NoError(t, err)
-	secret := reporterTestSecret(owner, oldCredential)
+	secret := reporterTestSecret(pod, oldCredential)
 	clientset := kubernetesfake.NewSimpleClientset(pod, secret)
 	tokenRequests := 0
 	installReporterTokenReactor(clientset, &tokenRequests, "refreshed-token", time.Now().Add(5*time.Minute))
 
-	got, err := (&Credentials{Client: clientset}).IssueForCapture(ctx, pod, captureName, owner)
+	got, err := (&Credentials{Client: clientset}).IssueForCapture(ctx, pod, reporterTestTarget)
 	require.NoError(t, err)
 	require.Equal(t, 1, tokenRequests)
 
@@ -103,26 +103,74 @@ func TestIssueForCaptureRefreshesExpiringCredential(t *testing.T) {
 
 func TestIssueForCaptureCreatesReporterSecret(t *testing.T) {
 	ctx := context.Background()
-	captureName := "model-kcc-abc123"
-	pod, owner := reporterTestPodAndOwner()
+	pod := reporterTestPod()
 	clientset := kubernetesfake.NewSimpleClientset(pod)
 	tokenRequests := 0
 	installReporterTokenReactor(clientset, &tokenRequests, "new-token", time.Now().Add(5*time.Minute))
 
-	got, err := (&Credentials{Client: clientset}).IssueForCapture(ctx, pod, captureName, owner)
+	got, err := (&Credentials{Client: clientset}).IssueForCapture(ctx, pod, reporterTestTarget)
 	require.NoError(t, err)
 	require.Equal(t, 1, tokenRequests)
-	require.Equal(t, SecretName(captureName), got.Name)
+	require.Equal(t, SecretName(reporterTestSession), got.Name)
 
 	var credential Credential
 	require.NoError(t, json.Unmarshal(got.Data[AccessKey], &credential))
 	require.Equal(t, "new-token", credential.Token)
+	// The sidecar learns here what it captures, and the Secret goes with its Pod.
+	require.Equal(t, reporterTestTarget, credential.Target)
+	require.True(t, metav1.IsControlledBy(got, pod))
+	require.False(t, *got.OwnerReferences[0].BlockOwnerDeletion)
+}
+
+// The access of a Pod must never name another capture than the one it was made for.
+func TestIssueForCaptureReplacesCredentialOfAnotherTarget(t *testing.T) {
+	pod := reporterTestPod()
+	other := reporterTestTarget
+	other.CaptureName = "model-kcc-abc123-l4"
+	credential, err := json.Marshal(Credential{Target: other, Token: "other-token", ExpiresAt: metav1.NewTime(time.Now().Add(5 * time.Minute))})
+	require.NoError(t, err)
+	clientset := kubernetesfake.NewSimpleClientset(pod, reporterTestSecret(pod, credential))
+	tokenRequests := 0
+	installReporterTokenReactor(clientset, &tokenRequests, "new-token", time.Now().Add(5*time.Minute))
+
+	got, err := (&Credentials{Client: clientset}).IssueForCapture(t.Context(), pod, reporterTestTarget)
+	require.NoError(t, err)
+	var issued Credential
+	require.NoError(t, json.Unmarshal(got.Data[AccessKey], &issued))
+	require.Equal(t, reporterTestTarget, issued.Target)
+	require.Equal(t, "new-token", issued.Token)
+}
+
+func TestRevokeDeletesOnlyTheSecretOfThePod(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	tests := map[string]struct {
+		change func(*corev1.Secret)
+		gone   bool
+	}{
+		"own Secret": {change: func(*corev1.Secret) {}, gone: true},
+		"Secret of an earlier release": {change: func(secret *corev1.Secret) {
+			secret.OwnerReferences[0].Kind, secret.OwnerReferences[0].UID = "KernelCacheCapture", "capture-uid"
+		}},
+		"Secret of the user": {change: func(secret *corev1.Secret) { secret.Labels = nil }},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			pod := reporterTestPod()
+			secret := reporterTestSecret(pod, nil)
+			test.change(secret)
+			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
+			require.NoError(t, Revoke(t.Context(), k8sClient, pod))
+			err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(secret), &corev1.Secret{})
+			require.Equal(t, test.gone, apierrors.IsNotFound(err))
+			require.NoError(t, Revoke(t.Context(), k8sClient, pod), "a second run finds nothing to do")
+		})
+	}
 }
 
 func TestIssueForCaptureUsesSecretCreatedConcurrently(t *testing.T) {
 	ctx := context.Background()
-	captureName := "model-kcc-abc123"
-	pod, owner := reporterTestPodAndOwner()
+	pod := reporterTestPod()
 	clientset := kubernetesfake.NewSimpleClientset(pod)
 	clientset.PrependReactor("create", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		createAction := action.(k8stesting.CreateAction)
@@ -135,10 +183,10 @@ func TestIssueForCaptureUsesSecretCreatedConcurrently(t *testing.T) {
 	tokenRequests := 0
 	installReporterTokenReactor(clientset, &tokenRequests, "new-token", time.Now().Add(5*time.Minute))
 
-	got, err := (&Credentials{Client: clientset}).IssueForCapture(ctx, pod, captureName, owner)
+	got, err := (&Credentials{Client: clientset}).IssueForCapture(ctx, pod, reporterTestTarget)
 	require.NoError(t, err)
 	require.Equal(t, 1, tokenRequests)
-	require.Equal(t, SecretName(captureName), got.Name)
+	require.Equal(t, SecretName(reporterTestSession), got.Name)
 }
 
 func TestIssueForCaptureRejectsInactiveOrMismatchedPod(t *testing.T) {
@@ -165,7 +213,7 @@ func TestIssueForCaptureRejectsInactiveOrMismatchedPod(t *testing.T) {
 		{
 			name: "annotation mismatch",
 			mutate: func(pod *corev1.Pod) {
-				pod.Annotations[AccessSecretAnnotation] = SecretName("other-capture")
+				pod.Annotations[AccessSecretAnnotation] = "other-secret"
 			},
 			want: "capture Pod has no reporter access Secret reference",
 		},
@@ -174,13 +222,12 @@ func TestIssueForCaptureRejectsInactiveOrMismatchedPod(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
-			captureName := "model-kcc-abc123"
-			pod, owner := reporterTestPodAndOwner()
+			pod := reporterTestPod()
 			livePod := pod.DeepCopy()
 			test.mutate(livePod)
 			clientset := kubernetesfake.NewSimpleClientset(livePod)
 
-			_, err := (&Credentials{Client: clientset}).IssueForCapture(ctx, pod, captureName, owner)
+			_, err := (&Credentials{Client: clientset}).IssueForCapture(ctx, pod, reporterTestTarget)
 			require.EqualError(t, err, test.want)
 		})
 	}
@@ -199,14 +246,11 @@ func TestIssueForCaptureRejectsForeignSecret(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
-			captureName := "model-kcc-abc123"
-			pod, owner := reporterTestPodAndOwner()
-			secretOwner := owner
+			pod := reporterTestPod()
+			secret := reporterTestSecret(pod, []byte("{}"))
 			if test.foreignOwner {
-				secretOwner = owner.DeepCopy()
-				secretOwner.UID = "different-capture-uid"
+				secret.OwnerReferences[0].UID = "different-pod-uid"
 			}
-			secret := reporterTestSecret(secretOwner, []byte("{}"))
 			if test.missingLabel {
 				delete(secret.Labels, ManagedLabel)
 			}
@@ -214,8 +258,8 @@ func TestIssueForCaptureRejectsForeignSecret(t *testing.T) {
 			tokenRequests := 0
 			installReporterTokenReactor(clientset, &tokenRequests, "new-token", time.Now().Add(5*time.Minute))
 
-			_, err := (&Credentials{Client: clientset}).IssueForCapture(ctx, pod, captureName, owner)
-			require.EqualError(t, err, "reporter access Secret does not belong to this capture")
+			_, err := (&Credentials{Client: clientset}).IssueForCapture(ctx, pod, reporterTestTarget)
+			require.EqualError(t, err, "reporter access Secret does not belong to this capture Pod")
 			require.Zero(t, tokenRequests)
 		})
 	}
@@ -234,15 +278,14 @@ func TestIssueForCaptureDoesNotStoreInvalidTokenResponse(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
-			captureName := "model-kcc-abc123"
-			pod, owner := reporterTestPodAndOwner()
+			pod := reporterTestPod()
 			originalData := []byte("{}")
-			secret := reporterTestSecret(owner, originalData)
+			secret := reporterTestSecret(pod, originalData)
 			clientset := kubernetesfake.NewSimpleClientset(pod, secret)
 			tokenRequests := 0
 			installReporterTokenReactor(clientset, &tokenRequests, test.token, test.expiresAt)
 
-			_, err := (&Credentials{Client: clientset}).IssueForCapture(ctx, pod, captureName, owner)
+			_, err := (&Credentials{Client: clientset}).IssueForCapture(ctx, pod, reporterTestTarget)
 			require.EqualError(t, err, "TokenRequest returned an unacceptable reporter access")
 			require.Equal(t, 1, tokenRequests)
 
@@ -253,33 +296,25 @@ func TestIssueForCaptureDoesNotStoreInvalidTokenResponse(t *testing.T) {
 	}
 }
 
-func reporterTestPodAndOwner() (*corev1.Pod, *metav1.OwnerReference) {
-	captureName := "model-kcc-abc123"
-	controller := true
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name:      "model-pod",
-		Namespace: "team",
-		UID:       "pod-uid",
-		Annotations: map[string]string{
-			AccessSecretAnnotation: SecretName(captureName),
-		},
+const reporterTestSession = "session-id"
+
+var reporterTestTarget = Target{CaptureName: "model-kcc-abc123", TargetImage: "registry.example/team/kernel-cache-model:abc123"}
+
+func reporterTestPod() *corev1.Pod {
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name:        "model-pod",
+		Namespace:   "team",
+		UID:         "pod-uid",
+		Annotations: map[string]string{AccessSecretAnnotation: SecretName(reporterTestSession)},
 	}}
-	owner := &metav1.OwnerReference{
-		APIVersion: "local.cache.ai/v1alpha1",
-		Kind:       "KernelCacheCapture",
-		Name:       captureName,
-		UID:        "capture-uid",
-		Controller: &controller,
-	}
-	return pod, owner
 }
 
-func reporterTestSecret(owner *metav1.OwnerReference, data []byte) *corev1.Secret {
+func reporterTestSecret(pod *corev1.Pod, data []byte) *corev1.Secret {
 	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-		Name:            SecretName(owner.Name),
-		Namespace:       "team",
+		Name:            pod.Annotations[AccessSecretAnnotation],
+		Namespace:       pod.Namespace,
 		Labels:          map[string]string{ManagedLabel: "true"},
-		OwnerReferences: []metav1.OwnerReference{*owner},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(pod, corev1.SchemeGroupVersion.WithKind("Pod"))},
 	}, Data: map[string][]byte{AccessKey: data}}
 }
 

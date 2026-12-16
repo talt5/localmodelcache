@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
@@ -55,8 +56,8 @@ func RoleName(captureName string) string { return scopedName(captureName) }
 // RoleBindingName returns the RoleBinding name scoped to one KCC.
 func RoleBindingName(captureName string) string { return scopedName(captureName) }
 
-// SecretName returns the deterministic reporter Secret name scoped to one KCC.
-func SecretName(captureName string) string { return scopedName(captureName) }
+// SecretName returns the name of the Secret that gives the Pod of one capture session access.
+func SecretName(sessionID string) string { return scopedName(sessionID) }
 
 func scopedName(captureName string) string {
 	digest := sha256.Sum256([]byte(captureName))
@@ -98,8 +99,17 @@ func IsReporterForCapture(username, namespace, captureName string) bool {
 	return parts[1] == ServiceAccountName(captureName)
 }
 
-// Credential is a short-lived token for updating one KernelCacheCapture status.
+// Target is the capture that a Pod reports to. It depends on the GPU model of the Pod's node,
+// which nobody knows when the webhook adds the sidecar.
+type Target struct {
+	CaptureName string `json:"captureName"`
+	TargetImage string `json:"targetImage"`
+}
+
+// Credential is a short-lived token for updating the status of the Target.
 type Credential struct {
+	Target
+
 	Token     string      `json:"token"`
 	ExpiresAt metav1.Time `json:"expiresAt"`
 }
@@ -109,16 +119,12 @@ type Credentials struct {
 	Client kubernetes.Interface
 }
 
-// IssueForCapture creates or refreshes a reporter credential scoped to one
-// KCC. The Secret may be shared by all candidate Pods for that KCC.
-func (c *Credentials) IssueForCapture(ctx context.Context, pod *corev1.Pod, captureName string, owner *metav1.OwnerReference) (*corev1.Secret, error) {
-	if captureName == "" || owner == nil {
-		return nil, errors.New("capture reporter credential requires a capture owner")
+// IssueForCapture creates or refreshes the reporter credential of a Pod, scoped to one KCC. Each
+// candidate Pod for the KCC has a Secret of its own.
+func (c *Credentials) IssueForCapture(ctx context.Context, pod *corev1.Pod, target Target) (*corev1.Secret, error) {
+	if target.CaptureName == "" || target.TargetImage == "" {
+		return nil, errors.New("capture reporter credential requires a capture and its target image")
 	}
-	return c.issue(ctx, pod, ServiceAccountName(captureName), SecretName(captureName), owner)
-}
-
-func (c *Credentials) issue(ctx context.Context, pod *corev1.Pod, serviceAccountName, requestedSecretName string, owner *metav1.OwnerReference) (*corev1.Secret, error) {
 	live, err := c.Client.CoreV1().Pods(pod.Namespace).Get(ctx, pod.Name, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
@@ -127,13 +133,17 @@ func (c *Credentials) issue(ctx context.Context, pod *corev1.Pod, serviceAccount
 		return nil, apierrors.NewResourceExpired("capture Pod is no longer active")
 	}
 	name := live.Annotations[AccessSecretAnnotation]
-	if name != requestedSecretName {
+	if !strings.HasPrefix(name, reporterResourcePrefix) {
 		return nil, errors.New("capture Pod has no reporter access Secret reference")
 	}
 
 	secrets := c.Client.CoreV1().Secrets(live.Namespace)
 	secret, err := secrets.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		owner := metav1.NewControllerRef(live, corev1.SchemeGroupVersion.WithKind("Pod"))
+		// Access cleanup must not block runtime Pod deletion.
+		blockOwnerDeletion := false
+		owner.BlockOwnerDeletion = &blockOwnerDeletion
 		secret, err = secrets.Create(ctx, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:            name,
@@ -158,16 +168,16 @@ func (c *Credentials) issue(ctx context.Context, pod *corev1.Pod, serviceAccount
 		if err != nil {
 			return err
 		}
-		if !ownedByCapture(current, owner) || current.UID != secret.UID || current.DeletionTimestamp != nil {
-			return errors.New("reporter access Secret does not belong to this capture")
+		if !ownedByPod(current, live) || current.UID != secret.UID || current.DeletionTimestamp != nil {
+			return errors.New("reporter access Secret does not belong to this capture Pod")
 		}
 		var existing Credential
-		if json.Unmarshal(current.Data[AccessKey], &existing) == nil && existing.Token != "" && existing.ExpiresAt.After(time.Now().Add(tokenRefreshBuffer)) {
+		if json.Unmarshal(current.Data[AccessKey], &existing) == nil && existing.Token != "" && existing.Target == target && existing.ExpiresAt.After(time.Now().Add(tokenRefreshBuffer)) {
 			updated = current
 			return nil
 		}
 		ttl := defaultTokenTTLSeconds
-		result, err := c.Client.CoreV1().ServiceAccounts(current.Namespace).CreateToken(ctx, serviceAccountName, &authenticationv1.TokenRequest{
+		result, err := c.Client.CoreV1().ServiceAccounts(current.Namespace).CreateToken(ctx, ServiceAccountName(target.CaptureName), &authenticationv1.TokenRequest{
 			Spec: authenticationv1.TokenRequestSpec{
 				ExpirationSeconds: &ttl,
 				BoundObjectRef:    &authenticationv1.BoundObjectReference{Kind: "Secret", APIVersion: "v1", Name: current.Name, UID: current.UID},
@@ -179,7 +189,7 @@ func (c *Credentials) issue(ctx context.Context, pod *corev1.Pod, serviceAccount
 		if result.Status.Token == "" || !result.Status.ExpirationTimestamp.After(time.Now()) {
 			return errors.New("TokenRequest returned an unacceptable reporter access")
 		}
-		data, err := json.Marshal(Credential{Token: result.Status.Token, ExpiresAt: result.Status.ExpirationTimestamp})
+		data, err := json.Marshal(Credential{Target: target, Token: result.Status.Token, ExpiresAt: result.Status.ExpirationTimestamp})
 		if err != nil {
 			return err
 		}
@@ -193,11 +203,26 @@ func (c *Credentials) issue(ctx context.Context, pod *corev1.Pod, serviceAccount
 	return updated, err
 }
 
-func ownedByCapture(secret *corev1.Secret, captureOwner *metav1.OwnerReference) bool {
-	owner := metav1.GetControllerOf(secret)
-	if secret.Labels[ManagedLabel] != "true" || owner == nil {
-		return false
+// Revoke deletes the Secret that a Pod's token is bound to; clearing its data alone does not
+// revoke the token.
+func Revoke(ctx context.Context, c client.Client, pod *corev1.Pod) error {
+	name := pod.Annotations[AccessSecretAnnotation]
+	if name == "" {
+		return nil
 	}
-	return owner.APIVersion == captureOwner.APIVersion && owner.Kind == captureOwner.Kind &&
-		owner.Name == captureOwner.Name && owner.UID == captureOwner.UID
+	secret := &corev1.Secret{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: name}, secret); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !ownedByPod(secret, pod) {
+		// The Secret of an earlier release belongs to its capture, and goes with it.
+		return nil
+	}
+	uid := secret.UID
+	resourceVersion := secret.ResourceVersion
+	return client.IgnoreNotFound(c.Delete(ctx, secret, client.Preconditions{UID: &uid, ResourceVersion: &resourceVersion}))
+}
+
+func ownedByPod(secret *corev1.Secret, pod *corev1.Pod) bool {
+	return pod.UID != "" && secret.Labels[ManagedLabel] == "true" && metav1.IsControlledBy(secret, pod)
 }

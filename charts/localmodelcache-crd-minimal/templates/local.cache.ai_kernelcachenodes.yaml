@@ -16,6 +16,9 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
+    - jsonPath: .status.gpuModels
+      name: GPU
+      type: string
     - jsonPath: .status.counts.cachesReady
       name: Ready
       type: integer

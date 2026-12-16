@@ -346,7 +346,9 @@ kubectl logs -n localmodelcache deployment/localmodelcache-controller-manager | 
 | The `KernelCacheCapture` is `Unchanged` with `the runtime wrote nothing` | The runtime does not keep its compile caches in the cache path | Point them there, as [Limits and cleanup](kernel-cache.md#limits-and-cleanup) shows. |
 | A `KernelCacheCapture` gets a `CaptureNotUsed` event, and the capture sidecar logs `reporter access was not granted` | The capture was not created by the controller for this revision | Delete it. The next Pod of the revision captures. |
 | A deleted `KernelCache` stays deleted, and the Pods start without a cache | The controller does not create it again from its capture | Delete the `KernelCacheCapture` as well, and the next Pod captures. |
-| `kernel-cache-linker: skipped` in the init container's log | The cache image lacks the path that the `KernelCache` names | Delete the `KernelCache` and its `KernelCacheCapture` to capture again. |
+| A Pod gets a Normal `KernelCacheNotLoaded` event, `no kernel cache for <GPU>` | The caches that fit the Pod were made on other GPU models | Nothing: the Pod captures a cache for its GPU, and the next ones load it. See [GPU models](kernel-cache.md#gpu-models). |
+| A Pod gets a Warning `KernelCacheNotLoaded` event | The Pod's GPU model is not known, for example because its node has several models | See [GPU models](kernel-cache.md#gpu-models). |
+| A `KernelCacheNotLoaded` event says that the image of a cache `has no` folder | The cache image lacks the path that the `KernelCache` names | Delete the `KernelCache` and its `KernelCacheCapture` to capture again. |
 | A `KernelCacheCapture` gets an `AmbiguousNodeGroup` event | Its node is in several `KernelCacheNodeGroup`s | Set `local.cache.ai/kernelcache-nodegroup` on the Pod template. |
 | A `KernelCacheCapture` gets a `NoMatchingNodeGroup` event | Its node is in no `KernelCacheNodeGroup` | Add the node to a group. |
 
@@ -362,6 +364,7 @@ kubectl describe kernelcache <cache> -n <namespace>
 | `FeatureDisabled` | The kernel cache is turned off in `localmodelcache-config`. |
 | `NodeGroupNotFound` | Its `KernelCacheNodeGroup` does not exist, or it names none and there is no default. |
 | `NoMatchingNodes`, `NoReadyNodes` | No node of the group exists, or none is ready. |
+| `NoNodeWithGPUModel` | No ready node of the group has the GPU model of the cache, or the cache does not name its model and all the nodes have NVIDIA GPUs. The message says which. |
 | `ConfigError` | The `kernelcache` settings could not be read, or the mount type is not supported. |
 | `VerificationFailed` | The signature of its image could not be verified. |
 | `StorageError` | The controller could not start pulling its image onto the nodes, for example because the kernel cache job namespace is missing. The message says why. |

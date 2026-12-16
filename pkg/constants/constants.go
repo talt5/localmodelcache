@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 )
 
 // LocalModelCache Constants
@@ -134,15 +136,16 @@ func GetEnvOrDefault(key string, fallback string) string {
 // KernelCacheCaptureRevisionName returns the deterministic generated capture
 // name for a workload revision. The revision identifier is retained in full so
 // Pods from the same ReplicaSet resolve the same KCC. Long source names are
-// shortened with a digest to keep the result within the Kubernetes name limit.
-func KernelCacheCaptureRevisionName(sourceName, revisionID string) string {
+// shortened with a digest to keep the result within the Kubernetes name limit. Each GPU model has
+// a capture of its own; gpuModel is empty for one on nodes without an NVIDIA GPU.
+func KernelCacheCaptureRevisionName(sourceName, revisionID, gpuModel string) string {
 	const marker = "-kcc-"
 	const maxNameLength = 63
 
 	if sourceName == "" || revisionID == "" {
 		return ""
 	}
-	suffix := marker + revisionID
+	suffix := marker + withGPU(revisionID, gpuModel)
 	available := maxNameLength - len(suffix)
 	if available <= 0 {
 		return ""
@@ -160,7 +163,30 @@ func KernelCacheCaptureRevisionName(sourceName, revisionID string) string {
 	return strings.TrimRight(sourceName[:keep], "-.") + digestText + suffix
 }
 
-// KernelCacheTargetImage returns the OCI image reference for one capture.
+// KernelCacheUsageRefs returns the caches, as namespace/name, that the webhook mounted into a Pod
+// with these annotations: one for each GPU model that the Pod could land on.
+func KernelCacheUsageRefs(annotations map[string]string) []string {
+	value := annotations[KernelCacheUsageAnnotationKey]
+	if value == "" {
+		return nil
+	}
+	return strings.Split(value, ",")
+}
+
+// KernelCacheTargetImage returns the OCI image reference for the captures of a revision.
 func KernelCacheTargetImage(registry, namespace, workloadName, captureID string) string {
 	return fmt.Sprintf("%s/%s/kernel-cache-%s:%s", strings.TrimSuffix(registry, "/"), namespace, workloadName, captureID)
+}
+
+// KernelCacheGPUTargetImage returns the target image for one GPU model. Its tag names the model,
+// so that the captures of two models do not take each other's tag.
+func KernelCacheGPUTargetImage(targetImage, gpuModel string) string {
+	return withGPU(targetImage, gpuModel)
+}
+
+func withGPU(name, gpuModel string) string {
+	if slug := gpumodel.Slug(gpuModel); slug != "" {
+		return name + "-" + slug
+	}
+	return name
 }

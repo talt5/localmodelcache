@@ -42,8 +42,10 @@ import (
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registryauth"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/reporter"
 	kernelcachetypes "github.com/talt5/localmodelcache/pkg/kernelcache/types"
 )
 
@@ -151,6 +153,22 @@ func TestCompleteCaptureStatusIncludesPodRuntimeConfigFactors(t *testing.T) {
 	require.Equal(t, "bfloat16", status.Artifact.Identity.Factors[cacheidentity.DTypeFactor])
 	require.Equal(t, "4096", status.Artifact.Identity.Factors[cacheidentity.MaxModelLenFactor])
 	require.Equal(t, "true", status.Artifact.Identity.Factors["env.VLLM_USE_AOT_COMPILE"])
+	require.Empty(t, status.Artifact.GPUModel)
+
+	// The cache names the GPU that its kernels were compiled on.
+	capture.Spec.GPUModel = "Tesla T4"
+	pod.Status = linkerStatus(gpumodel.Decision{GPUModel: "Tesla T4", Identified: true})
+	require.NoError(t, client.Status().Update(t.Context(), pod))
+	status = v1alpha1.KernelCacheCaptureStatus{}
+	require.NoError(t, reconciler.completeCaptureStatus(t.Context(), &status, capture))
+	require.Equal(t, "Tesla T4", status.Artifact.GPUModel)
+
+	// A result of a Pod on another GPU never becomes the cache of this one.
+	pod.Status = linkerStatus(gpumodel.Decision{GPUModel: "NVIDIA L4", Identified: true})
+	require.NoError(t, client.Status().Update(t.Context(), pod))
+	status = v1alpha1.KernelCacheCaptureStatus{}
+	require.ErrorContains(t, reconciler.completeCaptureStatus(t.Context(), &status, capture), "NVIDIA L4")
+	require.Nil(t, status.Artifact)
 }
 
 func TestGeneratedCapturePodRequiresRevisionLabel(t *testing.T) {
@@ -894,7 +912,7 @@ func TestCaptureSigningRejectsMissingProfileReference(t *testing.T) {
 	require.Equal(t, "SigningProfileNotFound", updated.Status.Signing.Reason)
 }
 
-func TestCleanupCaptureIdentitiesRevokesRegistryAccess(t *testing.T) {
+func TestCleanupCaptureIdentitiesRevokesPodAccess(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, rbacv1.AddToScheme(scheme))
@@ -914,7 +932,7 @@ func TestCleanupCaptureIdentitiesRevokesRegistryAccess(t *testing.T) {
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 		Name: "capture-pod", Namespace: "team", UID: types.UID("pod-uid"),
-		Annotations: map[string]string{registryauth.AccessSecretAnnotation: "mcv-registry-capture"},
+		Annotations: map[string]string{registryauth.AccessSecretAnnotation: "mcv-registry-capture", reporter.AccessSecretAnnotation: "kernel-cache-reporter-session"},
 	}}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 		Name: "mcv-registry-capture", Namespace: "team", UID: types.UID("secret-uid"),
@@ -923,12 +941,16 @@ func TestCleanupCaptureIdentitiesRevokesRegistryAccess(t *testing.T) {
 			pod, corev1.SchemeGroupVersion.WithKind("Pod"),
 		)},
 	}}
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(capture, pod, secret).Build()
+	reporterSecret := secret.DeepCopy()
+	reporterSecret.Name = "kernel-cache-reporter-session"
+	reporterSecret.Labels = map[string]string{reporter.ManagedLabel: "true"}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(capture, pod, secret, reporterSecret).Build()
 	reconciler := &KernelCacheCaptureReconciler{Client: k8sClient, Reader: k8sClient}
 
 	require.NoError(t, reconciler.cleanupCaptureIdentities(t.Context(), capture))
-	remaining := &corev1.Secret{}
-	require.Error(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(secret), remaining))
+	for _, object := range []*corev1.Secret{secret, reporterSecret} {
+		require.True(t, apierrors.IsNotFound(k8sClient.Get(t.Context(), client.ObjectKeyFromObject(object), &corev1.Secret{})), object.Name)
+	}
 }
 
 func TestCleanupCaptureIdentitiesKeepsRegistryAccessForActiveCapture(t *testing.T) {

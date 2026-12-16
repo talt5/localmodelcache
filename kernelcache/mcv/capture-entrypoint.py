@@ -178,6 +178,28 @@ def reporter_access_file():
     return os.environ.get("MCV_REPORTER_ACCESS_FILE", "")
 
 
+def linker_decision():
+    """Return what the kernel-cache-linker init container found and did, if it is known."""
+    path = os.environ.get("MCV_LINKER_DECISION_FILE", "")
+    return read_json_access(path) if path else None
+
+
+def reason_to_stay_idle():
+    """Say why this Pod has nothing to capture, or return None when it captures.
+
+    The webhook adds the sidecar before anyone knows the Pod's GPU. The linker compares the
+    GPU with the caches, and the controller grants access by the same decision.
+    """
+    decision = linker_decision()
+    if decision is None:
+        return None
+    if decision.get("kernelCache"):
+        return f"the Pod loaded kernel cache {decision['kernelCache']}"
+    if not decision.get("identified", True):
+        return f"the GPU model is not known: {decision.get('message', '')}"
+    return None
+
+
 def kubernetes_ca_file():
     return os.environ.get(
         "MCV_KUBERNETES_CA_FILE",
@@ -366,6 +388,8 @@ def reporter_request(status):
     access = read_json_access(reporter_access_file())
     if access is None or not access.get("token"):
         raise RuntimeError("reporter access is not available")
+    # The access names the capture for the GPU model that the Pod runs on.
+    name = access.get("captureName") or name
     if not namespace or not name:
         raise RuntimeError("capture namespace and name are required")
 
@@ -618,8 +642,15 @@ def main():
         cache_dir = config.get("cacheDir", "")
         if not cache_dir:
             raise RuntimeError("MCV_CAPTURE_CONFIG cacheDir is required for capture")
+        idle_reason = reason_to_stay_idle()
+        if idle_reason:
+            logger.info("Nothing to capture: %s; the sidecar is idle", idle_reason)
+            wait_for_shutdown()
+            return
         create_snapshot(cache_dir)
-        wait_for_json_access(reporter_access_file(), "reporter", ACCESS_TIMEOUT_SECONDS)
+        access = wait_for_json_access(
+            reporter_access_file(), "reporter", ACCESS_TIMEOUT_SECONDS
+        )
         capture_session_id = config["capture"]["sessionID"]
         report(
             {
@@ -640,9 +671,7 @@ def main():
         )
         wait_for_registry_access()
 
-        target_image = config.get("targetImage", "")
-        if not target_image:
-            raise RuntimeError("MCV_CAPTURE_CONFIG targetImage is required for capture")
+        target_image = access.get("targetImage") or config["targetImage"]
         logger.info("Starting OCI cache image creation")
         create_image(config, cache_dir, target_image)
         result = capture_result()

@@ -45,6 +45,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registry"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registryauth"
@@ -162,14 +163,13 @@ func (r *KernelCacheCaptureReconciler) cleanupCaptureIdentities(ctx context.Cont
 		capture.Status.Phase != v1alpha1.KernelCacheCapturePhaseFailed {
 		return nil
 	}
-	if err := r.revokeRegistryAccess(ctx, capture); err != nil {
+	if err := r.revokePodAccess(ctx, capture); err != nil {
 		return err
 	}
 	resources := []struct {
 		object client.Object
 		label  string
 	}{
-		{object: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: reporter.SecretName(capture.Name), Namespace: capture.Namespace}}, label: reporter.ManagedLabel},
 		{object: &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: reporter.RoleBindingName(capture.Name), Namespace: capture.Namespace}}, label: reporter.ManagedLabel},
 		{object: &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: reporter.RoleName(capture.Name), Namespace: capture.Namespace}}, label: reporter.ManagedLabel},
 		{object: &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: reporter.ServiceAccountName(capture.Name), Namespace: capture.Namespace}}, label: reporter.ManagedLabel},
@@ -184,7 +184,7 @@ func (r *KernelCacheCaptureReconciler) cleanupCaptureIdentities(ctx context.Cont
 	return nil
 }
 
-func (r *KernelCacheCaptureReconciler) revokeRegistryAccess(ctx context.Context, capture *v1alpha1.KernelCacheCapture) error {
+func (r *KernelCacheCaptureReconciler) revokePodAccess(ctx context.Context, capture *v1alpha1.KernelCacheCapture) error {
 	if capture.Status.ActiveSession == nil || capture.Status.ActiveSession.PodName == "" {
 		return nil
 	}
@@ -195,6 +195,9 @@ func (r *KernelCacheCaptureReconciler) revokeRegistryAccess(ctx context.Context,
 	pod := &corev1.Pod{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: capture.Namespace, Name: capture.Status.ActiveSession.PodName}, pod); err != nil {
 		return client.IgnoreNotFound(err)
+	}
+	if err := reporter.Revoke(ctx, r.Client, pod); err != nil {
+		return err
 	}
 	return registryauth.Revoke(ctx, r.Client, pod)
 }
@@ -740,6 +743,9 @@ func (r *KernelCacheCaptureReconciler) completeCaptureStatus(ctx context.Context
 		}
 		return errCaptureProducerGone
 	}
+	if decision, _ := gpumodel.DecisionOf(capturePod); decision != nil && decision.GPUModel != capture.Spec.GPUModel {
+		return fmt.Errorf("the capture is for GPU model %q, and its Pod ran on %q", capture.Spec.GPUModel, decision.GPUModel)
+	}
 	for index := range cachePaths {
 		requested := cachePaths[index].ContainerName
 		if requested == "" {
@@ -789,6 +795,7 @@ func (r *KernelCacheCaptureReconciler) completeCaptureStatus(ctx context.Context
 		ImageReference: imageReference,
 		CachePaths:     cachePaths,
 		Identity:       cacheIdentity,
+		GPUModel:       capture.Spec.GPUModel,
 	}
 	if !reflect.DeepEqual(status.Artifact, artifact) {
 		status.KernelCacheRef = nil

@@ -40,6 +40,13 @@ type KernelCacheArtifact struct {
 	// Identity contains the workload and compatibility identities of the artifact.
 	// +kubebuilder:validation:Required
 	Identity KernelCacheIdentity `json:"identity"`
+
+	// GPUModel is the model of the GPU that the cache was made on, as the NVIDIA driver names it,
+	// such as "NVIDIA L4". A Pod loads the cache only on a GPU of this model. A cache without a
+	// model loads only on nodes without an NVIDIA GPU.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	GPUModel string `json:"gpuModel,omitempty"`
 }
 
 // KernelCachePath describes one cache directory in the source container and OCI artifact.

@@ -14,7 +14,7 @@ server. It does not serve models itself.
   uses.
 - **Shared storage:** or imports it once into a ReadWriteMany PVC of yours.
 - **Kernel cache:** captures what a Deployment compiled, such as vLLM's `torch.compile` cache, as an OCI
-  image and mounts it into its later Pods.
+  image and mounts it into its later Pods on the same GPU model.
 - **OpenShift and air-gapped clusters:** SecurityContextConstraints are included, and each release has an
   offline bundle.
 

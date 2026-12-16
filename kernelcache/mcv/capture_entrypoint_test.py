@@ -235,6 +235,99 @@ class CaptureEntrypointTest(unittest.TestCase):
                     os.path.join(directory, "access.json"), "reporter", 0
                 )
 
+    def run_main(self, decision=None, access=None):
+        """Run the sidecar with stand-ins for everything outside of it, until it is idle."""
+        with tempfile.TemporaryDirectory() as directory:
+            environment = grouped_environment()
+            if decision is not None:
+                path = pathlib.Path(directory, "decision.json")
+                path.write_text(json.dumps(decision), encoding="utf-8")
+                environment["MCV_LINKER_DECISION_FILE"] = str(path)
+            path = pathlib.Path(directory, "access.json")
+            path.write_text(
+                json.dumps({"token": "token", **(access or {})}), encoding="utf-8"
+            )
+            environment["MCV_REPORTER_ACCESS_FILE"] = str(path)
+            with (
+                mock.patch.dict(os.environ, environment, clear=True),
+                mock.patch.object(capture_entrypoint, "install_signal_handlers"),
+                mock.patch.object(capture_entrypoint, "create_snapshot") as snapshot,
+                mock.patch.object(capture_entrypoint, "wait_for_readiness"),
+                mock.patch.object(
+                    capture_entrypoint, "capture_result", return_value={"state": "Pushed"}
+                ),
+                mock.patch.object(capture_entrypoint, "create_image") as create,
+                mock.patch.object(capture_entrypoint, "report") as report,
+                mock.patch.object(capture_entrypoint, "wait_for_shutdown") as idle,
+            ):
+                capture_entrypoint.main()
+        idle.assert_called_once()
+        return snapshot, create, report
+
+    def test_sidecar_is_idle_when_the_linker_rules_out_a_capture(self):
+        for decision in (
+            {
+                "gpuModel": "Tesla T4",
+                "identified": True,
+                "kernelCache": "team/cache",
+                "message": "",
+            },
+            {
+                "gpuModel": "",
+                "identified": False,
+                "kernelCache": "",
+                "message": "several GPU models",
+            },
+        ):
+            with self.subTest(decision=decision):
+                for step in self.run_main(decision):
+                    step.assert_not_called()
+
+    def test_sidecar_captures_for_the_gpu_model_of_the_access(self):
+        decision = {
+            "gpuModel": "NVIDIA L4",
+            "identified": True,
+            "kernelCache": "",
+            "message": "no kernel cache for NVIDIA L4",
+        }
+        snapshot, create, _ = self.run_main(
+            decision, {"captureName": "capture-l4", "targetImage": "registry/cache:l4"}
+        )
+        snapshot.assert_called_once()
+        self.assertEqual("registry/cache:l4", create.call_args.args[2])
+
+    def test_sidecar_waits_for_access_when_the_decision_is_missing(self):
+        # The controller reads the decision from the status of the Pod.
+        _, create, _ = self.run_main()
+        self.assertEqual(
+            GROUPED_CAPTURE_CONFIG["targetImage"], create.call_args.args[2]
+        )
+
+    def test_reporter_request_updates_the_capture_of_the_access(self):
+        requests = []
+
+        def urlopen(request, **_):
+            requests.append(request.full_url)
+            return FakeHTTPResponse({"status": {}})
+
+        access = {"token": "token", "captureName": "capture-l4"}
+        with (
+            mock.patch.dict(os.environ, grouped_environment(), clear=True),
+            mock.patch.object(
+                capture_entrypoint, "read_json_access", return_value=access
+            ),
+            mock.patch.object(capture_entrypoint.ssl, "create_default_context"),
+            mock.patch.object(
+                capture_entrypoint.urllib.request, "urlopen", side_effect=urlopen
+            ),
+        ):
+            capture_entrypoint.reporter_request({"state": "Capturing"})
+        self.assertEqual(2, len(requests))
+        for url in requests:
+            self.assertTrue(
+                url.endswith("/kernelcachecaptures/capture-l4/status"), url
+            )
+
     def test_create_packs_into_the_capture_oci_path_and_retries(self):
         failure = subprocess.CalledProcessError(1, ["/mcv"])
         with (

@@ -20,6 +20,9 @@ spec:
     - jsonPath: .status.state
       name: State
       type: string
+    - jsonPath: .spec.artifact.gpuModel
+      name: GPU
+      type: string
     - jsonPath: .status.mountType
       name: MountType
       type: string
@@ -73,6 +76,9 @@ spec:
                     minItems: 1
                     type: array
                     x-kubernetes-list-type: atomic
+                  gpuModel:
+                    maxLength: 128
+                    type: string
                   identity:
                     properties:
                       factors:

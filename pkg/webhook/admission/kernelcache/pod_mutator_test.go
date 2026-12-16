@@ -290,8 +290,9 @@ func TestPodMutatorAdmitsPodsThatCannotMountTheCache(t *testing.T) {
 			spec.Volumes = []corev1.Volume{{Name: "fixed"}}
 			spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "fixed", MountPath: "/cache/vllm", ReadOnly: true}}
 		},
-		"a volume with the name the webhook uses": func(spec *corev1.PodSpec) {
-			spec.Volumes = []corev1.Volume{{Name: kernelCacheSourceVolumeName}}
+		"a volume at the path the webhook uses": func(spec *corev1.PodSpec) {
+			spec.Volumes = []corev1.Volume{{Name: "own"}}
+			spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "own", MountPath: kernelCacheSourceMountPath + "/0"}}
 		},
 	}
 	for name, change := range tests {

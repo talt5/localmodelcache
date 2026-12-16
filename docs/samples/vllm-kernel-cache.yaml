@@ -2,8 +2,8 @@
 #
 # The kernelcache key of the localmodelcache-config ConfigMap must set "enabled": true and
 # a registry endpoint. The first Pods of a new ReplicaSet get a capture sidecar that packages
-# the compiled caches into an OCI image; once a KernelCache is ready, later Pods with the same
-# runtime image, arguments and model mount it and skip compilation.
+# the compiled caches into an OCI image. Once a KernelCache is ready, later Pods with the same
+# runtime image, arguments and model load it on the same GPU model and skip compilation.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

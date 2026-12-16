@@ -239,6 +239,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Setup KernelCache linker controller, which tells Pods why no cache was loaded.
+	setupLog.Info("Setting up v1alpha1 KernelCache linker controller")
+	if err = (&kernelcachecontroller.KernelCacheLinkerReconciler{
+		Client:   mgr.GetClient(),
+		Recorder: mgr.GetEventRecorder("localmodelcache-controller"),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "v1alpha1Controllers", "KernelCacheLinker")
+		os.Exit(1)
+	}
+
 	// Setup KernelCacheNode lifecycle controller.
 	setupLog.Info("Setting up v1alpha1 KernelCacheNode controller")
 	if err = (&kernelcachecontroller.KernelCacheNodeReconciler{

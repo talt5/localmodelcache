@@ -67,7 +67,7 @@ work on OpenShift: images run there with `HOME=/` and often cannot enter `/root`
 `VLLM_CACHE_ROOT` differs from the one its cache was captured with gets the cache at its own.
 
 A cache fits a Pod with the same image, model, options, environment and user, because vLLM keys
-its compiled kernels by all of them:
+its compiled kernels by all of them. It loads only on the [GPU model](#gpu-models) it was made on.
 
 - Options that only change how the runtime serves, such as `--port`, `--api-key`,
   `--served-model-name` or `--gpu-memory-utilization`, do not count. Neither do options set to
@@ -76,6 +76,44 @@ its compiled kernels by all of them:
   `SGLANG_*` variable counts, and so do `USER`, `LOGNAME`, `HOME` and the user that the Pod sets.
 - The image must name a version tag or a digest. A Pod with a `latest` or untagged image is not
   captured, because no Pod could tell which image its cache was made with.
+
+## GPU models
+
+Compiled kernels only suit the GPU model they were compiled on. So each cache records its model, and a
+Pod loads a cache only on a GPU of the same model. There is nothing to set:
+
+```console
+$ kubectl get kernelcaches
+NAME                                                     STATE   GPU         MOUNTTYPE   PODS-USING   AGE
+qwen-kcc-85469f6665-l4-74f6e0a16d7e2caa1773dc66          Ready   NVIDIA L4   oci         1            5m
+qwen-kcc-85469f6665-tesla-t4-3ca757b7f0031627f663e8e3    Ready   Tesla T4    oci         2            3d
+```
+
+The scheduler picks the node after the webhook ran, so the webhook mounts the matching cache of each
+GPU model that the Pod can land on. On the node, the init container `kernel-cache-linker` reads the
+GPU's name from the NVIDIA driver and links the cache of that model. The kernel cache never changes
+where a Pod runs: it adds no node selector and requests no GPU.
+
+A Pod on a GPU model that has no cache yet starts without one and captures it. Its event says why:
+
+```
+KernelCacheNotLoaded: no kernel cache for NVIDIA L4; the mounted caches are for Tesla T4
+```
+
+A Deployment can therefore move between GPU models. The first Pod on a new model captures, the next
+ones load its cache, and the caches of the other models stay for when the Deployment returns.
+
+| Case | What happens |
+| --- | --- |
+| Nodes without an NVIDIA driver | Their caches have no `gpuModel` and load only on such nodes. The GPUs of other vendors are not told apart. |
+| A node with several GPU models | No cache loads and none is captured, because nothing tells which GPU the Pod got. |
+| A MIG slice, requested as `nvidia.com/mig-<profile>` | The profile is part of the model, such as `NVIDIA A100-SXM4-80GB MIG 1g.10gb`. |
+| A MIG slice, requested as `nvidia.com/gpu` | No cache loads and none is captured, because the request does not name the profile. |
+| A `KernelCache` that you create | Set `spec.artifact.gpuModel` to the name that `nvidia-smi --query-gpu=name --format=csv,noheader` prints. Without it, the cache does not load on NVIDIA GPUs. |
+
+In a cluster with several GPU models, a Pod pulls the cache image of each model it can land on, and
+keeps an idle capture sidecar until each of them has a cache. A Pod whose `nodeSelector`, required node
+affinity or MIG request leaves one model gets that model's cache only.
 
 ## Limits and cleanup
 
@@ -134,5 +172,5 @@ for up to ten minutes. After that, or at once when the registry refuses, it goes
 `ImageDeletionFailed` event that names the image to delete by hand.
 
 The controller does not create a deleted `KernelCache` again. To capture the revision again instead,
-delete its `KernelCacheCapture` as well, and the next Pod of the revision captures. Nodes keep the
+delete its `KernelCacheCapture` as well, and the next Pod of the revision on that GPU model captures. Nodes keep the
 image of a deleted cache until the kubelet's image garbage collection removes it.

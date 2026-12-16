@@ -50,6 +50,7 @@ const (
 	kernelCacheReadyConditionType    = "Ready"
 	reasonNodeGroupNotFound          = "NodeGroupNotFound"
 	reasonNoMatchingNodes            = "NoMatchingNodes"
+	reasonNoNodeWithGPUModel         = "NoNodeWithGPUModel"
 	reasonNoReadyNodes               = "NoReadyNodes"
 	reasonConfigError                = "ConfigError"
 	reasonFeatureDisabled            = "FeatureDisabled"
