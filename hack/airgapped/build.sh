@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build the air-gapped bundle: every image the charts and cert-manager use (linux/amd64), the
-# charts, the cert-manager manifest, a values file, a sample and a loader for an internal registry.
+# charts, the cert-manager manifest, a values file, a sample, the documentation as a ZIM file and a
+# loader for an internal registry.
 # Usage: hack/airgapped/build.sh <output directory>
 #
 # The versions come from deps.env. A new image in the charts makes verify.py fail until it is
@@ -34,6 +35,7 @@ retry() {
 }
 
 mkdir -p "$bundle/images" "$bundle/charts"
+hack/airgapped/build-docs.sh "$bundle/localmodelcache-docs-$version.zim"
 
 add() { # <image>: save it and list it
   local image=$1 tar

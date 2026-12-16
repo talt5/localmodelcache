@@ -32,5 +32,5 @@ to the cause and the fix. It lists every message of the webhooks and of the cont
 | --- | --- |
 | [Reference](reference.md) | Resources and their columns, status fields and values, events, labels and annotations, the names of what the controller creates, the folders on the nodes, and timers. |
 | [Helm values](https://github.com/talt5/localmodelcache/blob/master/charts/localmodelcache/README.md) | Every value of the chart. |
-| [Samples](https://github.com/talt5/localmodelcache/tree/master/docs/samples) | Manifests to copy. |
+| Samples | Manifests to copy: vLLM with [a model on its node's disk](samples/vllm-node-local.yaml), [a cluster-wide cache](samples/vllm-cluster-cache.yaml), [a shared PVC](samples/vllm-shared-pvc.yaml) or [the kernel cache](samples/vllm-kernel-cache.yaml), and [a download container of your own](samples/storage-container.yaml). |
 | [Development](development.md) | Building, testing and releasing LocalModelCache itself. |

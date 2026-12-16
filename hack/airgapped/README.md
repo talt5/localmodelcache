@@ -3,6 +3,9 @@
 For OpenShift 4.22 (Kubernetes 1.35) or later. `images.txt` lists every image. vLLM itself is not
 included. If you run an older version, read UPGRADE.md first.
 
+`localmodelcache-docs-@VERSION@.zim` is the full documentation of this version. Open it in Kiwix, or
+serve it with `kiwix-serve --port 8080 localmodelcache-docs-@VERSION@.zim`. Kiwix is not included.
+
 1. On a machine that reaches the internal registry: `./load-images.sh <registry>/<project>`.
    It verifies checksums, pushes the images and prints two `sed` commands. Run them.
 2. The cluster must be able to pull from that registry. If it needs credentials, add it to the

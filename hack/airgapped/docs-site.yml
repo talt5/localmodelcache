@@ -1,0 +1,13 @@
+# Changes to the documentation site for the ZIM file in the air-gapped bundle, which loads nothing
+# from the network. build-docs.sh puts this file next to mkdocs.yml.
+INHERIT: mkdocs.yml
+# These put links to the internet on every page, and the header asks GitHub for the latest release.
+site_url: ""
+repo_url: ""
+edit_uri: ""
+# A ZIM file has no directories, so link to install.html and not to install/.
+use_directory_urls: false
+
+theme:
+  # The fonts of the browser instead of Google Fonts.
+  font: false

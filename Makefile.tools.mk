@@ -19,6 +19,8 @@ RUFF = $(PYTHON_BIN)/ruff
 PYTEST = $(PYTHON_BIN)/pytest
 CODESPELL = $(PYTHON_BIN)/codespell
 ZENSICAL = $(PYTHON_BIN)/zensical
+# A library, so a stamp stands for it.
+LIBZIM = $(PYTHON_VENV)/.libzim
 
 ## Tool versions are defined in deps.env (included in main Makefile)
 
@@ -107,6 +109,10 @@ $(CODESPELL): $(PYTHON_VENV) $(DEPS_ENV)
 
 $(ZENSICAL): $(PYTHON_VENV) $(DEPS_ENV)
 	$(PYTHON_BIN)/pip install zensical==$(ZENSICAL_VERSION)
+
+$(LIBZIM): $(PYTHON_VENV) $(DEPS_ENV)
+	$(PYTHON_BIN)/pip install libzim==$(LIBZIM_VERSION)
+	touch $(LIBZIM)
 
 # go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
 # $1 - target path with name of binary

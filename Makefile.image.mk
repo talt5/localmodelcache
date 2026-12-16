@@ -65,6 +65,9 @@ docker-build-mcv: docker-build-mcv-minimal docker-build-mcv-rocm docker-build-mc
 docker-push-mcv: docker-push-mcv-minimal docker-push-mcv-rocm docker-push-mcv-gaudi docker-push-mcv-cuda docker-push-mcv-unified
 
 # The bundle holds linux/amd64 images, so it takes much longer on other architectures.
-.PHONY: airgapped-bundle
-airgapped-bundle: ## Build the air-gapped bundle of this version in OUT (default dist). Needs Docker, Helm and network.
-	hack/airgapped/build.sh $(or $(OUT),dist)
+.PHONY: airgapped-bundle airgapped-docs
+airgapped-bundle: $(ZENSICAL) $(LIBZIM) ## Build the air-gapped bundle of this version in OUT (default dist). Needs Docker, Helm and network.
+	PATH="$(PYTHON_BIN):$$PATH" hack/airgapped/build.sh $(or $(OUT),dist)
+
+airgapped-docs: $(ZENSICAL) $(LIBZIM) ## Build only the bundle's documentation, a ZIM file for Kiwix, in OUT (default dist).
+	PATH="$(PYTHON_BIN):$$PATH" hack/airgapped/build-docs.sh $(or $(OUT),dist)/localmodelcache-docs-$(LOCALMODELCACHE_VERSION).zim
