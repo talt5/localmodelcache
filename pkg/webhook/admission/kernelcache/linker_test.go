@@ -35,6 +35,20 @@ import (
 
 // The caches of the decision tests have one small file, which any cp copies the same way, but the
 // options of the script need GNU cp and find.
+// The tests that run the script need GNU tools, so they are skipped on macOS. A script that does not
+// parse must fail everywhere: it would keep every Pod with a kernel cache from starting.
+func TestKernelCacheLinkerScriptParses(t *testing.T) {
+	for _, shell := range []string{"sh", "bash", "dash"} {
+		t.Run(shell, func(t *testing.T) {
+			if _, err := exec.LookPath(shell); err != nil {
+				t.Skip("no " + shell)
+			}
+			output, err := exec.CommandContext(t.Context(), shell, "-n", "-c", kernelCacheLinkerScript).CombinedOutput() //nolint:gosec // the shells are the ones above
+			require.NoError(t, err, string(output))
+		})
+	}
+}
+
 func requireGNUTools(t *testing.T) {
 	t.Helper()
 	for _, tool := range []string{"cp", "find"} {
