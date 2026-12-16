@@ -1,8 +1,8 @@
 #!/bin/bash
 # Build the air-gapped bundle: every image the charts and cert-manager use (linux/amd64), the
-# charts, the cert-manager manifest, a values file, a sample, the documentation site and a loader for
-# an internal registry.
-# Usage: ZENSICAL=<path> hack/airgapped/build.sh <output directory>
+# charts, the cert-manager manifest, a values file, a sample, the documentation as a ZIM file and a
+# loader for an internal registry.
+# Usage: hack/airgapped/build.sh <output directory>
 #
 # The versions come from deps.env. A new image in the charts makes verify.py fail until it is
 # added here.
@@ -19,8 +19,7 @@ platform=linux/amd64
 name=localmodelcache-airgapped-$version-linux-amd64
 bundle=$out/localmodelcache-$version
 [ ! -e "$bundle" ] || { echo "$bundle already exists; move it away first" >&2; exit 1; }
-export ZENSICAL=${ZENSICAL:-zensical}
-for tool in docker helm python3 curl "$ZENSICAL"; do
+for tool in docker helm python3 curl; do
   command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 1; }
 done
 
@@ -36,7 +35,7 @@ retry() {
 }
 
 mkdir -p "$bundle/images" "$bundle/charts"
-hack/airgapped/build-docs.sh "$bundle/docs"
+hack/airgapped/build-docs.sh "$bundle/localmodelcache-docs-$version.zim"
 
 add() { # <image>: save it and list it
   local image=$1 tar

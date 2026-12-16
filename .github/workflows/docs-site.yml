@@ -1,7 +1,7 @@
 name: Docs site
 
 # Builds docs/ into the documentation site. Pull requests only check that it builds, and that the
-# copy for the air-gapped bundle does. A published release deploys the docs of its tag to GitHub
+# ZIM file for the air-gapped bundle does. A published release deploys the docs of its tag to GitHub
 # Pages, so that the site describes the version users install. Run it by hand to deploy a tag again.
 on:
   release:
@@ -13,7 +13,8 @@ on:
       - "mkdocs.yml"
       - "charts/localmodelcache/README.md"
       - "hack/airgapped/build-docs.sh"
-      - "hack/airgapped/docs-site/**"
+      - "hack/airgapped/docs-site.yml"
+      - "hack/airgapped/docs-zim.py"
       - "deps.env"
       - ".github/workflows/docs-site.yml"
 
@@ -41,7 +42,7 @@ jobs:
           python-version: "3.12"
       - name: Build the site
         run: make docs-site
-      - name: Build the copy for the air-gapped bundle
+      - name: Build the ZIM file for the air-gapped bundle
         if: github.event_name == 'pull_request'
         run: make airgapped-docs
       - name: Upload the site

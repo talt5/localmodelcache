@@ -47,8 +47,8 @@ for all values.
 ## Air-gapped clusters
 
 Each [release](https://github.com/talt5/localmodelcache/releases) has a bundle for `linux/amd64` with the
-charts and every image, including cert-manager. Its README describes the installation, and its
-`docs/index.html` opens this documentation in a browser, without a web server or internet access.
+charts and every image, including cert-manager. Its README describes the installation. This
+documentation is in it as a ZIM file, for [Kiwix](https://kiwix.org).
 
 ## Without Helm
 
