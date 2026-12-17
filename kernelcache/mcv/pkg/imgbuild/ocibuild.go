@@ -143,7 +143,8 @@ func (b *ociBuilder) createImageWithResult(imageName, cacheDir string, includedD
 	defer CleanupDirs(workDir)
 
 	snapshot := filepath.Join(workDir, "snapshot")
-	if err := snapshotOCICacheDirectories(ctx, cacheDir, snapshot, includedDirectories, excludedDirectories); err != nil {
+	unsettled, err := snapshotOCICacheDirectories(ctx, cacheDir, snapshot, includedDirectories, excludedDirectories)
+	if err != nil {
 		return nil, fmt.Errorf("snapshot cache: %w", err)
 	}
 	prep, err := prepareBuildContextAt(filepath.Join(workDir, "build"), snapshot)
@@ -177,48 +178,70 @@ func (b *ociBuilder) createImageWithResult(imageName, cacheDir string, includedD
 		ImageReference: imageReference,
 		CacheSizeBytes: cacheSizeBytes,
 		CompletedAt:    time.Now().UTC(),
+		Message:        unsettledMessage(unsettled),
 	}, nil
 }
 
 // Snapshot before detection so metadata readers only see private, regular files.
-func snapshotOCICache(ctx context.Context, source, destination string) error {
+func snapshotOCICache(ctx context.Context, source, destination string) ([]string, error) {
 	return snapshotOCICacheDirectories(ctx, source, destination, nil, nil)
 }
 
-func snapshotOCICacheDirectories(ctx context.Context, source, destination string, includedDirectories, excludedDirectories []string) error {
+// settleAttempts is how often a file that changed while it was copied is copied again.
+const settleAttempts = 6
+
+// settle gives the runtime time to finish the files that it writes to.
+var settle = func(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(10 * time.Second):
+		return nil
+	}
+}
+
+// cacheFile is a file to copy: its path below a root that confines it, and below the cache.
+type cacheFile struct {
+	root     *os.Root
+	path     string
+	relative string
+}
+
+// snapshotOCICacheDirectories copies a cache, and returns the files that it left out because the
+// runtime never stopped writing to them.
+func snapshotOCICacheDirectories(ctx context.Context, source, destination string, includedDirectories, excludedDirectories []string) ([]string, error) {
 	included, err := normalizeCacheDirectories(includedDirectories, "included")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	excluded, err := normalizeCacheDirectories(excludedDirectories, "excluded")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	root, err := os.OpenRoot(source)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer root.Close()
 	var linkRoot *os.Root
 	linkPath := os.Getenv("MCV_CACHE_LINK_ROOT")
 	if linkPath != "" {
 		if !filepath.IsAbs(linkPath) || filepath.Clean(linkPath) == "/" {
-			return errors.New("MCV_CACHE_LINK_ROOT must name an absolute cache directory")
+			return nil, errors.New("MCV_CACHE_LINK_ROOT must name an absolute cache directory")
 		}
 		linkRoot, err = os.OpenRoot(linkPath)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		defer linkRoot.Close()
 	}
-	return fs.WalkDir(root.FS(), ".", func(relative string, entry fs.DirEntry, walkErr error) error {
+	var skipped skippedEntries
+	defer skipped.logRest()
+	var changing []cacheFile
+	err = fs.WalkDir(root.FS(), ".", func(relative string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			if relative != "." && entry != nil && entry.IsDir() && errors.Is(walkErr, fs.ErrPermission) {
-				// The snapshot leaves these out as well, so the delta stays consistent.
-				logging.Warnf("Skipping cache directory the capture cannot read: %s", relative)
-				return filepath.SkipDir
-			}
-			return walkErr
+			// The snapshot leaves out the same directories, so the delta stays consistent.
+			return cachesnapshot.SkipDirectory(relative, entry, walkErr)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -226,72 +249,142 @@ func snapshotOCICacheDirectories(ctx context.Context, source, destination string
 		if entry.IsDir() && excludedDirectory(relative, excluded) {
 			return filepath.SkipDir
 		}
-		if strings.HasPrefix(entry.Name(), ".wh.") {
-			return fmt.Errorf("OCI whiteout name is not allowed: %s", relative)
-		}
 		if entry.IsDir() && !includedDirectory(relative, included) {
 			return filepath.SkipDir
 		}
 		if !entry.IsDir() && !includedFile(relative, included) {
 			return nil
 		}
-		target := filepath.Join(destination, filepath.FromSlash(relative))
-		if entry.IsDir() {
-			return os.MkdirAll(target, 0o700)
-		}
-		fileRoot, filePath := root, filepath.FromSlash(relative)
-		if entry.Type()&os.ModeSymlink != 0 && linkRoot != nil {
-			link, err := root.Readlink(filePath)
+		file := cacheFile{root: root, path: filepath.FromSlash(relative), relative: relative}
+		reason := cachesnapshot.LeftOut(entry)
+		if linkRoot != nil && entry.Type()&os.ModeSymlink != 0 && !strings.HasPrefix(entry.Name(), ".wh.") {
+			link, err := root.Readlink(file.path)
 			if err != nil {
 				return err
 			}
-			if !filepath.IsAbs(link) {
-				return fmt.Errorf("cache link must be absolute: %s", relative)
+			target, err := filepath.Rel(linkPath, link)
+			if filepath.IsAbs(link) && err == nil && filepath.IsLocal(target) {
+				file.root, file.path, reason = linkRoot, target, ""
 			}
-			filePath, err = filepath.Rel(linkPath, link)
-			if err != nil || !filepath.IsLocal(filePath) {
-				return fmt.Errorf("cache link is outside the allowed root: %s", relative)
-			}
-			fileRoot = linkRoot
-		} else if !entry.Type().IsRegular() {
-			return fmt.Errorf("cache entry must be a regular file or directory: %s", relative)
 		}
-		// Root confines path resolution; flags reject a swapped symlink or FIFO.
-		src, err := fileRoot.OpenFile(filePath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-		if errors.Is(err, fs.ErrPermission) {
-			// The snapshot leaves these out as well, so the delta stays consistent.
-			logging.Warnf("Skipping cache file the capture cannot read: %s", relative)
+		if reason != "" {
+			skipped.add(relative, reason)
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		if err != nil {
-			return err
+		if entry.IsDir() {
+			return os.MkdirAll(filepath.Join(destination, file.path), 0o700)
 		}
-		defer src.Close()
-		info, err := src.Stat()
-		if err != nil {
-			return err
+		changed, err := copyCacheFile(file, destination)
+		if changed {
+			changing = append(changing, file)
 		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("cache entry changed to a special file: %s", relative)
-		}
-		dst, err := os.OpenFile(filepath.Clean(target), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return err
-		}
-		_, copyErr := io.CopyN(dst, src, info.Size())
-		closeErr := dst.Close()
-		if err := errors.Join(copyErr, closeErr); err != nil {
-			return err
-		}
-		after, err := src.Stat()
-		if err != nil {
-			return err
-		}
-		if info.Size() != after.Size() || !info.ModTime().Equal(after.ModTime()) {
-			return fmt.Errorf("cache file changed during capture; retry after writes settle: %s", relative)
-		}
-		return nil
+		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	for attempt := 0; attempt < settleAttempts && len(changing) > 0; attempt++ {
+		logging.Infof("Waiting for the runtime to finish %d cache files, such as %s", len(changing), changing[0].relative)
+		if err := settle(ctx); err != nil {
+			return nil, err
+		}
+		var unfinished []cacheFile
+		for _, file := range changing {
+			changed, err := copyCacheFile(file, destination)
+			if err != nil {
+				return nil, err
+			}
+			if changed {
+				unfinished = append(unfinished, file)
+			}
+		}
+		changing = unfinished
+	}
+	unsettled := make([]string, 0, len(changing))
+	for _, file := range changing {
+		skipped.add(file.relative, "the runtime keeps writing to it")
+		unsettled = append(unsettled, file.relative)
+	}
+	return unsettled, nil
+}
+
+// copyCacheFile copies a file below the destination. It reports a file that the runtime wrote to
+// meanwhile, and leaves no copy of it.
+func copyCacheFile(file cacheFile, destination string) (changed bool, err error) {
+	// Root confines path resolution; flags reject a swapped symlink or FIFO.
+	src, err := file.root.OpenFile(file.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		// The snapshot leaves these out as well, so the delta stays consistent.
+		logging.Warnf("Skipping cache file the capture cannot read: %s", file.relative)
+		return false, nil
+	case errors.Is(err, fs.ErrNotExist):
+		// The runtime deleted it since its directory was listed.
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	defer src.Close()
+	before, err := src.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !before.Mode().IsRegular() {
+		return true, nil
+	}
+	target := filepath.Join(destination, filepath.FromSlash(file.relative))
+	dst, err := os.OpenFile(filepath.Clean(target), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return false, err
+	}
+	copied, copyErr := io.Copy(dst, io.LimitReader(src, before.Size()))
+	if err := errors.Join(copyErr, dst.Close()); err != nil {
+		return false, err
+	}
+	after, err := src.Stat()
+	if err != nil {
+		return false, err
+	}
+	if copied != before.Size() || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+		return true, os.Remove(target)
+	}
+	return false, nil
+}
+
+// skippedEntries logs what the image leaves out. A cache can hold thousands of such entries, so it
+// names the first ones and counts the rest.
+type skippedEntries struct{ count int }
+
+const maxLoggedSkippedEntries = 20
+
+func (s *skippedEntries) add(relative, reason string) {
+	s.count++
+	if s.count <= maxLoggedSkippedEntries {
+		logging.Warnf("Left out of the cache image: %s: %s", relative, reason)
+	}
+}
+
+func (s *skippedEntries) logRest() {
+	if rest := s.count - maxLoggedSkippedEntries; rest > 0 {
+		logging.Warnf("Left out of the cache image: %d more entries", rest)
+	}
+}
+
+// unsettledMessage names the files that the runtime never stopped writing to, for the result.
+func unsettledMessage(unsettled []string) string {
+	const named = 3
+	switch {
+	case len(unsettled) == 0:
+		return ""
+	case len(unsettled) > named:
+		return fmt.Sprintf("the cache image leaves out files that the runtime kept writing to: %s and %d more",
+			strings.Join(unsettled[:named], ", "), len(unsettled)-named)
+	}
+	return "the cache image leaves out files that the runtime kept writing to: " + strings.Join(unsettled, ", ")
 }
 
 func normalizeCacheDirectories(directories []string, kind string) ([]string, error) {

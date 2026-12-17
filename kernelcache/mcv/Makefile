@@ -110,6 +110,7 @@ test:
 	@echo "******     testing     ******"
 	@echo
 	go test github.com/talt5/localmodelcache/kernelcache/mcv/...
+	python3 -m unittest capture_entrypoint_test
 
 ##@ Installation
 .PHONY: install

@@ -21,6 +21,7 @@ import "time"
 const (
 	CreateStateSucceeded = "Succeeded"
 	CreateStateUnchanged = "Unchanged"
+	CreateStateFailed    = "Failed"
 )
 
 // CreateResult contains the facts produced by an OCI capture.
@@ -29,6 +30,8 @@ type CreateResult struct {
 	ImageReference string    `json:"imageReference"`
 	CacheSizeBytes int64     `json:"cacheSizeBytes"`
 	CompletedAt    time.Time `json:"completedAt"`
+	// Message says why a capture failed, or what the image leaves out.
+	Message string `json:"message,omitempty"`
 }
 
 // ResultImageBuilder is implemented by builders that can return an immutable artifact reference.

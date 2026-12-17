@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/containers/buildah"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -138,7 +139,7 @@ func addFlags(cmd *cobra.Command, imageName, cacheDirName, logLevel, builder, re
 	cmd.Flags().BoolVar(noGPUFlag, "no-gpu", false, "Disable GPU detection and preflight checks (for testing)")
 	cmd.Flags().BoolVar(stubFlag, "stub", false, "Use mock/stub data for hardware info (for testing)")
 	cmd.Flags().StringVar(builder, "builder", "", "Builder: buildah, docker, or oci (creates and pushes directly to the registry)")
-	cmd.Flags().StringVar(resultPath, "result", "", "Write OCI create result as JSON to this file")
+	cmd.Flags().StringVar(resultPath, "result", "", "Write the result of --create as JSON to this file, or why --create or --snapshot failed")
 	cmd.Flags().StringVar(snapshotPath, "snapshot-file", cachesnapshot.DefaultPath, "Cache snapshot file path")
 	cmd.Flags().StringArrayVar(excludedDirectories, "exclude-dir", nil, "Directory below --dir to exclude from snapshot (repeatable)")
 	cmd.Flags().IntVarP(timeout, "timeout", "t", 10, "Timeout in minutes for hardware detection operations (0 = disable timeout)")
@@ -172,7 +173,7 @@ func handleRunCommand(imageName, cacheDirName, logLevel, builder, resultPath, sn
 		return
 	}
 	if snapshotFlag {
-		runSnapshot(cacheDirName, snapshotPath, excludedDirectories)
+		runSnapshot(cacheDirName, snapshotPath, resultPath, excludedDirectories)
 		return
 	}
 
@@ -268,15 +269,13 @@ func validateFlagCombinations(createFlag, extractFlag, snapshotFlag, gpuInfoFlag
 	return nil
 }
 
-func runSnapshot(cacheDir, snapshotPath string, excludedDirectories []string) {
+func runSnapshot(cacheDir, snapshotPath, resultPath string, excludedDirectories []string) {
 	document, err := cachesnapshot.CaptureRoots(snapshotRootOptions(cacheDir, excludedDirectories))
 	if err != nil {
-		logging.Errorf("Failed to capture cache directory snapshot: %v", err)
-		os.Exit(exitSnapshotError)
+		exitWithFailure(resultPath, "Failed to capture cache directory snapshot", err, exitSnapshotError)
 	}
 	if err := cachesnapshot.Write(snapshotPath, document); err != nil {
-		logging.Errorf("Failed to write cache directory snapshot: %v", err)
-		os.Exit(exitSnapshotError)
+		exitWithFailure(resultPath, "Failed to write cache directory snapshot", err, exitSnapshotError)
 	}
 	logging.Infof("Cache directory snapshot written to %s", snapshotPath)
 }
@@ -360,12 +359,10 @@ func runCreate(imageName, cacheDir, builder, resultPath, snapshotPath string, de
 	// Check if the cache directory exists
 	exists, err := utils.FilePathExists(cacheDir)
 	if err != nil {
-		logging.Errorf("Error checking cache file path: %v", err)
-		os.Exit(exitCreateError)
+		exitWithFailure(resultPath, "Error checking cache file path", err, exitCreateError)
 	}
 	if !exists {
-		logging.Errorf("Cache directory does not exist: %s", cacheDir)
-		os.Exit(exitCreateError)
+		exitWithFailure(resultPath, "Failed to create the OCI image", fmt.Errorf("cache directory does not exist: %s", cacheDir), exitCreateError)
 	}
 
 	// Initialize the image builder
@@ -378,8 +375,7 @@ func runCreate(imageName, cacheDir, builder, resultPath, snapshotPath string, de
 	}
 
 	if err != nil {
-		logging.Errorf("Failed to create builder: %v", err)
-		os.Exit(exitCreateError)
+		exitWithFailure(resultPath, "Failed to create builder", err, exitCreateError)
 	}
 	if deltaFromSnapshot {
 		runDeltaCreate(builderInstance, imageName, cacheDir, snapshotPath, resultPath)
@@ -402,8 +398,7 @@ func runCreate(imageName, cacheDir, builder, resultPath, snapshotPath string, de
 	}
 	result, err := resultBuilder.CreateImageWithResult(imageName, cacheDir)
 	if err != nil {
-		logging.Errorf("Failed to create the OCI image: %v", err)
-		os.Exit(exitCreateError)
+		exitWithFailure(resultPath, "Failed to create the OCI image", err, exitCreateError)
 	}
 	if err := writeCreateResult(resultPath, result); err != nil {
 		logging.Errorf("Failed to write OCI create result: %v", err)
@@ -420,11 +415,11 @@ func runDeltaCreate(builderInstance imgbuild.ImageBuilder, imageName, cacheDir, 
 	}
 	result, err := deltaBuilder.CreateDeltaImageWithResult(imageName, cacheDir, snapshotPath)
 	if err != nil {
-		logging.Errorf("Failed to create OCI cache image from snapshot delta: %v", err)
+		exitCode := exitDeltaError
 		if errors.Is(err, imgbuild.ErrNoKernels) {
-			os.Exit(exitNoKernels)
+			exitCode = exitNoKernels
 		}
-		os.Exit(exitDeltaError)
+		exitWithFailure(resultPath, "Failed to create OCI cache image from snapshot delta", err, exitCode)
 	}
 	if resultPath != "" {
 		if err := writeCreateResult(resultPath, result); err != nil {
@@ -437,6 +432,19 @@ func runDeltaCreate(builderInstance imgbuild.ImageBuilder, imageName, cacheDir, 
 		return
 	}
 	logging.Info("OCI cache image created successfully.")
+}
+
+// exitWithFailure logs why an action failed, writes it to the result file, which the capture
+// program reads, and ends the program.
+func exitWithFailure(resultPath, action string, err error, exitCode int) {
+	logging.Errorf("%s: %v", action, err)
+	if resultPath != "" {
+		failure := &imgbuild.CreateResult{State: imgbuild.CreateStateFailed, CompletedAt: time.Now().UTC(), Message: err.Error()}
+		if err := writeCreateResult(resultPath, failure); err != nil {
+			logging.Errorf("Failed to write the failure to the result file: %v", err)
+		}
+	}
+	os.Exit(exitCode)
 }
 
 func writeCreateResult(path string, result *imgbuild.CreateResult) error {

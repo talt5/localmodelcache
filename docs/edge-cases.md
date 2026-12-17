@@ -159,4 +159,6 @@ A `LocalModelNamespaceCache` with `pvcRef` reports in its `Ready` condition. The
 | The registry of the cache does not answer | The Pod starts without the kernel cache: the node would have to reach the registry before the Pod starts. Right after a node reboots, Pods skip it until the registry answers. |
 | The runtime compiles nothing into the cache path | The capture fails with `no compiled kernels found`. |
 | The runtime runs as root and writes files with mode `0600` | The capture leaves out the files it cannot read. |
+| The cache path holds links or sockets, or a log that the runtime keeps writing to | The capture leaves them out and packs the rest. |
+| `HF_HOME` is under the cache path | The capture leaves out the downloaded models. |
 | The Deployment is deleted | Its kernel caches stay, for the next Deployment with the same runtime and model. |

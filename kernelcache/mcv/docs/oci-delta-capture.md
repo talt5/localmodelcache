@@ -73,8 +73,11 @@ Pass `--result` to write a JSON result after image creation:
 }
 ```
 
-The `state` is either `Succeeded` or `Unchanged`. `imageReference` is the
-immutable digest reference for a pushed image and is empty for `Unchanged`.
+The `state` is `Succeeded`, `Unchanged` or `Failed`. `imageReference` is the
+immutable digest reference for a pushed image and is empty otherwise. `message`
+says why the creation failed, or which files a pushed image leaves out because
+the runtime never stopped writing to them. `--snapshot` writes the file only when
+it fails.
 
 ## Registry access
 
@@ -88,9 +91,17 @@ When no explicit credential is configured, MCV uses the default registry keychai
 
 Credentials are checked against the target registry before a request is sent.
 
-## Cache links
+## Entries that are left out
 
-The OCI staging path can resolve absolute cache symlinks when `MCV_CACHE_LINK_ROOT` is set. The link target must remain inside that allowed root. Links outside the root and unsupported special files are rejected.
+The snapshot and the image leave out, with a warning in the log of `--create`:
+
+- symbolic links, sockets, pipes and devices
+- names that start with `.wh.`, which image layers reserve
+- the directories of Hugging Face's cache (`huggingface`, `models--*`, `datasets--*`, `spaces--*`), which hold downloads and not kernels
+- files and directories that MCV cannot read
+- files that the runtime is still writing to after a minute
+
+The OCI staging path can resolve absolute cache symlinks when `MCV_CACHE_LINK_ROOT` is set. The link target must remain inside that allowed root. Links outside the root are left out.
 
 ## Snapshot compatibility
 

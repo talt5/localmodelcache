@@ -18,6 +18,7 @@ package imgbuild
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -26,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -41,23 +43,169 @@ import (
 
 const testCacheHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-// Rejects symlinks, FIFOs, and OCI whiteouts during cache snapshotting.
-func TestOCISnapshotRejectsUnsafeEntries(t *testing.T) {
-	for _, kind := range []string{"symlink", "fifo", "whiteout"} {
-		t.Run(kind, func(t *testing.T) {
-			source := t.TempDir()
-			switch kind {
-			case "symlink":
-				secret := filepath.Join(t.TempDir(), "secret")
-				require.NoError(t, os.WriteFile(secret, []byte("private"), 0o600))
-				require.NoError(t, os.Symlink(secret, filepath.Join(source, "cache")))
-			case "fifo":
-				require.NoError(t, syscall.Mkfifo(filepath.Join(source, "pipe"), 0o600))
-			case "whiteout":
-				require.NoError(t, os.WriteFile(filepath.Join(source, ".wh.cache"), nil, 0o600))
+func copyCache(source, destination string) error {
+	_, err := snapshotOCICache(context.Background(), source, destination)
+	return err
+}
+
+// Leaves out symlinks, FIFOs, OCI whiteouts and downloaded models, and packs the kernels next to them.
+func TestOCISnapshotLeavesOutWhatAnImageCannotHold(t *testing.T) {
+	secret := filepath.Join(t.TempDir(), "secret")
+	require.NoError(t, os.WriteFile(secret, []byte("private"), 0o600))
+	for name, test := range map[string]struct {
+		entry  string
+		create func(path string) error
+	}{
+		"symlink to a file outside the cache": {"cache", func(path string) error { return os.Symlink(secret, path) }},
+		"symlink to a directory":              {"latest", func(path string) error { return os.Symlink(filepath.Dir(secret), path) }},
+		"fifo":                                {"pipe", func(path string) error { return syscall.Mkfifo(path, 0o600) }},
+		"whiteout":                            {".wh.cache", func(path string) error { return os.WriteFile(path, nil, 0o600) }},
+		"model":                               {"models--org--name", func(path string) error { return os.MkdirAll(filepath.Join(path, "blobs"), 0o700) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source, destination := t.TempDir(), filepath.Join(t.TempDir(), "snapshot")
+			for _, directory := range []string{".", "torch_compile_cache"} {
+				require.NoError(t, os.MkdirAll(filepath.Join(source, directory), 0o700))
+				require.NoError(t, test.create(filepath.Join(source, directory, test.entry)))
+				require.NoError(t, os.WriteFile(filepath.Join(source, directory, "kernel.bin"), []byte("kernel"), 0o600))
 			}
-			require.Error(t, snapshotOCICache(context.Background(), source, filepath.Join(t.TempDir(), "snapshot")))
+
+			unsettled, err := snapshotOCICache(context.Background(), source, destination)
+			require.NoError(t, err)
+			require.Empty(t, unsettled)
+			for _, directory := range []string{".", "torch_compile_cache"} {
+				require.FileExists(t, filepath.Join(destination, directory, "kernel.bin"))
+				_, err := os.Lstat(filepath.Join(destination, directory, test.entry))
+				require.ErrorIs(t, err, os.ErrNotExist)
+			}
 		})
+	}
+}
+
+// writeUntilStopped appends to a file without a pause, until the returned function is called. The
+// file is large enough that a copy of it takes longer than a write.
+func writeUntilStopped(t *testing.T, path string) (stop func()) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, make([]byte, 32<<20), 0o600))
+	file, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY|os.O_APPEND, 0o600)
+	require.NoError(t, err)
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				_, _ = file.WriteString("x")
+			}
+		}
+	}()
+	stop = sync.OnceFunc(func() {
+		close(done)
+		<-stopped
+		_ = file.Close()
+	})
+	t.Cleanup(stop)
+	return stop
+}
+
+// replaceSettle runs a function instead of the pause before files are copied again.
+func replaceSettle(t *testing.T, replacement func(context.Context) error) {
+	t.Helper()
+	original := settle
+	settle = replacement
+	t.Cleanup(func() { settle = original })
+}
+
+// Copies a file again that the runtime wrote to, once it is complete.
+func TestOCISnapshotWaitsForAFileThatChanges(t *testing.T) {
+	source := t.TempDir()
+	kernel := filepath.Join(source, "kernel.bin")
+	stop := writeUntilStopped(t, kernel)
+	pauses := 0
+	replaceSettle(t, func(context.Context) error {
+		pauses++
+		if pauses == 2 {
+			stop()
+		}
+		return nil
+	})
+
+	destination := filepath.Join(t.TempDir(), "snapshot")
+	unsettled, err := snapshotOCICache(context.Background(), source, destination)
+	require.NoError(t, err)
+	require.Empty(t, unsettled)
+	require.Equal(t, 2, pauses)
+	expected, err := os.ReadFile(filepath.Clean(kernel))
+	require.NoError(t, err)
+	packed, err := os.ReadFile(filepath.Clean(filepath.Join(destination, "kernel.bin")))
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(expected, packed), "packed %d bytes of %d", len(packed), len(expected))
+}
+
+// Gives up on a file that never settles, names it, and packs the rest.
+func TestOCISnapshotLeavesOutAFileThatNeverSettles(t *testing.T) {
+	source := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(source, "kernel.bin"), []byte("kernel"), 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(source, "logs"), 0o700))
+	writeUntilStopped(t, filepath.Join(source, "logs", "runtime"))
+	pauses := 0
+	replaceSettle(t, func(context.Context) error { pauses++; return nil })
+
+	destination := filepath.Join(t.TempDir(), "snapshot")
+	unsettled, err := snapshotOCICache(context.Background(), source, destination)
+	require.NoError(t, err)
+	require.Equal(t, []string{"logs/runtime"}, unsettled)
+	require.Equal(t, settleAttempts, pauses)
+	require.FileExists(t, filepath.Join(destination, "kernel.bin"))
+	require.NoFileExists(t, filepath.Join(destination, "logs", "runtime"))
+}
+
+// Drops a file that the runtime deletes while the capture waits for it.
+func TestOCISnapshotDropsAFileThatGoes(t *testing.T) {
+	source := t.TempDir()
+	temporary := filepath.Join(source, "temporary")
+	stop := writeUntilStopped(t, temporary)
+	replaceSettle(t, func(context.Context) error {
+		stop()
+		return os.Remove(temporary)
+	})
+
+	destination := filepath.Join(t.TempDir(), "snapshot")
+	unsettled, err := snapshotOCICache(context.Background(), source, destination)
+	require.NoError(t, err)
+	require.Empty(t, unsettled)
+	require.NoFileExists(t, filepath.Join(destination, "temporary"))
+}
+
+// A runtime creates and deletes temporary files while the capture copies its cache.
+func TestOCISnapshotSurvivesARuntimeThatWrites(t *testing.T) {
+	source := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(source, "kernel.bin"), []byte("kernel"), 0o600))
+	replaceSettle(t, func(context.Context) error { return nil })
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		temporary := filepath.Join(source, "tmp")
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				_ = os.MkdirAll(filepath.Join(temporary, "a", "b"), 0o700)
+				_ = os.WriteFile(filepath.Join(temporary, "a", "b", "file"), []byte("x"), 0o600)
+				_ = os.RemoveAll(temporary)
+			}
+		}
+	}()
+	defer func() { close(done); <-stopped }()
+
+	for range 100 {
+		destination := filepath.Join(t.TempDir(), "snapshot")
+		_, err := snapshotOCICache(context.Background(), source, destination)
+		require.NoError(t, err)
+		require.FileExists(t, filepath.Join(destination, "kernel.bin"))
 	}
 }
 
@@ -70,14 +218,21 @@ func TestOCISnapshotCacheLinks(t *testing.T) {
 	source := t.TempDir()
 	require.NoError(t, os.Symlink(cacheFile, filepath.Join(source, "kernel.bin")))
 	destination := filepath.Join(t.TempDir(), "snapshot")
-	require.NoError(t, snapshotOCICache(context.Background(), source, destination))
+	require.NoError(t, copyCache(source, destination))
 	data, err := os.ReadFile(filepath.Join(destination, "kernel.bin")) // #nosec G304 -- destination is a test temporary directory
 	require.NoError(t, err)
 	require.Equal(t, "cached", string(data))
 	outside := filepath.Join(t.TempDir(), "credential")
 	require.NoError(t, os.WriteFile(outside, []byte("private"), 0o600))
 	require.NoError(t, os.Symlink(outside, filepath.Join(source, "escape")))
-	require.Error(t, snapshotOCICache(context.Background(), source, filepath.Join(t.TempDir(), "snapshot")))
+	require.NoError(t, os.Symlink("kernel.bin", filepath.Join(source, "relative")))
+	require.NoError(t, os.Symlink(cacheFile, filepath.Join(source, ".wh.kernel.bin")))
+	destination = filepath.Join(t.TempDir(), "snapshot")
+	require.NoError(t, copyCache(source, destination))
+	require.FileExists(t, filepath.Join(destination, "kernel.bin"))
+	for _, name := range []string{"escape", "relative", ".wh.kernel.bin"} {
+		require.NoFileExists(t, filepath.Join(destination, name))
+	}
 }
 
 // Includes the selected directory tree and excludes all other cache content.
@@ -91,9 +246,10 @@ func TestOCISnapshotSelectedTrees(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "unrelated", "other.bin"), []byte("other"), 0o600))
 
 	destination := filepath.Join(t.TempDir(), "snapshot")
-	require.NoError(t, snapshotOCICacheDirectories(
+	_, err := snapshotOCICacheDirectories(
 		context.Background(), source, destination, []string{"torch_compile_cache/new-hash"}, nil,
-	))
+	)
+	require.NoError(t, err)
 
 	data, err := os.ReadFile(filepath.Join(destination, "torch_compile_cache", "new-hash", "kernel.bin")) // #nosec G304 -- destination is a test temporary directory
 	require.NoError(t, err)
@@ -115,9 +271,10 @@ func TestOCISnapshotExcludedTrees(t *testing.T) {
 	require.NoError(t, os.Symlink(outside, filepath.Join(source, "dummy_cache", "escape")))
 
 	destination := filepath.Join(t.TempDir(), "snapshot")
-	require.NoError(t, snapshotOCICacheDirectories(
+	_, err := snapshotOCICacheDirectories(
 		context.Background(), source, destination, nil, []string{"dummy_cache"},
-	))
+	)
+	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(destination, "included", "kernel.bin"))
 	require.NoDirExists(t, filepath.Join(destination, "dummy_cache"))
 }
@@ -164,6 +321,41 @@ func TestCreateDeltaImageModifiedFile(t *testing.T) {
 	files := readLayerFiles(t, image)
 	require.Equal(t, "after", files["io.vllm.cache/torch_compile_cache/torch_aot_compile/"+testCacheHash+"/rank_0_0/model"])
 	require.NotContains(t, files, "io.vllm.cache/torch_compile_cache/unrelated/other.bin")
+}
+
+// Packs the kernels of a runtime that never stops writing to its log, and names the log.
+func TestCreateDeltaImageNamesTheFilesThatItLeavesOut(t *testing.T) {
+	ctx := context.Background()
+	cacheDir := t.TempDir()
+	document, err := cachesnapshot.Capture([]string{cacheDir})
+	require.NoError(t, err)
+	snapshotPath := writeSnapshotFile(t, document)
+	directory := "torch_compile_cache/torch_aot_compile/" + testCacheHash + "/rank_0_0"
+	require.NoError(t, os.MkdirAll(filepath.Join(cacheDir, directory), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(cacheDir, directory, "model"), []byte("kernel"), 0o600))
+	writeUntilStopped(t, filepath.Join(cacheDir, directory, "runtime.log"))
+	replaceSettle(t, func(context.Context) error { return nil })
+
+	result, err := (&ociBuilder{}).CreateDeltaImageWithResult(newTestRegistry(t)+"/cache:log", cacheDir, snapshotPath)
+	require.NoError(t, err)
+	require.Equal(t, CreateStateSucceeded, result.State)
+	require.Contains(t, result.Message, directory+"/runtime.log")
+
+	ref, err := name.NewDigest(result.ImageReference, name.Insecure)
+	require.NoError(t, err)
+	image, err := remote.Image(ref, remote.WithContext(ctx))
+	require.NoError(t, err)
+	files := readLayerFiles(t, image)
+	require.Equal(t, "kernel", files["io.vllm.cache/"+directory+"/model"])
+	require.NotContains(t, files, "io.vllm.cache/"+directory+"/runtime.log")
+}
+
+func TestUnsettledMessage(t *testing.T) {
+	require.Empty(t, unsettledMessage(nil))
+	require.Equal(t, "the cache image leaves out files that the runtime kept writing to: a, b, c",
+		unsettledMessage([]string{"a", "b", "c"}))
+	require.Equal(t, "the cache image leaves out files that the runtime kept writing to: a, b, c and 2 more",
+		unsettledMessage([]string{"a", "b", "c", "d", "e"}))
 }
 
 // Creates a full image when a file deletion cannot be represented by a delta layer.
@@ -297,7 +489,7 @@ func TestPackageOCIImageRegistry(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "kernel.bin"), []byte("compiled-cache"), 0o600))
 	workDir := t.TempDir()
 	cacheDir := filepath.Join(workDir, "cache")
-	require.NoError(t, snapshotOCICache(ctx, source, cacheDir))
+	require.NoError(t, copyCache(source, cacheDir))
 	manifestDir := filepath.Join(workDir, "manifest")
 	require.NoError(t, os.Mkdir(manifestDir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(manifestDir, "manifest.json"), []byte(`{"vllm":[]}`), 0o600))
@@ -416,7 +608,7 @@ func TestOCISnapshotSkipsUnreadableFiles(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "torch_compile_cache", "hash", "kernel.bin"), []byte("kernel"), 0o600))
 
 	destination := filepath.Join(t.TempDir(), "snapshot")
-	require.NoError(t, snapshotOCICache(context.Background(), source, destination))
+	require.NoError(t, copyCache(source, destination))
 	require.FileExists(t, filepath.Join(destination, "torch_compile_cache", "hash", "kernel.bin"))
 	require.DirExists(t, filepath.Join(destination, "modelinfos"))
 	require.NoFileExists(t, filepath.Join(destination, "modelinfos", "model.json"))
