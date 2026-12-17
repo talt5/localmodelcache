@@ -328,7 +328,7 @@ func (r *KernelCacheCaptureReconciler) capturePodSourceRequests(_ context.Contex
 	if !ok {
 		return nil
 	}
-	deploymentName := pod.Labels[constants.KernelCacheWorkloadLabelKey]
+	deploymentName := workload.RecordedDeployment(pod)
 	if deploymentName == "" {
 		return nil
 	}
@@ -820,7 +820,7 @@ func (r *KernelCacheCaptureReconciler) capturePod(ctx context.Context, capture *
 	if pod.DeletionTimestamp != nil {
 		return nil, nil
 	}
-	if pod.Labels[constants.KernelCacheWorkloadLabelKey] != capture.Spec.SourceRef.Name {
+	if workload.RecordedDeployment(pod) != capture.Spec.SourceRef.Name {
 		return nil, errors.New("capture Pod does not belong to sourceRef")
 	}
 	reader := r.Reader

@@ -50,6 +50,9 @@ var (
 	// KernelCacheWorkloadLabelKey is set by the kernel cache webhook to the name of the
 	// Deployment that owns an opted-in Pod. Controllers map Pods to their workload through it.
 	KernelCacheWorkloadLabelKey = APIGroupName + "/kernelcache-workload"
+	// KernelCacheWorkloadAnnotationKey has the name when it is too long for the label, which then
+	// holds its hash. Package workload reads and writes both.
+	KernelCacheWorkloadAnnotationKey = "internal." + APIGroupName + "/kernelcache-workload"
 )
 
 // KernelCacheWorkloadKind is the kind of workload kernel caches are captured from and mounted
@@ -150,17 +153,25 @@ func KernelCacheCaptureRevisionName(sourceName, revisionID, gpuModel string) str
 	if available <= 0 {
 		return ""
 	}
-	if len(sourceName) <= available {
-		return sourceName + suffix
+	if short := shortName(sourceName, available); short != "" {
+		return short + suffix
 	}
+	return ""
+}
 
-	digest := sha256.Sum256([]byte(sourceName))
+// shortName returns the name, or its start and a digest of it when it is longer than the limit. It
+// returns "" when the limit leaves no room for both.
+func shortName(name string, limit int) string {
+	if len(name) <= limit {
+		return name
+	}
+	digest := sha256.Sum256([]byte(name))
 	digestText := fmt.Sprintf("-%x", digest[:6])
-	keep := available - len(digestText)
+	keep := limit - len(digestText)
 	if keep < 1 {
 		return ""
 	}
-	return strings.TrimRight(sourceName[:keep], "-.") + digestText + suffix
+	return strings.TrimRight(name[:keep], "-.") + digestText
 }
 
 // KernelCacheUsageRefs returns the caches, as namespace/name, that the webhook mounted into a Pod
@@ -173,9 +184,11 @@ func KernelCacheUsageRefs(annotations map[string]string) []string {
 	return strings.Split(value, ",")
 }
 
-// KernelCacheTargetImage returns the OCI image reference for the captures of a revision.
+// KernelCacheTargetImage returns the OCI image reference for the captures of a revision. Clients
+// refuse a registry and repository of more than 255 characters, so it shortens a long workload name.
 func KernelCacheTargetImage(registry, namespace, workloadName, captureID string) string {
-	return fmt.Sprintf("%s/%s/kernel-cache-%s:%s", strings.TrimSuffix(registry, "/"), namespace, workloadName, captureID)
+	const maxWorkloadNameLength = 63
+	return fmt.Sprintf("%s/%s/kernel-cache-%s:%s", strings.TrimSuffix(registry, "/"), namespace, shortName(workloadName, maxWorkloadNameLength), captureID)
 }
 
 // KernelCacheGPUTargetImage returns the target image for one GPU model. Its tag names the model,

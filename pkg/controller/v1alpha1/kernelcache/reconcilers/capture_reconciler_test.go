@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/stretchr/testify/require"
 
@@ -47,6 +48,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registryauth"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/reporter"
 	kernelcachetypes "github.com/talt5/localmodelcache/pkg/kernelcache/types"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
 
 func TestCapturePodPredicate(t *testing.T) {
@@ -1001,4 +1003,35 @@ func TestCaptureSigningSecurityConfigUsesControllerNamespace(t *testing.T) {
 
 	securityConfig := captureSigningSecurityConfig(config)
 	require.Equal(t, constants.SystemNamespace+"/kernelcache-signer", securityConfig.Cert.SigningSecret)
+}
+
+// A label cannot hold the name of every Deployment, so the Pod says in an annotation which one a
+// hashed label means.
+func TestCapturePodOfADeploymentWithALongName(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	long := strings.Repeat("a", 60) + "." + strings.Repeat("b", 192)
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: "team"}}
+	workload.RecordDeployment(pod, long)
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).Build()
+	reconciler := &KernelCacheCaptureReconciler{Client: k8sClient}
+
+	require.True(t, capturePodPredicate().Create(event.CreateEvent{Object: pod}))
+	require.Equal(t, []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: "team", Name: long}}},
+		reconciler.capturePodSourceRequests(t.Context(), pod))
+
+	capture := &v1alpha1.KernelCacheCapture{
+		ObjectMeta: metav1.ObjectMeta{Name: "capture", Namespace: "team"},
+		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
+			Kind: constants.KernelCacheWorkloadKind, Name: long,
+		}},
+	}
+	result := map[string]string{runtimeResultSourcePodNameKey: pod.Name}
+	found, err := reconciler.capturePod(t.Context(), capture, result)
+	require.NoError(t, err)
+	require.Equal(t, pod.Name, found.Name)
+
+	capture.Spec.SourceRef.Name = long[:252] + "c"
+	_, err = reconciler.capturePod(t.Context(), capture, result)
+	require.ErrorContains(t, err, "does not belong to sourceRef")
 }
