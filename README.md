@@ -80,7 +80,7 @@ For v0.6.0.
 | cert-manager | 1.x, one that supports your Kubernetes version | v1.17.0, which is in the air-gapped bundle |
 | Helm | 3 or later | 4.2 |
 | Registry for kernel cache images | Any OCI registry. It must allow deletion, unless `imagePolicy` is `retain` | Distribution (`registry:2`), the integrated registry of OpenShift |
-| Nodes | amd64 or arm64. The air-gapped bundle is for amd64 only | Both |
+| Nodes | amd64 or arm64, but amd64 only for the kernel cache and the air-gapped bundle | Both |
 | GPU for the kernel cache | NVIDIA, with a driver for the CUDA version of the runtime's image: 13.2 for vLLM 0.35.0, 13.0 for SGLang 1.0.0 | T4, L4 |
 
 Also not tested: several GPUs for one Pod, AMD and Intel GPUs, KAI Scheduler, OpenShift with several

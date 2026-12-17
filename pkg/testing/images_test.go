@@ -57,6 +57,25 @@ func TestChartImagesArePublished(t *testing.T) {
 	require.Equal(t, charted, names(`(?m)_IMG \?= ([\w-]+)$`, read("images.env")))
 }
 
+// TestImagesArePublishedForBothArchitectures fails when a workflow publishes an image for one
+// architecture only. The capture sidecar cannot start on a node of the other one, which keeps its
+// Pod from becoming ready.
+func TestImagesArePublishedForBothArchitectures(t *testing.T) {
+	workflows, err := filepath.Glob(filepath.Join("..", "..", ".github", "workflows", "*docker-publish*.yml"))
+	require.NoError(t, err)
+	require.NotEmpty(t, workflows)
+	for _, workflow := range workflows {
+		data, err := os.ReadFile(workflow) // #nosec G304 -- fixed paths in the repository
+		require.NoError(t, err)
+		// The trigger has the same name as the job.
+		push := strings.LastIndex(string(data), "\n  push:\n")
+		require.Positive(t, push, workflow)
+		for _, platform := range []string{"linux/amd64", "linux/arm64/v8"} {
+			require.Contains(t, string(data[push:]), platform, workflow)
+		}
+	}
+}
+
 // TestImagesNameTheirUserByNumber fails when an image names its user. The kubelet cannot tell that a
 // named user is not root, so it refuses to start the container in a Pod with runAsNonRoot, and a
 // capture sidecar that does not start keeps its Pod from becoming ready.
