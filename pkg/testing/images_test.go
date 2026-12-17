@@ -56,3 +56,32 @@ func TestChartImagesArePublished(t *testing.T) {
 	require.Equal(t, charted, names(`(?m)^  IMAGE_NAME: ([\w-]+)$`, published))
 	require.Equal(t, charted, names(`(?m)_IMG \?= ([\w-]+)$`, read("images.env")))
 }
+
+// TestImagesNameTheirUserByNumber fails when an image names its user. The kubelet cannot tell that a
+// named user is not root, so it refuses to start the container in a Pod with runAsNonRoot, and a
+// capture sidecar that does not start keeps its Pod from becoming ready.
+func TestImagesNameTheirUserByNumber(t *testing.T) {
+	dockerfiles := make([]string, 0, 8)
+	for _, pattern := range []string{"*Dockerfile", "python/*Dockerfile", "kernelcache/mcv/*Dockerfile"} {
+		found, err := filepath.Glob(filepath.Join("..", "..", pattern))
+		require.NoError(t, err)
+		dockerfiles = append(dockerfiles, found...)
+	}
+	stage := regexp.MustCompile(`(?m)^FROM .*$`)
+	user := regexp.MustCompile(`(?m)^USER (\S+)`)
+	checked := 0
+	for _, path := range dockerfiles {
+		data, err := os.ReadFile(path) // #nosec G304 -- fixed paths in the repository
+		require.NoError(t, err)
+		names := stage.FindAllString(string(data), -1)
+		for i, body := range stage.Split(string(data), -1)[1:] {
+			// A stage may become root to install something. The last user is the image's.
+			if users := user.FindAllStringSubmatch(body, -1); len(users) > 0 {
+				require.Regexp(t, `^[1-9]\d*$`, users[len(users)-1][1], "%s: %s", filepath.Base(path), names[i])
+				checked++
+			}
+		}
+	}
+	// The storage image and the five variants of the capture image.
+	require.GreaterOrEqual(t, checked, 6)
+}
