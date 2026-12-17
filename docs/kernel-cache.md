@@ -77,6 +77,20 @@ its compiled kernels by all of them. It loads only on the [GPU model](#gpu-model
 - The image must name a version tag or a digest. A Pod with a `latest` or untagged image is not
   captured, because no Pod could tell which image its cache was made with.
 
+## Settings of the runtime
+
+The capture takes what is in the cache path. vLLM on GPUs keeps its compiled models there without any
+setting. These variables of the runtime container bring in the other caches:
+
+| Runtime | Variables | Without them |
+| --- | --- | --- |
+| vLLM on NVIDIA GPUs | `CUDA_CACHE_PATH: /var/cache/vllm/nv` | The CUDA driver compiles its kernels again at every start. In a test of vLLM 0.35.0 with Qwen3-0.6B, a start from the kernel cache took 109 seconds without it and 53 with it. |
+| SGLang with `--enable-torch-compile` | `TORCHINDUCTOR_CACHE_DIR: /var/cache/vllm/inductor`, `TRITON_CACHE_DIR: /var/cache/vllm/triton` | Nothing is captured: SGLang compiles outside the cache path. The capture is `Unchanged` with `the runtime wrote nothing`. |
+| vLLM on CPUs | `TORCHINDUCTOR_CACHE_DIR: /var/cache/vllm/torch_compile_cache/inductor` | The capture fails with `NoKernels`: the CPU build compiles in `/tmp/torchinductor_<user>`. |
+| vLLM on CPUs, on OpenShift | `TRITON_CACHE_DIR: /var/cache/vllm/triton` as well | vLLM does not start, with or without the kernel cache, because `HOME` is `/`. |
+
+The variables are part of the cache's identity, so the next Pod captures once more after you set one.
+
 ## GPU models
 
 Compiled kernels only suit the GPU model they were compiled on. So each cache records its model, and a
@@ -150,14 +164,7 @@ within `mcvCaptureReadinessTimeoutSeconds` or its startup probe's time, is captu
 next Pod of the revision. The sidecar retries the push three times first.
 
 A runtime that compiles nothing into the cache path fails its capture with `NoKernels`, and the
-next Pods do not capture again. vLLM's CPU build keeps Inductor's cache in
-`/tmp/torchinductor_<user>`: to capture it, set `TORCHINDUCTOR_CACHE_DIR` under the cache path's
-`torch_compile_cache`, such as `/var/cache/vllm/torch_compile_cache/inductor`. On OpenShift, where
-`HOME` is `/`, also set `TRITON_CACHE_DIR`, such as `/var/cache/vllm/triton`. Without it, vLLM
-does not start, with or without the kernel cache.
-
-On GPUs, the CUDA driver compiles PTX again at every start, which takes about 10 seconds for vLLM.
-Set `CUDA_CACHE_PATH` under the cache path, such as `/var/cache/vllm/nv`, to capture that as well.
+next Pods do not capture again. See [Settings of the runtime](#settings-of-the-runtime).
 
 For a test registry without TLS, set `registry.insecure: true`. The container runtime of the
 nodes must allow the registry as well.
