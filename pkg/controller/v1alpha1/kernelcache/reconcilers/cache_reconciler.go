@@ -18,7 +18,6 @@ package reconcilers
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -55,14 +54,21 @@ const (
 	reasonConfigError                = "ConfigError"
 	reasonFeatureDisabled            = "FeatureDisabled"
 	reasonVerificationFailed         = "VerificationFailed"
+	reasonVerifierUnavailable        = "VerifierUnavailable"
+	reasonRegistryUnavailable        = "RegistryUnavailable"
 	reasonStorageError               = "StorageError"
 	reasonWaitingForPreparation      = "WaitingForPreparation"
 	reasonPreparing                  = "Preparing"
 	reasonCacheReady                 = "CacheReady"
 	reasonPreparationFailed          = "PreparationFailed"
 	runtimeImagePrefetchRequeueDelay = 3 * time.Second
-	// verificationRetryDelay is how soon a cache that could not be verified is tried again.
+	// verificationRetryDelay is how soon a cache is checked again when the check could not be made,
+	// usually because the registry is down. The rate limiter would back off to about 16 minutes,
+	// and the cache would stay unusable that long after the registry is back.
 	verificationRetryDelay = time.Minute
+	// failedVerificationRetryDelay is how soon a cache is checked again whose signature is missing
+	// or not trusted: somebody may have signed it since, or changed the trust bundle.
+	failedVerificationRetryDelay = 10 * time.Minute
 )
 
 func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -108,18 +114,16 @@ func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if !config.Enabled {
 		return ctrl.Result{}, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStatePending, 0, reasonFeatureDisabled, "kernel cache is disabled in "+constants.LocalModelConfigMapName, mountType)
 	}
-	verified, err := r.reconcileArtifactVerification(ctx, kernelCache, config)
+	verification, err := r.reconcileArtifactVerification(ctx, kernelCache, config)
 	if err != nil {
-		if statusErr := r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, 0, reasonVerificationFailed, err.Error(), mountType); statusErr != nil {
-			return ctrl.Result{}, errors.Join(statusErr, err)
-		}
-		// Usually the registry is unreachable. The rate limiter would back off to about 16
-		// minutes, and the cache would stay unusable that long after the registry is back.
-		r.Log.Error(err, "Unable to verify the KernelCache artifact", "kernelCache", client.ObjectKeyFromObject(kernelCache))
-		return ctrl.Result{RequeueAfter: verificationRetryDelay}, nil
+		return ctrl.Result{}, err
 	}
-	if !verified {
-		return ctrl.Result{}, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, 0, reasonVerificationFailed, "kernel cache artifact verification failed", mountType)
+	if !verificationPassed(verification) {
+		r.Log.Info("The KernelCache artifact is not verified", "kernelCache", client.ObjectKeyFromObject(kernelCache), "reason", verification.Reason, "message", verification.Message)
+		if err := r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, 0, verification.Reason, verification.Message, mountType); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: verificationRetryAfter(verification)}, nil
 	}
 
 	if err := r.reconcileKernelCacheUsage(ctx, kernelCache); err != nil {

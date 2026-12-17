@@ -18,9 +18,13 @@ package security_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	ggcrregistry "github.com/google/go-containerregistry/pkg/registry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -258,4 +262,61 @@ func TestCertVerify_ImageNotFound(t *testing.T) {
 	v := verifierTrusting(t, ca.CertPEM, "^spiffe://.*$")
 	_, err = v.Verify(context.Background(), types.VerifyRequest{ImageRef: ref.Name()})
 	assert.Error(t, err)
+}
+
+// cert-manager renews the CA, and the signer that the earlier certificate of the CA issued stays in
+// use until its own renewal. What it signs in between must verify.
+func TestCertVerify_SignerIssuedBeforeCARenewal(t *testing.T) {
+	issuer := fixture.NewCA(t)
+	otherCA := untrustedCA(t)
+	for _, tc := range []struct {
+		name     string
+		signerCA *fixture.TestCA
+		trusted  *fixture.TestCA
+		signer   bool
+		want     bool
+	}{
+		{name: "same key", signerCA: issuer, trusted: issuer.Renew(t), signer: true, want: true},
+		{name: "new key", signerCA: issuer, trusted: fixture.NewCA(t), signer: true, want: true},
+		{name: "a CA of another name is not trusted", signerCA: otherCA, trusted: issuer, signer: true},
+		{name: "no signer to read", signerCA: issuer, trusted: fixture.NewCA(t)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leafKey, leafPEM := tc.signerCA.IssueLeaf(t)
+			host := fixture.StartRegistry(t)
+			ref, digest := fixture.PushImage(t, host, "kc/renewed")
+			fixture.Sign(t, ref, digest, leafKey, leafPEM, tc.signerCA.CertPEM)
+
+			src := &fixture.FakeSecretSource{Secrets: map[string]map[string][]byte{"localmodelcache/ca": {"ca.crt": tc.trusted.CertPEM}}}
+			if tc.signer {
+				src.Secrets["localmodelcache/signer"] = fixture.SigningSecret(fixture.LeafKeyPEM(t, leafKey, true), leafPEM, tc.signerCA.CertPEM)
+			}
+			v, err := security.NewVerifier(context.Background(), types.SecurityConfig{Mode: types.ModeCert, Cert: types.CertConfig{
+				TrustBundle: "localmodelcache/ca", SubjectRegexp: "^spiffe://localmodelcache-test/.*$", SigningSecret: "localmodelcache/signer",
+			}}, src)
+			require.NoError(t, err)
+			res, err := v.Verify(context.Background(), types.VerifyRequest{ImageRef: ref.Name()})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, res.Verified, "reason: %s", res.Reason)
+		})
+	}
+}
+
+// A registry that does not give out the signature says nothing about the image.
+func TestCertVerify_UnreadableSignatureIsNotAFailedCheck(t *testing.T) {
+	ca := fixture.NewCA(t)
+	registry := ggcrregistry.New()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".sig") {
+			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
+		registry.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	ref, _ := fixture.PushImage(t, strings.TrimPrefix(srv.URL, "http://"), "kc/unreadable")
+
+	v := verifierTrusting(t, ca.CertPEM, "^spiffe://.*$")
+	_, err := v.Verify(context.Background(), types.VerifyRequest{ImageRef: ref.Name()})
+	require.Error(t, err)
 }

@@ -345,6 +345,7 @@ kubectl logs -n localmodelcache deployment/localmodelcache-controller-manager | 
 | The `KernelCacheCapture` is `Failed` with `CaptureFailed` | The registry did not take the image, or the runtime was not ready in time. The message says which | The next Pod of the revision captures again. To make one now, delete a Pod of the Deployment. |
 | The `KernelCacheCapture` is `Unchanged` with `the runtime wrote nothing` | The runtime does not keep its compile caches in the cache path | Point them there, as [Limits and cleanup](kernel-cache.md#limits-and-cleanup) shows. |
 | A `KernelCacheCapture` gets a `CaptureNotUsed` event, and the capture sidecar logs `reporter access was not granted` | The capture was not created by the controller for this revision | Delete it. The next Pod of the revision captures. |
+| The `KernelCacheCapture` is `Complete`, and its `Ready` condition says `SignerUnavailable`, `SigningFailed` or `RegistryUnavailable` | The image is in the registry, but the controller could not sign it, for example because cert-manager has not issued the Secret `kernelcache-signer` | Fix what the message names. The controller tries again every minute. |
 | A deleted `KernelCache` stays deleted, and the Pods start without a cache | The controller does not create it again from its capture | Delete the `KernelCacheCapture` as well, and the next Pod captures. |
 | A Pod gets a Normal `KernelCacheNotLoaded` event, `no kernel cache for <GPU>` | The caches that fit the Pod were made on other GPU models | Nothing: the Pod captures a cache for its GPU, and the next ones load it. See [GPU models](kernel-cache.md#gpu-models). |
 | A Pod gets a Warning `KernelCacheNotLoaded` event | The Pod's GPU model is not known, for example because its node has several models | See [GPU models](kernel-cache.md#gpu-models). |
@@ -366,7 +367,9 @@ kubectl describe kernelcache <cache> -n <namespace>
 | `NoMatchingNodes`, `NoReadyNodes` | No node of the group exists, or none is ready. |
 | `NoNodeWithGPUModel` | No ready node of the group has the GPU model of the cache, or the cache does not name its model and all the nodes have NVIDIA GPUs. The message says which. |
 | `ConfigError` | The `kernelcache` settings could not be read, or the mount type is not supported. |
-| `VerificationFailed` | The signature of its image could not be verified. |
+| `VerificationFailed` | Its image has no signature that the configured CA and `subjectRegexp` accept. The message says why, and the controller checks again every ten minutes. See [Signatures](kernel-cache.md#signatures). |
+| `RegistryUnavailable` | The controller could not read the image or its signature from the registry. The message says why, and the controller tries again every minute. |
+| `VerifierUnavailable` | The CA that signatures are checked with, `kernelcache.artifactSecurity.cert.trustBundle`, could not be read. The controller tries again every minute. |
 | `StorageError` | The controller could not start pulling its image onto the nodes, for example because the kernel cache job namespace is missing. The message says why. |
 | `WaitingForPreparation`, `Preparing` | The nodes are pulling its image. |
 | `PreparationFailed` | A node could not pull its image. |

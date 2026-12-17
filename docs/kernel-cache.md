@@ -115,6 +115,21 @@ In a cluster with several GPU models, a Pod pulls the cache image of each model 
 keeps an idle capture sidecar until each of them has a cache. A Pod whose `nodeSelector`, required node
 affinity or MIG request leaves one model gets that model's cache only.
 
+## Signatures
+
+By default (`kernelcache.artifactSecurity.mode: cert`) the controller signs each image that it
+captures, and Pods mount only images that passed its check. cert-manager issues the signing
+certificate, the Secret `kernelcache-signer` in the controller's namespace, and renews it and its CA.
+
+- A cache that passed the check once stays usable after the certificate expires or the CA is renewed,
+  since its image cannot change. To stop using a cache, delete it.
+- A signature passes its first check only while its certificate is valid, by default for 90 days. A
+  `KernelCache` that a backup brings back without its status, or that you create for an older image,
+  can therefore report `VerificationFailed`. Delete it and its `KernelCacheCapture`, and the next Pod
+  captures again.
+- When the registry does not answer or the signing Secret is missing, the controller signs and checks
+  again every minute.
+
 ## Limits and cleanup
 
 A Pod that cannot use or capture a cache starts without it, with an admission warning. Reasons

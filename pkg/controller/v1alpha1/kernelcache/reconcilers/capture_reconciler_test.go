@@ -883,33 +883,14 @@ func TestCaptureSigningIsSkippedInNoneMode(t *testing.T) {
 	reconciler := &KernelCacheCaptureReconciler{Client: k8sClient}
 	config := &kernelcacheconfig.KernelCacheConfig{ArtifactSecurity: kernelcacheconfig.KernelCacheArtifactSecurityConfig{Mode: string(kernelcachetypes.ModeDisabled)}}
 
-	require.NoError(t, reconciler.reconcileArtifactSigning(t.Context(), capture, config))
+	signAgain, err := reconciler.reconcileArtifactSigning(t.Context(), capture, config)
+	require.NoError(t, err)
+	require.False(t, signAgain)
 	updated := &v1alpha1.KernelCacheCapture{}
 	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), updated))
 	require.NotNil(t, updated.Status.Signing)
 	require.Equal(t, v1alpha1.KernelCacheArtifactSecurityStateSkipped, updated.Status.Signing.State)
 	require.True(t, isCaptureComplete(updated))
-}
-
-func TestCaptureSigningRejectsMissingProfileReference(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, v1alpha1.AddToScheme(scheme))
-	deployment := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "model", Namespace: "team"},
-	}
-	capture := completedUnsignedCapture("capture", deployment)
-	capture.Spec.Signing = &v1alpha1.KernelCacheSigningSpec{}
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(capture).WithStatusSubresource(capture).Build()
-	reconciler := &KernelCacheCaptureReconciler{Client: k8sClient}
-	config := &kernelcacheconfig.KernelCacheConfig{
-		ArtifactSecurity: kernelcacheconfig.KernelCacheArtifactSecurityConfig{Mode: string(kernelcachetypes.ModeCert)},
-	}
-
-	require.NoError(t, reconciler.reconcileArtifactSigning(t.Context(), capture, config))
-	updated := &v1alpha1.KernelCacheCapture{}
-	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), updated))
-	require.NotNil(t, updated.Status.Signing)
-	require.Equal(t, "SigningProfileNotFound", updated.Status.Signing.Reason)
 }
 
 func TestCleanupCaptureIdentitiesRevokesPodAccess(t *testing.T) {
@@ -989,7 +970,7 @@ func TestCleanupCaptureIdentitiesKeepsRegistryAccessForActiveCapture(t *testing.
 	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(secret), remaining))
 }
 
-func TestCaptureSigningSecurityConfigUsesControllerNamespace(t *testing.T) {
+func TestArtifactSecurityConfigUsesControllerNamespace(t *testing.T) {
 	config := &kernelcacheconfig.KernelCacheConfig{
 		ArtifactSecurity: kernelcacheconfig.KernelCacheArtifactSecurityConfig{
 			Mode: string(kernelcachetypes.ModeCert),
@@ -999,6 +980,6 @@ func TestCaptureSigningSecurityConfigUsesControllerNamespace(t *testing.T) {
 		},
 	}
 
-	securityConfig := captureSigningSecurityConfig(config)
+	securityConfig := artifactSecurityConfig(config)
 	require.Equal(t, constants.SystemNamespace+"/kernelcache-signer", securityConfig.Cert.SigningSecret)
 }

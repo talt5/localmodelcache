@@ -93,6 +93,10 @@ const (
 	runtimeInfoRuntimeEnvHashKey                 = cacheidentity.RuntimeEnvHashFactor
 )
 
+// signingRetryDelay is how soon a failed signing is tried again: the registry may be down, or
+// cert-manager may not have issued the signing certificate yet.
+const signingRetryDelay = time.Minute
+
 var errCaptureProducerGone = errors.New("capture producer Pod is no longer available")
 
 // KernelCacheCaptureReconciler processes capture results for Deployments that opt into the kernel cache.
@@ -122,6 +126,7 @@ func (r *KernelCacheCaptureReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if err := r.List(ctx, captures, client.InNamespace(deployment.Namespace)); err != nil {
 		return ctrl.Result{}, err
 	}
+	result := ctrl.Result{}
 	for i := range captures.Items {
 		if !captureReferencesDeployment(&captures.Items[i], deployment) {
 			continue
@@ -147,11 +152,15 @@ func (r *KernelCacheCaptureReconciler) Reconcile(ctx context.Context, req ctrl.R
 			}
 			continue
 		}
-		if err := r.reconcileArtifactSigning(ctx, current, kernelCacheConfig); err != nil {
+		signAgain, err := r.reconcileArtifactSigning(ctx, current, kernelCacheConfig)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
+		if signAgain {
+			result.RequeueAfter = signingRetryDelay
+		}
 	}
-	return ctrl.Result{}, nil
+	return result, nil
 }
 
 func (r *KernelCacheCaptureReconciler) cleanupCaptureIdentities(ctx context.Context, capture *v1alpha1.KernelCacheCapture) error {
@@ -537,139 +546,105 @@ func captureRuntimeResultComplete(capture *v1alpha1.KernelCacheCapture) bool {
 	}
 }
 
+// reconcileArtifactSigning signs the image of a complete capture and records the result. It reports
+// whether the signing must be tried again.
 func (r *KernelCacheCaptureReconciler) reconcileArtifactSigning(
 	ctx context.Context,
 	capture *v1alpha1.KernelCacheCapture,
 	config *kernelcacheconfig.KernelCacheConfig,
-) error {
+) (bool, error) {
 	if !captureRuntimeResultComplete(capture) {
-		return nil
+		return false, nil
 	}
-	mode := config.ArtifactSecurity.Mode
-	if mode == string(kernelcachetypes.ModeDisabled) {
-		mode = "none"
-	}
-	if signing := capture.Status.Signing; signing != nil && signing.Mode == mode &&
+	if signing := capture.Status.Signing; signing != nil && signing.Mode == artifactSecurityMode(config) &&
 		(signing.State == v1alpha1.KernelCacheArtifactSecurityStateSkipped ||
 			signing.State == v1alpha1.KernelCacheArtifactSecurityStateSucceeded) {
-		return nil
+		return false, nil
 	}
-	if config.ArtifactSecurity.Mode == string(kernelcachetypes.ModeCert) &&
-		(capture.Spec.Signing == nil || capture.Spec.Signing.ProfileRef == nil || capture.Spec.Signing.ProfileRef.Name == "") {
-		return r.updateCaptureSigningStatus(ctx, capture, v1alpha1.KernelCacheSigningStatus{
+	signing := r.signArtifact(ctx, capture, config)
+	return signing.State == v1alpha1.KernelCacheArtifactSecurityStateFailed, r.updateCaptureSigningStatus(ctx, capture, signing)
+}
+
+// signArtifact signs the image of a capture with the configured signing profile. A capture from
+// before signing was turned on names none in its spec, and is signed as well.
+func (r *KernelCacheCaptureReconciler) signArtifact(
+	ctx context.Context,
+	capture *v1alpha1.KernelCacheCapture,
+	config *kernelcacheconfig.KernelCacheConfig,
+) v1alpha1.KernelCacheSigningStatus {
+	mode := artifactSecurityMode(config)
+	if mode == artifactSecurityModeNone {
+		return v1alpha1.KernelCacheSigningStatus{
 			Mode:    mode,
-			State:   v1alpha1.KernelCacheArtifactSecurityStateFailed,
-			Reason:  "SigningProfileNotFound",
-			Message: "spec.signing.profileRef.name is required for cert signing",
-		})
+			State:   v1alpha1.KernelCacheArtifactSecurityStateSkipped,
+			Reason:  "SigningNotConfigured",
+			Message: "artifact signing is not configured",
+		}
+	}
+	failed := func(reason, message string) v1alpha1.KernelCacheSigningStatus {
+		return v1alpha1.KernelCacheSigningStatus{
+			Mode: mode, State: v1alpha1.KernelCacheArtifactSecurityStateFailed, Reason: reason, Message: message,
+		}
 	}
 
 	reader := r.Reader
 	if reader == nil {
 		reader = r.Client
 	}
-	signer, err := kernelcachesecurity.NewSigner(ctx, captureSigningSecurityConfig(config), kernelcachesecurity.NewKubernetesSecretSource(reader))
+	signer, err := kernelcachesecurity.NewSigner(ctx, artifactSecurityConfig(config), kernelcachesecurity.NewKubernetesSecretSource(reader))
 	if err != nil {
-		return r.updateCaptureSigningStatus(ctx, capture, v1alpha1.KernelCacheSigningStatus{
-			Mode:    mode,
-			State:   v1alpha1.KernelCacheArtifactSecurityStateFailed,
-			Reason:  "SignerUnavailable",
-			Message: err.Error(),
-		})
+		return failed("SignerUnavailable", err.Error())
 	}
-
-	profileRef := ""
-	if capture.Spec.Signing != nil && capture.Spec.Signing.ProfileRef != nil {
-		profileRef = capture.Namespace + "/" + capture.Spec.Signing.ProfileRef.Name
+	image := capture.Status.Artifact.ImageReference
+	registryAccess, err := registry.NewControllerRegistryAccess(ctx, reader, capture.Namespace, config.Registry, image)
+	if err != nil {
+		return failed(reasonRegistryUnavailable, err.Error())
 	}
-	request := kernelcachetypes.SignRequest{
-		ImageRef:   capture.Status.Artifact.ImageReference,
-		ProfileRef: profileRef,
+	result, err := signer.Sign(ctx, kernelcachetypes.SignRequest{
+		ImageRef:   image,
+		ProfileRef: constants.SystemNamespace + "/" + config.ArtifactSecurity.Cert.SigningProfileRef,
 		RegistrySettings: kernelcachetypes.RegistrySettings{
-			RegistryInsecure: config.Registry.Insecure,
-		},
-	}
-	if config.ArtifactSecurity.Mode == string(kernelcachetypes.ModeCert) {
-		registryAccess, registryAccessErr := registry.NewControllerRegistryAccess(ctx, reader, capture.Namespace, config.Registry, request.ImageRef)
-		if registryAccessErr != nil {
-			return r.updateCaptureSigningStatus(ctx, capture, v1alpha1.KernelCacheSigningStatus{
-				Mode:    mode,
-				State:   v1alpha1.KernelCacheArtifactSecurityStateFailed,
-				Reason:  "RegistryUnavailable",
-				Message: registryAccessErr.Error(),
-			})
-		}
-		request.RegistrySettings = kernelcachetypes.RegistrySettings{
 			RegistryTransport:     registryAccess.Transport,
 			RegistryAuthenticator: registryAccess.Authenticator,
 			RegistryInsecure:      registryAccess.Insecure,
-		}
-	}
-	result, err := signer.Sign(ctx, request)
+		},
+	})
 	if err != nil {
-		statusErr := r.updateCaptureSigningStatus(ctx, capture, v1alpha1.KernelCacheSigningStatus{
-			Mode:    mode,
-			State:   v1alpha1.KernelCacheArtifactSecurityStateFailed,
-			Reason:  "SigningFailed",
-			Message: err.Error(),
-		})
-		if statusErr != nil {
-			return statusErr
-		}
-		return err
+		return failed("SigningFailed", err.Error())
 	}
-
-	if result.Mode == kernelcachetypes.ModeDisabled {
-		return r.updateCaptureSigningStatus(ctx, capture, v1alpha1.KernelCacheSigningStatus{
-			Mode:    captureSigningMode(result.Mode),
-			State:   v1alpha1.KernelCacheArtifactSecurityStateSkipped,
-			Reason:  "SigningNotConfigured",
-			Message: "artifact signing is not configured",
-		})
+	if _, digest, _ := strings.Cut(image, "@"); result.Digest != digest {
+		return failed("SignedDigestMismatch", fmt.Sprintf("signer returned digest %q for artifact %q", result.Digest, image))
 	}
-	parts := strings.SplitN(capture.Status.Artifact.ImageReference, "@", 2)
-	if len(parts) != 2 {
-		return r.updateCaptureSigningStatus(ctx, capture, v1alpha1.KernelCacheSigningStatus{
-			Mode:    string(result.Mode),
-			State:   v1alpha1.KernelCacheArtifactSecurityStateFailed,
-			Reason:  "InvalidArtifactReference",
-			Message: "artifact imageReference must be digest-pinned",
-		})
-	}
-	expectedDigest := parts[1]
-	if result.Digest != expectedDigest {
-		return r.updateCaptureSigningStatus(ctx, capture, v1alpha1.KernelCacheSigningStatus{
-			Mode:    string(result.Mode),
-			State:   v1alpha1.KernelCacheArtifactSecurityStateFailed,
-			Reason:  "SignedDigestMismatch",
-			Message: fmt.Sprintf("signer returned digest %q for artifact digest %q", result.Digest, expectedDigest),
-		})
-	}
-
 	now := metav1.Now()
-	return r.updateCaptureSigningStatus(ctx, capture, v1alpha1.KernelCacheSigningStatus{
-		Mode:     string(result.Mode),
+	return v1alpha1.KernelCacheSigningStatus{
+		Mode:     mode,
 		State:    v1alpha1.KernelCacheArtifactSecurityStateSucceeded,
 		Signed:   true,
 		Reason:   "SigningSucceeded",
 		Message:  "artifact signing completed",
 		SignedAt: &now,
-	})
+	}
 }
 
-func captureSigningSecurityConfig(config *kernelcacheconfig.KernelCacheConfig) kernelcachetypes.SecurityConfig {
+// artifactSecurityModeNone is the mode in the status of a cache that is neither signed nor checked.
+const artifactSecurityModeNone = "none"
+
+// artifactSecurityMode is the configured mode, as the status names it.
+func artifactSecurityMode(config *kernelcacheconfig.KernelCacheConfig) string {
+	if mode := config.ArtifactSecurity.ToSecurityConfig().Mode; mode != kernelcachetypes.ModeDisabled {
+		return string(mode)
+	}
+	return artifactSecurityModeNone
+}
+
+// artifactSecurityConfig returns the settings to sign and to verify with. The signing Secret is
+// always in the controller's namespace.
+func artifactSecurityConfig(config *kernelcacheconfig.KernelCacheConfig) kernelcachetypes.SecurityConfig {
 	securityConfig := config.ArtifactSecurity.ToSecurityConfig()
 	if securityConfig.Mode == kernelcachetypes.ModeCert && config.ArtifactSecurity.Cert.SigningProfileRef != "" {
 		securityConfig.Cert.SigningSecret = constants.SystemNamespace + "/" + config.ArtifactSecurity.Cert.SigningProfileRef
 	}
 	return securityConfig
-}
-
-func captureSigningMode(mode kernelcachetypes.Mode) string {
-	if mode == kernelcachetypes.ModeDisabled {
-		return "none"
-	}
-	return string(mode)
 }
 
 func (r *KernelCacheCaptureReconciler) updateCaptureSigningStatus(
