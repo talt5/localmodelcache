@@ -27,6 +27,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	ociremote "github.com/sigstore/cosign/v3/pkg/oci/remote"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
@@ -55,7 +56,12 @@ func DeleteControllerImage(ctx context.Context, reader client.Reader, namespace 
 	}
 	access, err := NewControllerRegistryAccess(ctx, reader, namespace, config, imageRef)
 	if err != nil {
-		return fmt.Errorf("connect to the registry of image %s: %w", imageRef, err)
+		err = fmt.Errorf("connect to the registry of image %s: %w", imageRef, err)
+		// The CA of the registry is gone with the namespace, where nobody can create it again.
+		if apierrors.IsNotFound(err) {
+			return &permanentError{err}
+		}
+		return err
 	}
 	return DeleteImage(ctx, access, imageRef)
 }

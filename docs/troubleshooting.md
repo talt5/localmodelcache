@@ -375,10 +375,12 @@ kubectl describe kernelcache <cache> -n <namespace>
 ## A `KernelCache` stays `Terminating`, or its image stays in the registry
 
 The controller deletes the image of a `KernelCache` that it captured before the `KernelCache` goes,
-as `kernelcache.registry.imagePolicy: delete` asks. Its events say what happened:
+as `kernelcache.registry.imagePolicy: delete` asks. Its events say what happened, and when the whole
+namespace is being deleted, which takes no events, the controller's log:
 
 ```sh
 kubectl get events -n <namespace> --field-selector involvedObject.name=<cache>
+kubectl logs -n localmodelcache deployment/localmodelcache-controller-manager | grep 'delete the image'
 ```
 
 | Sign | Cause | Fix |
@@ -386,6 +388,7 @@ kubectl get events -n <namespace> --field-selector involvedObject.name=<cache>
 | `Terminating` for up to ten minutes, and `Cannot delete the image of a deleted KernelCache yet` in the controller's log | The registry cannot be reached, or fails | Wait. After ten minutes the `KernelCache` goes with `ImageDeletionFailed`. |
 | `ImageDeletionFailed` with `UNSUPPORTED` or `405` | The registry does not allow deletes | Delete the image by hand, or allow deletes, such as `REGISTRY_STORAGE_DELETE_ENABLED=true` for Distribution. |
 | `ImageDeletionFailed` with `401`, `403` or `forbidden` | The controller may not delete in the registry, or the image stream tags on OpenShift | Delete the image by hand, and grant the controller the right to delete. |
+| `ImageDeletionFailed` with `get registry CA ConfigMap` | The ConfigMap of `registry.caConfigMapRef` is neither in the cache's namespace nor in the controller's. A namespace that is being deleted loses its own | Delete the image by hand, and create the ConfigMap in the controller's namespace. |
 | `ImageDeletionFailed` with `outside configured endpoint` | The image is in another registry than `registry.endpoint` | Delete the image by hand. |
 | `ImageRetained` | Another `KernelCache` uses the same image | Nothing: the image goes with the last of them. |
 | `Terminating` for longer, with no event | The controller does not run | Start it. Remove the finalizer `local.cache.ai/kernelcache-image-finalizer` by hand only when you uninstall without the controller: the image then stays. |

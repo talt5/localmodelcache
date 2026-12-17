@@ -25,9 +25,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/security/fixture"
 )
@@ -54,6 +57,47 @@ func TestNewTransportAddsConfiguredCAToRootPool(t *testing.T) {
 	require.NotNil(t, tlsConfig)
 	_, err = leaf.Verify(x509.VerifyOptions{Roots: tlsConfig.RootCAs, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}})
 	require.NoError(t, err)
+}
+
+// A namespace that is being deleted loses its ConfigMaps before the controller has deleted the
+// images of its kernel caches.
+func TestNewTransportFindsTheCAInTheControllerNamespace(t *testing.T) {
+	workloadCA, controllerCA := fixture.NewCA(t), fixture.NewCA(t)
+	configMap := func(namespace string, ca *fixture.TestCA) client.Object {
+		return &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "registry-ca", Namespace: namespace},
+			Data:       map[string]string{"ca.crt": string(ca.CertPEM)},
+		}
+	}
+	config := kernelcacheconfig.KernelCacheRegistryConfig{CAConfigMapRef: &kernelcacheconfig.KernelCacheConfigMapKeyRef{Name: "registry-ca", Key: "ca.crt"}}
+	for _, tc := range []struct {
+		name       string
+		configMaps []client.Object
+		trusted    *fixture.TestCA
+	}{
+		{name: "only there", configMaps: []client.Object{configMap(constants.SystemNamespace, controllerCA)}, trusted: controllerCA},
+		{
+			name:       "the workload namespace has its own",
+			configMaps: []client.Object{configMap("workload", workloadCA), configMap(constants.SystemNamespace, controllerCA)}, trusted: workloadCA,
+		},
+		{name: "nowhere", configMaps: []client.Object{configMap("other", controllerCA)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport, err := NewTransport(t.Context(), fake.NewClientBuilder().WithObjects(tc.configMaps...).Build(), "workload", config)
+			if tc.trusted == nil {
+				require.True(t, apierrors.IsNotFound(err), "%v", err)
+				require.ErrorContains(t, err, "workload/registry-ca")
+				require.ErrorContains(t, err, constants.SystemNamespace)
+				return
+			}
+			require.NoError(t, err)
+			roots := transport.(*http.Transport).TLSClientConfig.RootCAs
+			for _, ca := range []*fixture.TestCA{workloadCA, controllerCA} {
+				_, err := ca.Cert.Verify(x509.VerifyOptions{Roots: roots})
+				require.Equal(t, ca == tc.trusted, err == nil, "%v", err)
+			}
+		})
+	}
 }
 
 func TestNewTransportRejectsInvalidConfiguredCA(t *testing.T) {

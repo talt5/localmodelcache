@@ -25,14 +25,17 @@ import (
 	"net/http"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 )
 
 // NewTransport returns an HTTP transport that trusts the system certificate
-// pool and, when configured, the registry CA bundle in the workload namespace.
-// The returned transport is a clone and never mutates http.DefaultTransport.
+// pool and, when configured, the registry CA bundle in the workload namespace,
+// or in the controller's when the workload namespace has none. The returned
+// transport is a clone and never mutates http.DefaultTransport.
 func NewTransport(ctx context.Context, reader client.Reader, namespace string, config kernelcacheconfig.KernelCacheRegistryConfig) (http.RoundTripper, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if config.Insecure {
@@ -48,13 +51,13 @@ func NewTransport(ctx context.Context, reader client.Reader, namespace string, c
 		return nil, fmt.Errorf("registry CA ConfigMap %q: no reader configured", ref.Name)
 	}
 
-	configMap := &corev1.ConfigMap{}
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, configMap); err != nil {
-		return nil, fmt.Errorf("get registry CA ConfigMap %s/%s: %w", namespace, ref.Name, err)
+	configMap, err := registryCAConfigMap(ctx, reader, namespace, ref.Name)
+	if err != nil {
+		return nil, err
 	}
 	caPEM, ok := configMap.Data[ref.Key]
 	if !ok || caPEM == "" {
-		return nil, fmt.Errorf("registry CA ConfigMap %s/%s: key %q not present", namespace, ref.Name, ref.Key)
+		return nil, fmt.Errorf("registry CA ConfigMap %s/%s: key %q not present", configMap.Namespace, ref.Name, ref.Key)
 	}
 
 	roots, err := x509.SystemCertPool()
@@ -62,7 +65,7 @@ func NewTransport(ctx context.Context, reader client.Reader, namespace string, c
 		roots = x509.NewCertPool()
 	}
 	if !roots.AppendCertsFromPEM([]byte(caPEM)) {
-		return nil, fmt.Errorf("registry CA ConfigMap %s/%s: key %q contains no valid CA certificate", namespace, ref.Name, ref.Key)
+		return nil, fmt.Errorf("registry CA ConfigMap %s/%s: key %q contains no valid CA certificate", configMap.Namespace, ref.Name, ref.Key)
 	}
 
 	tlsConfig := transport.TLSClientConfig.Clone()
@@ -72,4 +75,19 @@ func NewTransport(ctx context.Context, reader client.Reader, namespace string, c
 	tlsConfig.RootCAs = roots
 	transport.TLSClientConfig = tlsConfig
 	return transport, nil
+}
+
+// registryCAConfigMap reads the ConfigMap with the CA of the registry from the workload namespace,
+// whose capture sidecars mount it. It reads the controller's own when there is none: a namespace
+// that is being deleted loses its ConfigMaps before the images of its caches are deleted.
+func registryCAConfigMap(ctx context.Context, reader client.Reader, namespace, name string) (*corev1.ConfigMap, error) {
+	configMap := &corev1.ConfigMap{}
+	err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, configMap)
+	if apierrors.IsNotFound(err) {
+		err = reader.Get(ctx, client.ObjectKey{Namespace: constants.SystemNamespace, Name: name}, configMap)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get registry CA ConfigMap %s/%s, or %s/%s: %w", namespace, name, constants.SystemNamespace, name, err)
+	}
+	return configMap, nil
 }

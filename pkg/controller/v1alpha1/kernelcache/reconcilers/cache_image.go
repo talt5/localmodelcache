@@ -113,6 +113,9 @@ func (r *KernelCacheReconciler) finalizeKernelCache(ctx context.Context, kernelC
 			"image", image, "error", err.Error())
 		return ctrl.Result{RequeueAfter: min(imageDeletionRetryDelay, left)}, nil
 	}
+	// A namespace that is being deleted takes no new events.
+	r.Log.Error(err, "Did not delete the image of a deleted KernelCache and its signature from the registry; delete them by hand",
+		"kernelCache", client.ObjectKeyFromObject(kernelCache), "image", image)
 	r.recordEvent(kernelCache, corev1.EventTypeWarning, reasonImageDeletionFailed,
 		"Did not delete image %s and its signature from the registry; delete them by hand: %v", image, err)
 	return ctrl.Result{}, r.releaseKernelCache(ctx, kernelCache)
@@ -176,8 +179,12 @@ func (r *KernelCacheReconciler) deleteImageStreamTags(ctx context.Context, reade
 	stream := &unstructured.Unstructured{}
 	stream.SetGroupVersionKind(imageStreamGVK)
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: streamName}, stream); err != nil {
-		if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+		if meta.IsNoMatchError(err) {
 			return false, nil
+		}
+		if apierrors.IsNotFound(err) {
+			// The stream went before, for example with its namespace, and its images with it.
+			return servesImageStreams(config.Endpoint), nil
 		}
 		return false, imageStreamError(err)
 	}
@@ -214,6 +221,12 @@ func (r *KernelCacheReconciler) deleteImageStreamTags(ctx context.Context, reade
 		}
 	}
 	return true, nil
+}
+
+// servesImageStreams reports whether an endpoint is the service of the registry of OpenShift.
+func servesImageStreams(endpoint string) bool {
+	host, _, _ := strings.Cut(endpoint, ":")
+	return strings.TrimSuffix(host, ".cluster.local") == "image-registry.openshift-image-registry.svc"
 }
 
 // imageStreamError marks an error of the image API that trying again does not fix.
