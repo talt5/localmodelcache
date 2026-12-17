@@ -51,7 +51,10 @@ const (
 	// Reconciliation and image validation intervals.
 	defaultReconcileInterval = 5 * time.Minute
 	cacheImageCheckInterval  = time.Hour
-	missingImageMessage      = "OCI artifact is not present in Node.status.images"
+	// gpuDriverRetryInterval is how soon to look again on a node whose GPU driver is not loaded
+	// yet, as after a boot.
+	gpuDriverRetryInterval = time.Minute
+	missingImageMessage    = "OCI artifact is not present in Node.status.images"
 	// kubeletDefaultNodeStatusMaxImages is the kubelet's default nodeStatusMaxImages.
 	kubeletDefaultNodeStatusMaxImages = 50
 )
@@ -63,6 +66,9 @@ type KernelCacheNodeReconciler struct {
 	NodeName string
 	Log      logr.Logger
 	Recorder events.EventRecorder
+	// DriverRoot is where the NVIDIA driver describes the node's GPUs, by default
+	// gpumodel.DriverRoot.
+	DriverRoot string
 }
 
 // Main reconciliation loop.
@@ -91,6 +97,10 @@ func (r *KernelCacheNodeReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, nil
 	}
 
+	driverMissing, err := r.gpuDriverMissing(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.reconcileStatus(ctx, config, false); err != nil {
 		if !apierrors.IsNotFound(err) {
 			r.recordErrorEvent(kernelCacheNode, "Reconcile", "ReconcileError", err)
@@ -99,6 +109,9 @@ func (r *KernelCacheNodeReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 
 	interval := time.Duration(*config.ReconcileIntervalSeconds) * time.Second
+	if driverMissing {
+		interval = min(interval, gpuDriverRetryInterval)
+	}
 	return ctrl.Result{RequeueAfter: interval}, nil
 }
 

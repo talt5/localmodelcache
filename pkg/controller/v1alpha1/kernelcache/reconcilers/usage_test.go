@@ -19,32 +19,69 @@ package reconcilers
 import (
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 )
 
-func TestBuildKernelCacheUsageKeepsOnlyActivePods(t *testing.T) {
-	active := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "active", Namespace: "team", UID: types.UID("active")}, Spec: corev1.PodSpec{NodeName: "node-a"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
-	active.Annotations = map[string]string{constants.KernelCacheUsageAnnotationKey: "team/cache"}
-	finished := active.DeepCopy()
-	finished.Name = "finished"
-	finished.UID = types.UID("finished")
-	finished.Status.Phase = corev1.PodSucceeded
-	other := active.DeepCopy()
-	other.Name = "other"
-	other.UID = types.UID("other")
-	other.Annotations[constants.KernelCacheUsageAnnotationKey] = "team/other"
-
-	usage := buildKernelCacheUsage([]corev1.Pod{active, *finished, *other}, "team/cache", nil)
-	if usage == nil || usage.TotalPodsUsing != 1 || len(usage.Pods) != 1 || usage.Pods[0].PodRef.Name != "active" {
-		t.Fatalf("unexpected usage: %#v", usage)
+func usagePod(name, refs string, status corev1.PodStatus) corev1.Pod {
+	status.Phase = corev1.PodRunning
+	return corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team", UID: types.UID(name), Annotations: map[string]string{constants.KernelCacheUsageAnnotationKey: refs}},
+		Spec:       corev1.PodSpec{NodeName: "node-a"},
+		Status:     status,
 	}
+}
+
+func TestBuildKernelCacheUsageKeepsOnlyPodsThatLoadedTheCache(t *testing.T) {
+	loaded := linkerStatus(gpumodel.Decision{GPUModel: "Tesla T4", Identified: true, KernelCache: "team/cache"})
+	finished := usagePod("finished", "team/cache", loaded)
+	finished.Status.Phase = corev1.PodSucceeded
+	earlier := linkerStatus(gpumodel.Decision{})
+	earlier.InitContainerStatuses[0].State.Terminated.Message = ""
+
+	usage := buildKernelCacheUsage([]corev1.Pod{
+		usagePod("loaded", "team/other,team/cache", loaded),
+		// The linker of an earlier release mounts one cache and reports nothing.
+		usagePod("earlier-release", "team/cache", earlier),
+		finished,
+		usagePod("not-started", "team/cache", corev1.PodStatus{}),
+		usagePod("loaded-another", "team/cache,team/other", linkerStatus(gpumodel.Decision{Identified: true, KernelCache: "team/other"})),
+		usagePod("another-gpu", "team/cache", linkerStatus(gpumodel.Decision{GPUModel: "NVIDIA L4", Identified: true, Message: "no kernel cache for NVIDIA L4"})),
+		usagePod("other-cache", "team/other", loaded),
+	}, "team/cache", nil)
+	require.NotNil(t, usage)
+	names := make([]string, 0, len(usage.Pods))
+	for _, pod := range usage.Pods {
+		names = append(names, pod.PodRef.Name)
+	}
+	require.ElementsMatch(t, []string{"loaded", "earlier-release"}, names)
+	require.EqualValues(t, 2, usage.TotalPodsUsing)
+}
+
+// A Pod lists a cache for each GPU model. All of them learn when its linker is done.
+func TestPodUsageChangeReachesEveryCacheOfThePod(t *testing.T) {
+	pod := usagePod("pod", "team/first,team/second,other/third", corev1.PodStatus{})
+	requests := (&KernelCacheReconciler{}).enqueueKCOnPodUsageChange(t.Context(), &pod)
+	require.Equal(t, []reconcile.Request{
+		{NamespacedName: types.NamespacedName{Namespace: "team", Name: "first"}},
+		{NamespacedName: types.NamespacedName{Namespace: "team", Name: "second"}},
+	}, requests)
+
+	done := pod.DeepCopy()
+	done.Status = linkerStatus(gpumodel.Decision{Identified: true, KernelCache: "team/first"})
+	done.Status.Phase = pod.Status.Phase
+	require.True(t, consumerPodPredicate().Update(event.UpdateEvent{ObjectOld: &pod, ObjectNew: done}))
+	require.False(t, consumerPodPredicate().Update(event.UpdateEvent{ObjectOld: done, ObjectNew: done.DeepCopy()}))
 }
 
 func TestEnqueueKCOnPodUsageChangeRejectsCrossNamespaceReference(t *testing.T) {

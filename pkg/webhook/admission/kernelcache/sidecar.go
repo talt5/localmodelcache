@@ -52,7 +52,10 @@ const (
 	sidecarName = kernelcacheutil.MCVContainerName
 )
 
-func (m *PodMutator) injectMCVSidecar(ctx context.Context, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig) error {
+// injectMCVSidecar adds the capture sidecar to a Pod that can land on a GPU model which has no
+// kernel cache yet. mounted are the models of the caches that the Pod already has. On a node whose
+// cache the linker loads, the sidecar stays idle.
+func (m *PodMutator) injectMCVSidecar(ctx context.Context, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig, gpus podGPUs, mounted []string) error {
 	if findContainerIndex(pod.Spec.Containers, sidecarName) >= 0 {
 		return nil
 	}
@@ -65,7 +68,9 @@ func (m *PodMutator) injectMCVSidecar(ctx context.Context, pod *corev1.Pod, cfg 
 		return nil
 	}
 	captureID := string(uuid.NewUUID())
-	captureName := constants.KernelCacheCaptureRevisionName(workload.Name, revisionID)
+	// The controller replaces the name and the target image by those of the node's GPU model, once
+	// the linker has found it.
+	captureName := constants.KernelCacheCaptureRevisionName(workload.Name, revisionID, "")
 	if captureName == "" {
 		return nil
 	}
@@ -81,18 +86,18 @@ func (m *PodMutator) injectMCVSidecar(ctx context.Context, pod *corev1.Pod, cfg 
 	if !known {
 		return nil
 	}
-	capture, err := captureForSidecar(ctx, reader, pod.Namespace, workload, revisionID)
+	capture, needed, err := captureForSidecar(ctx, reader, pod.Namespace, workload, revisionID, gpus, mounted)
 	if err != nil {
 		return err
 	}
-	if skipSidecarForTerminalCapture(capture) {
+	if !needed {
 		return nil
 	}
 	if capture != nil {
 		if len(capture.Spec.CachePaths) > 0 {
 			updatedConfig.CachePaths = append([]v1alpha1.KernelCachePath(nil), capture.Spec.CachePaths...)
 		}
-		if capture.Spec.TargetImage != "" {
+		if capture.Spec.TargetImage != "" && capture.Spec.GPUModel == "" {
 			updatedConfig.TargetImage = capture.Spec.TargetImage
 		}
 	}
@@ -163,7 +168,7 @@ func (m *PodMutator) injectMCVSidecar(ctx context.Context, pod *corev1.Pod, cfg 
 	if updatedConfig.Registry.Auth.Type == kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken {
 		updatedConfig.CredentialSecretName = "mcv-registry-" + captureID
 	}
-	updatedConfig.ReporterSecretName = reporter.SecretName(captureName)
+	updatedConfig.ReporterSecretName = reporter.SecretName(captureID)
 	updatedConfig.CaptureName = captureName
 	updatedConfig.CaptureNamespace = pod.Namespace
 	updatedConfig.CaptureSessionID = captureID
@@ -180,15 +185,6 @@ func (m *PodMutator) injectMCVSidecar(ctx context.Context, pod *corev1.Pod, cfg 
 		// model 0600, and the CUDA driver makes its cache directory 0700.
 		sidecar.SecurityContext.RunAsUser = ptr.To[int64](0)
 	}
-	for _, volume := range pod.Spec.Volumes {
-		if volume.Name == kernelCacheSourceVolumeName {
-			sidecar.VolumeMounts = append(sidecar.VolumeMounts, corev1.VolumeMount{
-				Name: kernelCacheSourceVolumeName, MountPath: kernelCacheSourceMountPath, ReadOnly: true,
-			})
-			sidecar.Env = append(sidecar.Env, corev1.EnvVar{Name: "MCV_CACHE_LINK_ROOT", Value: kernelCacheSourceMountPath})
-			break
-		}
-	}
 	for index, cachePath := range updatedConfig.CachePaths {
 		if err := addCacheMount(&mutatedPod.Spec, sidecar, index, cachePath, manifests.Volumes[index]); err != nil {
 			return err
@@ -201,6 +197,9 @@ func (m *PodMutator) injectMCVSidecar(ctx context.Context, pod *corev1.Pod, cfg 
 		} else if !reflect.DeepEqual(mutatedPod.Spec.Volumes[index], volume) {
 			return fmt.Errorf("conflicting volume %q", volume.Name)
 		}
+	}
+	if err := shareDecision(mutatedPod, ensureLinker(mutatedPod, container, cfg), sidecar); err != nil {
+		return err
 	}
 	mutatedPod.Spec.Containers = append(mutatedPod.Spec.Containers, *sidecar)
 	if mutatedPod.Annotations == nil {
@@ -236,25 +235,45 @@ func skipSidecarForTerminalCapture(capture *v1alpha1.KernelCacheCapture) bool {
 	}
 }
 
+// captureForSidecar reports whether the Pod can land on a GPU model that has neither a cache nor a
+// finished capture, and returns that model's capture if it exists already.
 func captureForSidecar(
 	ctx context.Context,
 	reader client.Reader,
 	namespace string,
 	workload workloadRef,
 	revisionID string,
-) (*v1alpha1.KernelCacheCapture, error) {
-	if revisionID != "" && workload.Kind == constants.KernelCacheWorkloadKind {
-		capture := &v1alpha1.KernelCacheCapture{}
-		name := constants.KernelCacheCaptureRevisionName(workload.Name, revisionID)
-		err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, capture)
-		if err == nil {
-			return capture, nil
+	gpus podGPUs,
+	mounted []string,
+) (*v1alpha1.KernelCacheCapture, bool, error) {
+	models := gpus.models
+	if len(models) == 0 {
+		// None of the nodes is known. A Pod that has a cache most likely lands where it fits.
+		if len(mounted) > 0 {
+			return nil, false, nil
 		}
-		if !apierrors.IsNotFound(err) {
-			return nil, err
+		if gpus.request.NVIDIA {
+			return nil, true, nil
+		}
+		models = []string{""}
+	}
+	for _, model := range models {
+		if slices.Contains(mounted, model) {
+			continue
+		}
+		capture := &v1alpha1.KernelCacheCapture{}
+		name := constants.KernelCacheCaptureRevisionName(workload.Name, revisionID, model)
+		if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, capture); err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil, true, nil
+			}
+			return nil, false, err
+		}
+		if !skipSidecarForTerminalCapture(capture) {
+			return capture, true, nil
 		}
 	}
-	return nil, nil
+	return nil, false, nil
 }
 
 func getSidecarManifestsWithConfigs(cfg *kernelcacheconfig.KernelCacheConfig, readiness captureconfig.ReadinessConfig, runtimeInfo captureconfig.RuntimeInfo) (corev1.PodSpec, error) {

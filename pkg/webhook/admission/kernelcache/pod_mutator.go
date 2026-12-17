@@ -90,8 +90,13 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 	if deployment == nil {
 		return skipped(errors.New("the Pod is not owned by a Deployment"))
 	}
-	if _, err := resolveRuntimeContainerName(pod, ""); err != nil {
+	runtime, err := runtimeContainerForPod(pod)
+	if err != nil {
 		return skipped(err)
+	}
+	if findContainerIndex(pod.Spec.InitContainers, kernelCacheLinkerName) >= 0 {
+		// Another webhook changed the Pod, and the API server calls this one again.
+		return admission.ValidationResponse(true, "")
 	}
 	if pod.Labels == nil {
 		pod.Labels = map[string]string{}
@@ -111,16 +116,24 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 	if modelURI := strings.TrimSpace(pod.Annotations[constants.KernelCacheModelURIAnnotationKey]); modelURI == "" || cacheidentity.ModelURIHash(modelURI) == "" {
 		warnings = append(warnings, fmt.Sprintf("kernel cache skipped: the Pod needs a valid %s annotation, which names the model that its caches are kept for", constants.KernelCacheModelURIAnnotationKey))
 	}
-	cacheMounted, err := m.injectKernelCacheArtifact(ctx, pod, kernelCacheConfig)
+	gpus, err := m.gpusOfPod(ctx, pod, runtime)
+	if err != nil {
+		// The linker still checks the GPU on the node.
+		logger.Error(err, "Cannot tell which GPU models the Pod can land on", "pod", pod.GenerateName, "namespace", req.Namespace)
+	}
+	mounted, err := m.injectKernelCacheArtifact(ctx, pod, kernelCacheConfig, gpus)
 	if err != nil {
 		logger.Error(err, "Kernel cache mount skipped", "pod", pod.GenerateName, "namespace", req.Namespace)
 		warnings = append(warnings, "kernel cache mount skipped: "+err.Error())
 	}
-	if err == nil && sidecarInjection && !cacheMounted {
-		if err := m.injectMCVSidecar(ctx, pod, kernelCacheConfig); err != nil {
+	if err == nil && sidecarInjection {
+		if err := m.injectMCVSidecar(ctx, pod, kernelCacheConfig, gpus, mounted); err != nil {
 			logger.Error(err, "Kernel cache capture skipped", "pod", pod.GenerateName, "namespace", req.Namespace)
 			warnings = append(warnings, "kernel cache capture skipped: "+err.Error())
 		}
+	}
+	if err := m.setLinkerUser(ctx, pod); err != nil {
+		return skipped(err)
 	}
 	logger.Info("KernelCache mutation completed", "pod", pod.Name, "namespace", req.Namespace)
 

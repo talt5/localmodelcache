@@ -19,6 +19,7 @@ package reconcilers
 import (
 	"context"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -33,6 +34,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 )
 
 // consumerPodPredicate limits usage events to Pods that declare a KernelCache.
@@ -47,7 +49,7 @@ func consumerPodPredicate() predicate.Predicate {
 			}
 			return oldPod.Annotations[constants.KernelCacheUsageAnnotationKey] != newPod.Annotations[constants.KernelCacheUsageAnnotationKey] ||
 				oldPod.Spec.NodeName != newPod.Spec.NodeName ||
-				oldPod.Status.Phase != newPod.Status.Phase ||
+				oldPod.Status.Phase != newPod.Status.Phase || linkerFinished(e) ||
 				(oldPod.DeletionTimestamp == nil) != (newPod.DeletionTimestamp == nil)
 		},
 		DeleteFunc:  func(e event.DeleteEvent) bool { return hasKernelCacheUsageAnnotation(e.Object) },
@@ -75,11 +77,29 @@ func (r *KernelCacheReconciler) enqueueKCOnPodUsageChange(ctx context.Context, o
 		}
 		return requests
 	}
-	parts := strings.SplitN(usageRef, "/", 2)
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || parts[0] != obj.GetNamespace() {
-		return nil
+	var requests []reconcile.Request
+	for _, ref := range constants.KernelCacheUsageRefs(obj.GetAnnotations()) {
+		namespace, name, found := strings.Cut(ref, "/")
+		if found && name != "" && namespace == obj.GetNamespace() {
+			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: namespace, Name: name}})
+		}
 	}
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: parts[0], Name: parts[1]}}}
+	return requests
+}
+
+// loadsKernelCache reports whether a Pod loaded a cache. Its annotation lists the caches of every
+// GPU model that it could have landed on, and the linker loads one of them at most.
+func loadsKernelCache(pod *corev1.Pod, usageRef string) bool {
+	refs := constants.KernelCacheUsageRefs(pod.Annotations)
+	if !slices.Contains(refs, usageRef) {
+		return false
+	}
+	decision, done := gpumodel.DecisionOf(pod)
+	if decision != nil {
+		return decision.KernelCache == usageRef
+	}
+	// The linker of an earlier release mounts one cache and reports nothing.
+	return done && len(refs) == 1
 }
 
 func (r *KernelCacheReconciler) reconcileKernelCacheUsage(ctx context.Context, kernelCache *v1alpha1.KernelCache) error {
@@ -112,7 +132,7 @@ func buildKernelCacheUsage(pods []corev1.Pod, usageRef string, previous *v1alpha
 	entries := make([]v1alpha1.KernelCachePodUsage, 0)
 	for i := range pods {
 		pod := &pods[i]
-		if pod.Annotations[constants.KernelCacheUsageAnnotationKey] != usageRef ||
+		if !loadsKernelCache(pod, usageRef) ||
 			pod.Spec.NodeName == "" || pod.DeletionTimestamp != nil ||
 			pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed || pod.UID == "" {
 			continue

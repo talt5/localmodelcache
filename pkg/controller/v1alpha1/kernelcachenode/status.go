@@ -30,6 +30,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/nodegroup"
 )
 
@@ -46,6 +47,11 @@ func (r *KernelCacheNodeReconciler) reconcileStatus(
 		}
 
 		oldStatus := kernelCacheNode.Status.DeepCopy()
+		gpuModels, err := r.gpuModels()
+		if err != nil {
+			return fmt.Errorf("read the GPU models of node %q: %w", r.NodeName, err)
+		}
+		kernelCacheNode.Status.GPUModels = gpuModels
 		podsUsing, needsImageValidation, err := r.discoverCaches(ctx, kernelCacheNode, config.DefaultNodeGroup)
 		if err != nil {
 			return fmt.Errorf("discover KernelCaches for node %q: %w", r.NodeName, err)
@@ -126,6 +132,10 @@ func (r *KernelCacheNodeReconciler) discoverCaches(ctx context.Context, kernelCa
 		kernelCache := &caches.Items[i]
 		// A KernelCache that is being deleted may lose its image from the registry at any moment.
 		if !kernelCache.DeletionTimestamp.IsZero() || !matchesNodeGroup(kernelCache, matchingGroupNames, defaultNodeGroup) {
+			continue
+		}
+		// No Pod on this node would load it.
+		if !gpumodel.FitsNode(kernelCache.Spec.Artifact.GPUModel, kernelCacheNode.Status.GPUModels) {
 			continue
 		}
 		if usage := kernelCache.Status.Usage; usage != nil {

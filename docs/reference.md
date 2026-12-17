@@ -13,9 +13,9 @@ kind.
 | `ClusterStorageContainer` | cluster | | | you |
 | `LocalModelNode` | cluster | | | the controller writes its spec, the node agent its status |
 | `KernelCacheNodeGroup` | cluster | `kcng` | | you |
-| `KernelCache` | namespace | `kc` | State, MountType, Pods-Using | the controller |
-| `KernelCacheCapture` | namespace | `kcc` | Phase, Image | the controller |
-| `KernelCacheNode` | cluster | `kcn` | Ready, Preparing, Error, Pods-Using | the kernel cache agent |
+| `KernelCache` | namespace | `kc` | State, GPU, MountType, Pods-Using | the controller |
+| `KernelCacheCapture` | namespace | `kcc` | Phase, GPU, Image | the controller |
+| `KernelCacheNode` | cluster | `kcn` | GPU, Ready, Preparing, Error, Pods-Using | the kernel cache agent |
 
 ## Status of a cache
 
@@ -80,6 +80,8 @@ The events of the kernel cache:
 | `KernelCacheCapture` | `InvalidRequestedNodeGroup`, `ProducerNodePending`, `AmbiguousNodeGroup`, `NoMatchingNodeGroup`, `InvalidDefaultNodeGroup` | Warning | The capture cannot tell which `KernelCacheNodeGroup` its cache belongs to. |
 | `KernelCacheCapture` | `CaptureNotUsed` | Warning | The capture was not created by the controller for its revision, so no Pod captures into it. |
 | `KernelCacheCapture` | `KernelCacheDeleted` | Normal | Its `KernelCache` was deleted, and the controller does not create it again. |
+| Pod | `KernelCacheNotLoaded` | Normal | The caches that fit the Pod are for other GPU models than its node has. The message names them. |
+| Pod | `KernelCacheNotLoaded` | Warning | The Pod's GPU model is not known, so it loads no cache and captures none. The message says why. See [GPU models](kernel-cache.md#gpu-models). |
 | `KernelCacheNode` | `ReconcileError` | Warning | The kernel cache agent failed to reconcile the node. |
 
 The node agent records this event on a Pod that has not started and waits for a model whose download

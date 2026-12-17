@@ -28,6 +28,7 @@ import (
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=kc
 // +kubebuilder:printcolumn:name="State",type=string,JSONPath=".status.state"
+// +kubebuilder:printcolumn:name="GPU",type=string,JSONPath=".spec.artifact.gpuModel"
 // +kubebuilder:printcolumn:name="MountType",type=string,JSONPath=".status.mountType"
 // +kubebuilder:printcolumn:name="Pods-Using",type=integer,JSONPath=".status.usage.totalPodsUsing"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"

@@ -157,7 +157,7 @@ func TestInjectSidecar(t *testing.T) {
 			cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", MCVCaptureReadinessTimeoutSeconds: 900, Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: tc.registryEndpoint}}
 			originalConfig := cfg.DeepCopy()
 			originalEnv := append([]corev1.EnvVar(nil), pod.Spec.Containers[0].Env...)
-			require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg))
+			require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg, podGPUs{}, nil))
 			require.NotContains(t, pod.Annotations, "internal.local.cache.ai/mcv-injected")
 			require.Equal(t, originalConfig, cfg)
 			require.Equal(t, originalEnv, pod.Spec.Containers[0].Env)
@@ -177,7 +177,7 @@ func TestInjectSidecar(t *testing.T) {
 			require.Equal(t, tc.wantCaptureName, captureName)
 			require.Equal(t, tc.wantContainerPath, captureConfig.CachePaths[0].ContainerPath)
 			require.Equal(t, "io.vllm.cache", captureConfig.CachePaths[0].OCIPath)
-			require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg))
+			require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg, podGPUs{}, nil))
 			require.Len(t, pod.Spec.Containers, 2)
 		})
 	}
@@ -204,13 +204,13 @@ func TestInjectSidecarUsesReplicaSetRevisionIdentity(t *testing.T) {
 		ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt(8080)}}},
 	}}}}
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example:5000"}}
-	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg))
+	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg, podGPUs{}, nil))
 
 	var captureConfig captureconfig.CaptureConfig
 	require.NoError(t, json.Unmarshal([]byte(containerEnvValue(pod.Spec.Containers[1], captureconfig.CaptureConfigEnv)), &captureConfig))
 	require.Equal(t, "qwen-kcc-669889f77f", captureConfig.Capture.Name)
 	require.Contains(t, captureConfig.TargetImage, ":669889f77f")
-	require.Equal(t, reporter.SecretName(captureConfig.Capture.Name), pod.Annotations[reporter.AccessSecretAnnotation])
+	require.Equal(t, reporter.SecretName(captureConfig.Capture.SessionID), pod.Annotations[reporter.AccessSecretAnnotation])
 	var reporterVolume *corev1.Volume
 	for index := range pod.Spec.Volumes {
 		if pod.Spec.Volumes[index].Name == "mcv-reporter-access" {
@@ -240,7 +240,7 @@ func TestInjectSidecarConfiguresRegistryAccessForServiceAccountToken(t *testing.
 		},
 	}
 
-	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg))
+	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg, podGPUs{}, nil))
 	var captureConfig captureconfig.CaptureConfig
 	require.NoError(t, json.Unmarshal([]byte(containerEnvValue(pod.Spec.Containers[1], captureconfig.CaptureConfigEnv)), &captureConfig))
 	require.Equal(t, "mcv-registry-"+captureConfig.Capture.SessionID, pod.Annotations[registryauth.AccessSecretAnnotation])
@@ -261,7 +261,7 @@ func TestInjectSidecarSkipsPodWithoutReplicaSetRevision(t *testing.T) {
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example:5000"}}
 	mutator := &PodMutator{Client: fake.NewClientBuilder().Build()}
 
-	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg))
+	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg, podGPUs{}, nil))
 	require.Len(t, pod.Spec.Containers, 1)
 }
 
@@ -340,10 +340,10 @@ func TestTerminalCaptureSkipsSidecarWithoutReadyCache(t *testing.T) {
 	pod.Spec.ServiceAccountName = "runtime"
 	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(capture).Build()}
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
-	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg))
+	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg, podGPUs{}, nil))
 	require.Len(t, pod.Spec.Containers, 1)
 	require.NotContains(t, pod.Annotations, reporter.AccessSecretAnnotation)
-	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg))
+	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg, podGPUs{}, nil))
 	require.Len(t, pod.Spec.Containers, 1)
 }
 
@@ -353,7 +353,7 @@ func TestSidecarSkipsPodWithoutModelSource(t *testing.T) {
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
 	mutator := &PodMutator{Client: fake.NewClientBuilder().Build()}
 
-	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg))
+	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg, podGPUs{}, nil))
 	require.Len(t, pod.Spec.Containers, 1)
 	require.NotContains(t, pod.Annotations, reporter.AccessSecretAnnotation)
 }
@@ -379,13 +379,13 @@ func TestTerminalCaptureSkipsSidecarWithReadyCompatibilityCache(t *testing.T) {
 		Status: v1alpha1.KernelCacheCaptureStatus{Phase: v1alpha1.KernelCacheCapturePhaseComplete},
 	}
 	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&node, &cache, capture).Build()}
-	selection, found, err := mutator.findKernelCacheSelectionWithConfig(context.Background(), pod, &kernelcacheconfig.KernelCacheConfig{ArtifactSecurity: kernelcacheconfig.KernelCacheArtifactSecurityConfig{Mode: "none"}})
+	selection, found, err := findOneSelection(t, mutator, pod, &kernelcacheconfig.KernelCacheConfig{ArtifactSecurity: kernelcacheconfig.KernelCacheArtifactSecurityConfig{Mode: "none"}})
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, kernelCacheMatchCompatibility, selection.matchType)
 
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
-	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg))
+	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg, podGPUs{}, nil))
 	require.Len(t, pod.Spec.Containers, 1)
 	require.NotContains(t, pod.Annotations, reporter.AccessSecretAnnotation)
 }
@@ -411,13 +411,13 @@ func TestTerminalCaptureSkipsSidecarWithReadyWorkloadCache(t *testing.T) {
 		Status: v1alpha1.KernelCacheCaptureStatus{Phase: v1alpha1.KernelCacheCapturePhaseComplete},
 	}
 	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&node, &cache, capture).Build()}
-	selection, found, err := mutator.findKernelCacheSelectionWithConfig(context.Background(), pod, &kernelcacheconfig.KernelCacheConfig{ArtifactSecurity: kernelcacheconfig.KernelCacheArtifactSecurityConfig{Mode: "none"}})
+	selection, found, err := findOneSelection(t, mutator, pod, &kernelcacheconfig.KernelCacheConfig{ArtifactSecurity: kernelcacheconfig.KernelCacheArtifactSecurityConfig{Mode: "none"}})
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, kernelCacheMatchWorkload, selection.matchType)
 
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
-	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg))
+	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg, podGPUs{}, nil))
 	require.Len(t, pod.Spec.Containers, 1)
 	require.NotContains(t, pod.Annotations, reporter.AccessSecretAnnotation)
 }
@@ -435,9 +435,9 @@ func TestNonTerminalCaptureStillInjectsCaptureSidecar(t *testing.T) {
 	pod := sidecarTestPod()
 	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(capture).Build()}
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
-	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg))
+	require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, cfg, podGPUs{}, nil))
 	require.Len(t, pod.Spec.Containers, 2)
-	require.Equal(t, reporter.SecretName(capture.Name), pod.Annotations[reporter.AccessSecretAnnotation])
+	require.NotEmpty(t, pod.Annotations[reporter.AccessSecretAnnotation])
 }
 
 func TestSkipSidecarForTerminalCapture(t *testing.T) {

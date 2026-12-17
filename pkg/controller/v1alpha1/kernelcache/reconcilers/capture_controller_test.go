@@ -18,6 +18,7 @@ package reconcilers
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/reporter"
 )
 
@@ -93,12 +95,12 @@ func TestCaptureControllerCreatesDeterministicCaptureAndReporterIdentity(t *test
 
 	const (
 		namespace   = "team"
-		captureName = "model-kcc-669889f77f"
+		captureName = "model-kcc-669889f77f-tesla-t4"
 		sessionID   = "session-id"
 		podUID      = "pod-uid"
 	)
 	controller := true
-	captureValue, err := captureconfig.MarshalCaptureConfig(newTestCaptureConfig(captureName, sessionID))
+	captureValue, err := captureconfig.MarshalCaptureConfig(newTestCaptureConfig("model-kcc-669889f77f", sessionID))
 	require.NoError(t, err)
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
 		Name: "model", Namespace: namespace, UID: "deployment-uid",
@@ -113,7 +115,7 @@ func TestCaptureControllerCreatesDeterministicCaptureAndReporterIdentity(t *test
 				"pod-template-hash":                   "669889f77f",
 			},
 			Annotations: map[string]string{
-				reporter.AccessSecretAnnotation:             reporter.SecretName(captureName),
+				reporter.AccessSecretAnnotation:             reporter.SecretName(sessionID),
 				constants.KernelCacheNodeGroupAnnotationKey: "gpu-workers",
 			},
 			OwnerReferences: []metav1.OwnerReference{{
@@ -125,6 +127,7 @@ func TestCaptureControllerCreatesDeterministicCaptureAndReporterIdentity(t *test
 			Name: "mcv",
 			Env:  []corev1.EnvVar{{Name: captureconfig.CaptureConfigEnv, Value: captureValue}},
 		}}},
+		Status: linkerStatus(gpumodel.Decision{GPUModel: "Tesla T4", Identified: true}),
 	}
 	replicaSet := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
 		Name: "model-669889f77f", Namespace: namespace, UID: "replicaset-uid",
@@ -173,7 +176,8 @@ func TestCaptureControllerCreatesDeterministicCaptureAndReporterIdentity(t *test
 	require.Equal(t, "true", capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey])
 	require.Empty(t, capture.Annotations)
 	require.Equal(t, v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: deployment.Name}, capture.Spec.SourceRef)
-	require.Equal(t, "registry.example/team/cache:session", capture.Spec.TargetImage)
+	require.Equal(t, "Tesla T4", capture.Spec.GPUModel)
+	require.Equal(t, "registry.example/team/cache:session-tesla-t4", capture.Spec.TargetImage)
 	require.Equal(t, []v1alpha1.KernelCachePath{{ContainerName: "localmodelcache-container", ContainerPath: "/tmp/vllm", OCIPath: "io.vllm.cache"}}, capture.Spec.CachePaths)
 	require.Len(t, capture.OwnerReferences, 1)
 	require.Equal(t, replicaSet.UID, capture.OwnerReferences[0].UID)
@@ -191,9 +195,11 @@ func TestCaptureControllerCreatesDeterministicCaptureAndReporterIdentity(t *test
 	tokenBinding := &rbacv1.RoleBinding{}
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: reporter.TokenRequesterRole}, tokenBinding))
 	require.Equal(t, reporter.TokenRequesterRole, tokenBinding.RoleRef.Name)
-	secret, err := clientset.CoreV1().Secrets(namespace).Get(ctx, reporter.SecretName(captureName), metav1.GetOptions{})
+	secret, err := clientset.CoreV1().Secrets(namespace).Get(ctx, reporter.SecretName(sessionID), metav1.GetOptions{})
 	require.NoError(t, err)
-	require.Contains(t, secret.Data, reporter.AccessKey)
+	var access reporter.Credential
+	require.NoError(t, json.Unmarshal(secret.Data[reporter.AccessKey], &access))
+	require.Equal(t, reporter.Target{CaptureName: captureName, TargetImage: capture.Spec.TargetImage}, access.Target)
 
 	capture.Status.Phase = v1alpha1.KernelCacheCapturePhaseComplete
 	require.NoError(t, k8sClient.Status().Update(ctx, capture))
@@ -204,7 +210,7 @@ func TestCaptureControllerCreatesDeterministicCaptureAndReporterIdentity(t *test
 	} {
 		require.NoError(t, k8sClient.Delete(ctx, object))
 	}
-	require.NoError(t, clientset.CoreV1().Secrets(namespace).Delete(ctx, reporter.SecretName(captureName), metav1.DeleteOptions{}))
+	require.NoError(t, clientset.CoreV1().Secrets(namespace).Delete(ctx, reporter.SecretName(sessionID), metav1.DeleteOptions{}))
 	result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
 	require.NoError(t, err)
 	require.Equal(t, ctrl.Result{}, result)
@@ -215,7 +221,7 @@ func TestCaptureControllerCreatesDeterministicCaptureAndReporterIdentity(t *test
 	} {
 		require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(object), object)))
 	}
-	_, err = clientset.CoreV1().Secrets(namespace).Get(ctx, reporter.SecretName(captureName), metav1.GetOptions{})
+	_, err = clientset.CoreV1().Secrets(namespace).Get(ctx, reporter.SecretName(sessionID), metav1.GetOptions{})
 	require.True(t, apierrors.IsNotFound(err))
 }
 

@@ -95,7 +95,7 @@ func TestSidecarRunsAsTheRuntimeUser(t *testing.T) {
 			pod := securityTestPod("vllm/vllm-openai:v0.23.0")
 			pod.Spec.SecurityContext = &corev1.PodSecurityContext{RunAsUser: test.podUser}
 			pod.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{RunAsUser: test.containerUser}
-			require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, securityTestConfig()))
+			require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, securityTestConfig(), podGPUs{}, nil))
 			require.Len(t, pod.Spec.Containers, 2)
 			sidecar := pod.Spec.Containers[1].SecurityContext
 			require.Equal(t, test.want, sidecar.RunAsUser)
@@ -108,7 +108,7 @@ func TestSidecarRunsAsTheRuntimeUser(t *testing.T) {
 func TestSidecarSkipsFloatingImages(t *testing.T) {
 	mutator := &PodMutator{Client: securityTestClient(t)}
 	for _, image := range []string{"vllm/vllm-openai:latest", "vllm/vllm-openai"} {
-		err := mutator.injectMCVSidecar(context.Background(), securityTestPod(image), securityTestConfig())
+		err := mutator.injectMCVSidecar(context.Background(), securityTestPod(image), securityTestConfig(), podGPUs{}, nil)
 		require.ErrorContains(t, err, "names no version or digest", image)
 	}
 }

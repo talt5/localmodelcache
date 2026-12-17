@@ -26,6 +26,7 @@ import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=kcn
+// +kubebuilder:printcolumn:name="GPU",type=string,JSONPath=".status.gpuModels"
 // +kubebuilder:printcolumn:name="Ready",type=integer,JSONPath=".status.counts.cachesReady"
 // +kubebuilder:printcolumn:name="Preparing",type=integer,JSONPath=".status.counts.cachesPreparing"
 // +kubebuilder:printcolumn:name="Error",type=integer,JSONPath=".status.counts.cachesError"
@@ -52,6 +53,13 @@ const (
 // KernelCacheNodeStatus defines node-local cache preparation and usage status.
 // +k8s:openapi-gen=true
 type KernelCacheNodeStatus struct {
+	// GPUModels lists the models of the node's NVIDIA GPUs, as the driver names them. Only caches
+	// made for the node's model are prepared on it. A node with several models gets none, because
+	// nothing tells which one a Pod gets.
+	// +optional
+	// +listType=set
+	GPUModels []string `json:"gpuModels,omitempty"`
+
 	// CacheStatus maps "namespace/name" to node-local cache status.
 	// +optional
 	CacheStatus map[string]KernelCacheNodeCacheInfo `json:"cacheStatus,omitempty"`

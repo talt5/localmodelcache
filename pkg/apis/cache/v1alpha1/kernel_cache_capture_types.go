@@ -25,6 +25,7 @@ import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=kcc
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=".status.phase"
+// +kubebuilder:printcolumn:name="GPU",type=string,JSONPath=".spec.gpuModel"
 // +kubebuilder:printcolumn:name="Image",type=string,JSONPath=".status.artifact.imageReference"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 type KernelCacheCapture struct {
@@ -40,6 +41,12 @@ type KernelCacheCaptureSpec struct {
 	// SourceRef identifies the source Deployment.
 	// +kubebuilder:validation:Required
 	SourceRef KernelCacheSourceRef `json:"sourceRef"`
+
+	// GPUModel is the model of the GPU to capture on, as the NVIDIA driver names it. Each model
+	// has a capture of its own. It is empty for a capture on nodes without an NVIDIA GPU.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	GPUModel string `json:"gpuModel,omitempty"`
 
 	// TargetImage is the capture destination. If empty, the capture integration generates one.
 	// +optional
