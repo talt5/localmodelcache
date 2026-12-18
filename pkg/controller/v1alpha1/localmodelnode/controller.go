@@ -449,9 +449,12 @@ func (c *LocalModelNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	// 3. Get LocalModelNode CR
+	// 3. Get LocalModelNode CR, from the API server: the status that the node agent wrote on its
+	// last pass must be there, or the folders it found look unknown and are deleted. The next pass
+	// starts a millisecond after that write when it created a download Job, often before the cache
+	// has it.
 	localModelNode := v1alpha1.LocalModelNode{}
-	if err := c.Get(ctx, req.NamespacedName, &localModelNode); err != nil {
+	if err := c.APIReader.Get(ctx, req.NamespacedName, &localModelNode); err != nil {
 		c.Log.Error(err, "Error getting LocalModelNode", "name", req.Name)
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
