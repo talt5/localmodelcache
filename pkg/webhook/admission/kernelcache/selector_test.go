@@ -454,6 +454,7 @@ func readyCache(name string, cacheIdentity v1alpha1.KernelCacheIdentity) v1alpha
 				ImageReference: "registry.example/cache@sha256:" + strings.Repeat("d", 64),
 				CachePaths:     []v1alpha1.KernelCachePath{{ContainerName: "vllm", ContainerPath: "/cache", OCIPath: "io.vllm.cache"}},
 				Identity:       cacheIdentity,
+				CPUModel:       testCPU,
 			},
 		},
 		Status: v1alpha1.KernelCacheStatus{State: v1alpha1.KernelCacheStateReady},
@@ -463,7 +464,7 @@ func readyCache(name string, cacheIdentity v1alpha1.KernelCacheIdentity) v1alpha
 func kernelCacheNode(name string, cache v1alpha1.KernelCache, state v1alpha1.KernelCacheNodePreparationState) v1alpha1.KernelCacheNode {
 	return v1alpha1.KernelCacheNode{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Status: v1alpha1.KernelCacheNodeStatus{CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
+		Status: v1alpha1.KernelCacheNodeStatus{CPUModels: []string{testCPU}, CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
 			cache.Namespace + "/" + cache.Name: kernelCacheNodeInfo(cache, state),
 		}},
 	}

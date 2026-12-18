@@ -56,6 +56,7 @@ func TestKernelCacheReconcilerCreatesPrefetchJobAndAggregatesStatus(t *testing.T
 		Spec: v1alpha1.KernelCacheSpec{
 			Artifact: v1alpha1.KernelCacheArtifact{
 				ImageReference: "registry.example/cache@sha256:" + strings.Repeat("a", 64),
+				CPUModel:       testCPU,
 				Identity: v1alpha1.KernelCacheIdentity{Factors: map[string]string{
 					"runtimeImage": "registry.example/vllm@sha256:" + strings.Repeat("b", 64),
 				}},
@@ -71,7 +72,7 @@ func TestKernelCacheReconcilerCreatesPrefetchJobAndAggregatesStatus(t *testing.T
 		ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: map[string]string{"role": "gpu", "kubernetes.io/hostname": "node-a"}},
 		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
 	}
-	kernelCacheNode := &v1alpha1.KernelCacheNode{ObjectMeta: metav1.ObjectMeta{Name: node.Name}, Status: v1alpha1.KernelCacheNodeStatus{CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
+	kernelCacheNode := &v1alpha1.KernelCacheNode{ObjectMeta: metav1.ObjectMeta{Name: node.Name}, Status: v1alpha1.KernelCacheNodeStatus{CPUModels: []string{testCPU}, CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
 		"team/cache": {State: v1alpha1.KernelCacheNodePreparationStatePending},
 	}}}
 	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.LocalModelConfigMapName, Namespace: constants.SystemNamespace}, Data: map[string]string{
@@ -154,6 +155,7 @@ func TestKernelCacheReconcilerAggregatesStatusDespiteRuntimePrefetchFailure(t *t
 					Spec: v1alpha1.KernelCacheSpec{
 						Artifact: v1alpha1.KernelCacheArtifact{
 							ImageReference: "registry.example/cache@sha256:" + strings.Repeat("a", 64),
+							CPUModel:       testCPU,
 							Identity:       v1alpha1.KernelCacheIdentity{Factors: map[string]string{"runtimeImage": runtimeImage}},
 						},
 						NodeGroupRef: &corev1.LocalObjectReference{Name: "gpu"},
@@ -167,7 +169,7 @@ func TestKernelCacheReconcilerAggregatesStatusDespiteRuntimePrefetchFailure(t *t
 					ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "node-uid", Labels: map[string]string{"role": "gpu", "kubernetes.io/hostname": "node-a"}},
 					Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
 				}
-				kernelCacheNode := &v1alpha1.KernelCacheNode{ObjectMeta: metav1.ObjectMeta{Name: node.Name}, Status: v1alpha1.KernelCacheNodeStatus{CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
+				kernelCacheNode := &v1alpha1.KernelCacheNode{ObjectMeta: metav1.ObjectMeta{Name: node.Name}, Status: v1alpha1.KernelCacheNodeStatus{CPUModels: []string{testCPU}, CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
 					"team/cache": {State: v1alpha1.KernelCacheNodePreparationStateReady},
 				}}}
 				if !ready {
@@ -248,10 +250,10 @@ func TestKernelCacheReconcilerAggregatesStatusDespiteRuntimePrefetchFailure(t *t
 func TestAggregateKernelCacheNodeStatuses(t *testing.T) {
 	kernelCache := &v1alpha1.KernelCache{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "team"}}
 	kernelCacheNodes := &v1alpha1.KernelCacheNodeList{Items: []v1alpha1.KernelCacheNode{
-		{ObjectMeta: metav1.ObjectMeta{Name: "ready"}, Status: v1alpha1.KernelCacheNodeStatus{CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
+		{ObjectMeta: metav1.ObjectMeta{Name: "ready"}, Status: v1alpha1.KernelCacheNodeStatus{CPUModels: []string{testCPU}, CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
 			"team/cache": {State: v1alpha1.KernelCacheNodePreparationStateReady},
 		}}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "preparing"}, Status: v1alpha1.KernelCacheNodeStatus{CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
+		{ObjectMeta: metav1.ObjectMeta{Name: "preparing"}, Status: v1alpha1.KernelCacheNodeStatus{CPUModels: []string{testCPU}, CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
 			"team/cache": {State: v1alpha1.KernelCacheNodePreparationStatePulling},
 		}}},
 	}}

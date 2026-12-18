@@ -23,6 +23,9 @@ spec:
     - jsonPath: .spec.gpuModel
       name: GPU
       type: string
+    - jsonPath: .spec.cpuModel
+      name: CPU
+      type: string
     - jsonPath: .status.artifact.imageReference
       name: Image
       type: string
@@ -70,6 +73,9 @@ spec:
                 maxItems: 64
                 type: array
                 x-kubernetes-list-type: atomic
+              cpuModel:
+                maxLength: 128
+                type: string
               gpuModel:
                 maxLength: 128
                 type: string
@@ -153,6 +159,9 @@ spec:
                     minItems: 1
                     type: array
                     x-kubernetes-list-type: atomic
+                  cpuModel:
+                    maxLength: 128
+                    type: string
                   gpuModel:
                     maxLength: 128
                     type: string

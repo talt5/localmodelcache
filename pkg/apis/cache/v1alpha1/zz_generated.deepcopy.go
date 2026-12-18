@@ -582,6 +582,11 @@ func (in *KernelCacheNodeStatus) DeepCopyInto(out *KernelCacheNodeStatus) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.CPUModels != nil {
+		in, out := &in.CPUModels, &out.CPUModels
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.CacheStatus != nil {
 		in, out := &in.CacheStatus, &out.CacheStatus
 		*out = make(map[string]KernelCacheNodeCacheInfo, len(*in))

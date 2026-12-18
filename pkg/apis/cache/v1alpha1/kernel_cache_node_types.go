@@ -27,6 +27,7 @@ import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=kcn
 // +kubebuilder:printcolumn:name="GPU",type=string,JSONPath=".status.gpuModels"
+// +kubebuilder:printcolumn:name="CPU",type=string,JSONPath=".status.cpuModels",priority=1
 // +kubebuilder:printcolumn:name="Ready",type=integer,JSONPath=".status.counts.cachesReady"
 // +kubebuilder:printcolumn:name="Preparing",type=integer,JSONPath=".status.counts.cachesPreparing"
 // +kubebuilder:printcolumn:name="Error",type=integer,JSONPath=".status.counts.cachesError"
@@ -59,6 +60,13 @@ type KernelCacheNodeStatus struct {
 	// +optional
 	// +listType=set
 	GPUModels []string `json:"gpuModels,omitempty"`
+
+	// CPUModels lists the models of the node's CPUs, as /proc/cpuinfo names them. On a node without
+	// an NVIDIA GPU only caches made for its CPU model are prepared. A node with several CPU models
+	// gets none there, because nothing tells which one a Pod runs on.
+	// +optional
+	// +listType=set
+	CPUModels []string `json:"cpuModels,omitempty"`
 
 	// CacheStatus maps "namespace/name" to node-local cache status.
 	// +optional

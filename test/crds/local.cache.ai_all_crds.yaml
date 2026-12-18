@@ -917,6 +917,9 @@ spec:
     - jsonPath: .spec.gpuModel
       name: GPU
       type: string
+    - jsonPath: .spec.cpuModel
+      name: CPU
+      type: string
     - jsonPath: .status.artifact.imageReference
       name: Image
       type: string
@@ -964,6 +967,9 @@ spec:
                 maxItems: 64
                 type: array
                 x-kubernetes-list-type: atomic
+              cpuModel:
+                maxLength: 128
+                type: string
               gpuModel:
                 maxLength: 128
                 type: string
@@ -1047,6 +1053,9 @@ spec:
                     minItems: 1
                     type: array
                     x-kubernetes-list-type: atomic
+                  cpuModel:
+                    maxLength: 128
+                    type: string
                   gpuModel:
                     maxLength: 128
                     type: string
@@ -1261,6 +1270,10 @@ spec:
     - jsonPath: .status.gpuModels
       name: GPU
       type: string
+    - jsonPath: .status.cpuModels
+      name: CPU
+      priority: 1
+      type: string
     - jsonPath: .status.counts.cachesReady
       name: Ready
       type: integer
@@ -1343,6 +1356,11 @@ spec:
                 - cachesReady
                 - totalPodsUsing
                 type: object
+              cpuModels:
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               gpuModels:
                 items:
                   type: string
@@ -1378,6 +1396,9 @@ spec:
       type: string
     - jsonPath: .spec.artifact.gpuModel
       name: GPU
+      type: string
+    - jsonPath: .spec.artifact.cpuModel
+      name: CPU
       type: string
     - jsonPath: .status.mountType
       name: MountType
@@ -1432,6 +1453,9 @@ spec:
                     minItems: 1
                     type: array
                     x-kubernetes-list-type: atomic
+                  cpuModel:
+                    maxLength: 128
+                    type: string
                   gpuModel:
                     maxLength: 128
                     type: string

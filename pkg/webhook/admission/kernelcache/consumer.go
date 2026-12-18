@@ -34,6 +34,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 )
 
 const (
@@ -43,20 +44,20 @@ const (
 	kernelCacheTargetVolumeName = "kernel-cache-runtime"
 )
 
-// injectKernelCacheArtifact mounts the best cache of each GPU model that the Pod can land on, and
-// returns their models. The scheduler has not picked a node yet, so the linker chooses between
-// them once the Pod is on one.
+// injectKernelCacheArtifact mounts the best cache of each GPU model, or CPU model of nodes without
+// an NVIDIA GPU, that the Pod can land on, and returns what they are for. The scheduler has not
+// picked a node yet, so the linker chooses between them once the Pod is on one.
 func (m *PodMutator) injectKernelCacheArtifact(
 	ctx context.Context,
 	pod *corev1.Pod,
 	cfg *kernelcacheconfig.KernelCacheConfig,
 	gpus podGPUs,
-) ([]string, error) {
+) ([]gpumodel.Target, error) {
 	selections, err := m.findKernelCacheSelectionsWithConfig(ctx, pod, cfg, gpus)
 	if err != nil {
 		return nil, err
 	}
-	var models []string
+	var models []gpumodel.Target
 	var problem error
 	mutatedPod := pod.DeepCopy()
 	for _, selection := range selections {
@@ -74,7 +75,7 @@ func (m *PodMutator) injectKernelCacheArtifact(
 			continue
 		}
 		mutatedPod = withCache
-		models = append(models, cache.Spec.Artifact.GPUModel)
+		models = append(models, targetOf(cache))
 	}
 	if len(models) == 0 {
 		return nil, problem
@@ -125,12 +126,13 @@ func (m *PodMutator) findKernelCacheSelectionsWithConfig(
 		return nil, err
 	}
 	for _, selection := range selections {
-		logger.Info("Matched KernelCache", "kernelCache", client.ObjectKeyFromObject(selection.cache), "matchType", selection.matchType, "gpuModel", selection.cache.Spec.Artifact.GPUModel)
+		target := targetOf(selection.cache)
+		logger.Info("Matched KernelCache", "kernelCache", client.ObjectKeyFromObject(selection.cache), "matchType", selection.matchType, "gpuModel", target.GPUModel, "cpuModel", target.CPUModel)
 	}
 	return selections, nil
 }
 
-// selectKernelCacheCandidates returns one cache for each GPU model, and prefers workload matches
+// selectKernelCacheCandidates returns one cache for each GPU or CPU model, and prefers workload matches
 // to compatibility matches. When caches fit the Pod but none can be mounted into it, it returns
 // why, so that the Pod's creator learns it instead of the Pod starting without a cache in silence.
 func selectKernelCacheCandidates(
@@ -143,7 +145,7 @@ func selectKernelCacheCandidates(
 	gpus podGPUs,
 ) ([]kernelCacheSelection, error) {
 	var selections []kernelCacheSelection
-	selected := map[string]bool{}
+	selected := map[gpumodel.Target]bool{}
 	var mountProblem error
 	for _, match := range []struct {
 		matches   func(v1alpha1.KernelCacheIdentity, kernelCacheNodeCandidate) bool
@@ -160,7 +162,7 @@ func selectKernelCacheCandidates(
 			if err != nil {
 				return nil, err
 			}
-			if !found || selected[cache.Spec.Artifact.GPUModel] || !gpus.canGet(cache.Spec.Artifact.GPUModel) {
+			if !found || selected[targetOf(cache)] || !gpus.canGet(targetOf(cache)) {
 				continue
 			}
 			if err := cacheMountProblem(cache, pod, cfg); err != nil {
@@ -169,7 +171,7 @@ func selectKernelCacheCandidates(
 				}
 				continue
 			}
-			selected[cache.Spec.Artifact.GPUModel] = true
+			selected[targetOf(cache)] = true
 			selections = append(selections, kernelCacheSelection{cache: cache, matchType: match.matchType})
 		}
 	}
@@ -272,8 +274,10 @@ func injectKernelCacheMount(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache, 
 		if err := addKernelCacheVolumeMount(linker, targetMount, false); err != nil {
 			return err
 		}
+		target := gpumodel.TargetOf(kernelCache.Spec.Artifact.GPUModel, kernelCache.Spec.Artifact.CPUModel)
 		linker.Args = append(linker.Args,
-			kernelCache.Spec.Artifact.GPUModel,
+			target.GPUModel,
+			target.CPUModel,
 			kernelCacheUsageRef(kernelCache),
 			path.Join(sourceMount.MountPath, path.Clean(cachePath.OCIPath)),
 			cachePath.ContainerPath,
@@ -284,6 +288,11 @@ func injectKernelCacheMount(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache, 
 	}
 	recordKernelCacheUsage(pod, kernelCache)
 	return nil
+}
+
+// targetOf returns what a cache was made for.
+func targetOf(kernelCache *v1alpha1.KernelCache) gpumodel.Target {
+	return gpumodel.TargetOf(kernelCache.Spec.Artifact.GPUModel, kernelCache.Spec.Artifact.CPUModel)
 }
 
 func kernelCacheUsageRef(kernelCache *v1alpha1.KernelCache) string {

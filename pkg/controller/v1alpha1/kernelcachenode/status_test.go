@@ -58,6 +58,7 @@ func TestDiscoverCachesForNode(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "qwen-cache", Namespace: "staging"},
 		Spec: v1alpha1.KernelCacheSpec{
 			Artifact: v1alpha1.KernelCacheArtifact{
+				CPUModel: testCPU,
 				Identity: v1alpha1.KernelCacheIdentity{
 					Footprints: v1alpha1.KernelCacheFootprints{
 						WorkloadFootprint:      "sha256:1111111111111111111111111111111111111111111111111111111111111111",
@@ -79,7 +80,7 @@ func TestDiscoverCachesForNode(t *testing.T) {
 		WithObjects(node, nodeGroup, kernelCache).
 		Build()
 	reconciler := &KernelCacheNodeReconciler{Client: k8sClient, NodeName: node.Name}
-	kernelCacheNode := &v1alpha1.KernelCacheNode{}
+	kernelCacheNode := &v1alpha1.KernelCacheNode{Status: v1alpha1.KernelCacheNodeStatus{CPUModels: []string{testCPU}}}
 
 	podsUsing, changed, err := reconciler.discoverCaches(context.Background(), kernelCacheNode, nodeGroup.Name)
 	if err != nil {
@@ -140,11 +141,14 @@ func TestDiscoverCachesRemovesAndRestoresEntryWithNodeReadiness(t *testing.T) {
 	}
 	kernelCache := &v1alpha1.KernelCache{
 		ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "team"},
-		Spec:       v1alpha1.KernelCacheSpec{NodeGroupRef: &corev1.LocalObjectReference{Name: nodeGroup.Name}},
+		Spec: v1alpha1.KernelCacheSpec{
+			NodeGroupRef: &corev1.LocalObjectReference{Name: nodeGroup.Name},
+			Artifact:     v1alpha1.KernelCacheArtifact{CPUModel: testCPU},
+		},
 	}
 	kernelCacheNode := &v1alpha1.KernelCacheNode{
 		ObjectMeta: metav1.ObjectMeta{Name: nodeName},
-		Status: v1alpha1.KernelCacheNodeStatus{CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
+		Status: v1alpha1.KernelCacheNodeStatus{CPUModels: []string{testCPU}, CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
 			"team/cache": {State: v1alpha1.KernelCacheNodePreparationStateReady},
 		}},
 	}

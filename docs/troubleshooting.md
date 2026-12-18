@@ -348,8 +348,8 @@ kubectl logs -n localmodelcache deployment/localmodelcache-controller-manager | 
 | A `KernelCacheCapture` gets a `CaptureNotUsed` event | The capture was not created by the controller for this revision | Delete it. The next Pod of the revision captures. |
 | The `KernelCacheCapture` is `Complete`, and its `Ready` condition says `SignerUnavailable`, `SigningFailed` or `RegistryUnavailable` | The image is in the registry, but the controller could not sign it, for example because cert-manager has not issued the Secret `kernelcache-signer` | Fix what the message names. The controller tries again every minute. |
 | A deleted `KernelCache` stays deleted, and the Pods start without a cache | The controller does not create it again from its capture | Delete the `KernelCacheCapture` as well, and the next Pod captures. |
-| A Pod gets a Normal `KernelCacheNotLoaded` event, `no kernel cache for <GPU>` | The caches that fit the Pod were made on other GPU models | Nothing: the Pod captures a cache for its GPU, and the next ones load it. See [GPU models](kernel-cache.md#gpu-models). |
-| A Pod gets a Warning `KernelCacheNotLoaded` event | The Pod's GPU model is not known, for example because its node has several models | See [GPU models](kernel-cache.md#gpu-models). |
+| A Pod gets a Normal `KernelCacheNotLoaded` event, `no kernel cache for <GPU>` or `for the CPU <model>` | The caches that fit the Pod were made on other GPU or CPU models | Nothing: the Pod captures a cache for its GPU or CPU, and the next ones load it. See [GPU models](kernel-cache.md#gpu-models) and [CPU models](kernel-cache.md#cpu-models). |
+| A Pod gets a Warning `KernelCacheNotLoaded` event | The Pod's GPU model is not known, for example because its node has several models, or on a node without an NVIDIA GPU, its CPU model | See [GPU models](kernel-cache.md#gpu-models) and [CPU models](kernel-cache.md#cpu-models). |
 | A `KernelCacheNotLoaded` event says that the image of a cache `has no` folder | The cache image lacks the path that the `KernelCache` names | Delete the `KernelCache` and its `KernelCacheCapture` to capture again. |
 | A `KernelCacheCapture` gets an `AmbiguousNodeGroup` event | Its node is in several `KernelCacheNodeGroup`s | Set `local.cache.ai/kernelcache-nodegroup` on the Pod template. |
 | A `KernelCacheCapture` gets a `NoMatchingNodeGroup` event | Its node is in no `KernelCacheNodeGroup` | Add the node to a group. |
@@ -366,7 +366,8 @@ kubectl describe kernelcache <cache> -n <namespace>
 | `FeatureDisabled` | The kernel cache is turned off in `localmodelcache-config`. |
 | `NodeGroupNotFound` | Its `KernelCacheNodeGroup` does not exist, or it names none and there is no default. |
 | `NoMatchingNodes`, `NoReadyNodes` | No node of the group exists, or none is ready. |
-| `NoNodeWithGPUModel` | No ready node of the group has the GPU model of the cache, or the cache does not name its model and all the nodes have NVIDIA GPUs. The message says which. |
+| `NoNodeWithGPUModel` | No ready node of the group has the GPU model of the cache. |
+| `NoNodeWithCPUModel` | No ready node of the group without an NVIDIA GPU has the CPU model of the cache, or the cache names neither a GPU model nor a CPU model, as one captured before 0.7 or created without them. The message says what to do. |
 | `ConfigError` | The `kernelcache` settings could not be read, or the mount type is not supported. |
 | `VerificationFailed` | Its image has no signature that the configured CA and `subjectRegexp` accept. The message says why, and the controller checks again every ten minutes. See [Signatures](kernel-cache.md#signatures). |
 | `RegistryUnavailable` | The controller could not read the image or its signature from the registry. The message says why, and the controller tries again every minute. |

@@ -43,10 +43,18 @@ type KernelCacheArtifact struct {
 
 	// GPUModel is the model of the GPU that the cache was made on, as the NVIDIA driver names it,
 	// such as "NVIDIA L4". A Pod loads the cache only on a GPU of this model. A cache without a
-	// model loads only on nodes without an NVIDIA GPU.
+	// model loads only on nodes without an NVIDIA GPU, whose CPU model is its CPUModel.
 	// +optional
 	// +kubebuilder:validation:MaxLength=128
 	GPUModel string `json:"gpuModel,omitempty"`
+
+	// CPUModel is the model of the CPU that a cache without a GPU model was made on, as
+	// /proc/cpuinfo names it, such as "AMD EPYC 7R13 Processor". Compiled CPU kernels use the
+	// instructions of the CPU that compiled them, so a Pod loads such a cache only on a node with
+	// this CPU model. A cache with a GPU model ignores it.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	CPUModel string `json:"cpuModel,omitempty"`
 }
 
 // KernelCachePath describes one cache directory in the source container and OCI artifact.

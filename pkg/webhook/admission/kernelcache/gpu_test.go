@@ -18,6 +18,7 @@ package kernelcache
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -68,7 +70,7 @@ func (c *gpuCluster) addNode(t *testing.T, name string, resourceName corev1.Reso
 	}
 	require.NoError(t, c.mutator.Client.Create(t.Context(), node))
 	kernelCacheNode := &v1alpha1.KernelCacheNode{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: v1alpha1.KernelCacheNodeStatus{
-		GPUModels: models, CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{},
+		GPUModels: models, CPUModels: []string{testCPU}, CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{},
 	}}
 	for _, cache := range caches {
 		kernelCacheNode.Status.CacheStatus[cache.Namespace+"/"+cache.Name] = kernelCacheNodeInfo(cache, v1alpha1.KernelCacheNodePreparationStateReady)
@@ -94,9 +96,11 @@ func (c *gpuCluster) cache(t *testing.T, name, model string) v1alpha1.KernelCach
 
 func (c *gpuCluster) capture(t *testing.T, model string, phase v1alpha1.KernelCacheCapturePhase) {
 	t.Helper()
+	// The nodes without a GPU have the test's CPU.
+	target := gpumodel.TargetOf(model, testCPU)
 	require.NoError(t, c.mutator.Client.Create(t.Context(), &v1alpha1.KernelCacheCapture{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: constants.KernelCacheCaptureRevisionName("vllm", "669889f77f", model)},
-		Spec:       v1alpha1.KernelCacheCaptureSpec{GPUModel: model, TargetImage: constants.KernelCacheGPUTargetImage("registry.example:5000/team/own:v1", model)},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: constants.KernelCacheCaptureRevisionName("vllm", "669889f77f", target.Name())},
+		Spec:       v1alpha1.KernelCacheCaptureSpec{GPUModel: target.GPUModel, CPUModel: target.CPUModel, TargetImage: constants.KernelCacheGPUTargetImage("registry.example:5000/team/own:v1", target.Name())},
 		Status:     v1alpha1.KernelCacheCaptureStatus{Phase: phase},
 	}))
 }
@@ -131,8 +135,8 @@ func offeredModels(t *testing.T, pod *corev1.Pod) []string {
 		return nil
 	}
 	var models []string
-	for group := range slices.Chunk(pod.Spec.InitContainers[index].Args[2:], 4) {
-		require.Len(t, group, 4)
+	for group := range slices.Chunk(pod.Spec.InitContainers[index].Args[2:], 5) {
+		require.Len(t, group, 5)
 		models = append(models, group[0])
 	}
 	return models
@@ -161,12 +165,12 @@ func TestPodGetsACacheForEachGPUModel(t *testing.T) {
 			images = append(images, volume.Name)
 		}
 	}
-	targets := make([]string, 0, len(linker.Args)/4)
-	for group := range slices.Chunk(linker.Args[2:], 4) {
-		targets = append(targets, group[3])
+	targets := make([]string, 0, len(linker.Args)/5)
+	for group := range slices.Chunk(linker.Args[2:], 5) {
+		targets = append(targets, group[4])
 		require.True(t, slices.ContainsFunc(linker.VolumeMounts, func(mount corev1.VolumeMount) bool {
-			return mount.ReadOnly && strings.HasPrefix(group[2], mount.MountPath+"/")
-		}), group[2])
+			return mount.ReadOnly && strings.HasPrefix(group[3], mount.MountPath+"/")
+		}), group[3])
 	}
 	require.Equal(t, []string{"kernel-cache-source-0", "kernel-cache-source-1"}, images)
 	require.Equal(t, []string{"/cache/vllm", "/cache/vllm"}, targets)
@@ -327,4 +331,86 @@ func TestLinkerOfANonRootPodHasAUser(t *testing.T) {
 	pod := cluster.admit(t)
 	require.True(t, hasCapturePlan(pod))
 	require.Equal(t, new(kernelCacheLinkerUser), pod.Spec.InitContainers[0].SecurityContext.RunAsUser)
+}
+
+// offeredTargets are what the caches that the linker can choose from were made for.
+func offeredTargets(t *testing.T, pod *corev1.Pod) []gpumodel.Target {
+	t.Helper()
+	index := findContainerIndex(pod.Spec.InitContainers, kernelCacheLinkerName)
+	if index < 0 {
+		return nil
+	}
+	var targets []gpumodel.Target
+	for group := range slices.Chunk(pod.Spec.InitContainers[index].Args[2:], 5) {
+		targets = append(targets, gpumodel.Target{GPUModel: group[0], CPUModel: group[1]})
+	}
+	return targets
+}
+
+// A Pod without a GPU gets the cache of each CPU model that it can land on, and captures on a CPU
+// model without one. A cache that does not name its CPU, as one captured before this release, is
+// for no node.
+func TestPodGetsACacheForEachCPUModel(t *testing.T) {
+	const xeon = "Intel(R) Xeon(R) Platinum 8488C"
+	tests := []struct {
+		name string
+		// nodes are the CPU models of the nodes, one node each; "" names none.
+		nodes []string
+		// caches are the CPU models of the caches; "" names none.
+		caches []string
+		// finished are the CPU models whose capture ended; "" is a capture of an earlier release.
+		finished    []string
+		wantOffered []string
+		wantCapture bool
+	}{
+		{name: "the cache of the CPU", nodes: []string{testCPU}, caches: []string{testCPU}, wantOffered: []string{testCPU}},
+		{name: "a cache of another CPU", nodes: []string{testCPU}, caches: []string{xeon}, wantCapture: true},
+		{name: "two CPU models, one cache", nodes: []string{testCPU, xeon}, caches: []string{testCPU}, wantOffered: []string{testCPU}, wantCapture: true},
+		{name: "two CPU models, two caches", nodes: []string{testCPU, xeon}, caches: []string{testCPU, xeon}, wantOffered: []string{testCPU, xeon}},
+		{name: "captured before this release", nodes: []string{testCPU}, caches: []string{""}, finished: []string{""}, wantCapture: true},
+		{name: "captured without success", nodes: []string{testCPU}, finished: []string{testCPU}},
+		// The linker of such a node captures nothing.
+		{name: "no node names its CPU", nodes: []string{""}, caches: []string{testCPU}, wantOffered: []string{testCPU}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cluster := newGPUCluster(t)
+			delete(cluster.pod.Spec.Containers[0].Resources.Limits, "nvidia.com/gpu")
+			var caches []v1alpha1.KernelCache
+			for index, cpu := range test.caches {
+				cache := cluster.cache(t, fmt.Sprintf("cache-%d", index), "")
+				cache.Spec.Artifact.CPUModel = cpu
+				require.NoError(t, cluster.mutator.Client.Update(t.Context(), &cache))
+				caches = append(caches, cache)
+			}
+			for index, cpu := range test.nodes {
+				name := fmt.Sprintf("node-%d", index)
+				cluster.addNode(t, name, "", nil, caches...)
+				node := &v1alpha1.KernelCacheNode{}
+				require.NoError(t, cluster.mutator.Client.Get(t.Context(), client.ObjectKey{Name: name}, node))
+				node.Status.CPUModels = nil
+				if cpu != "" {
+					node.Status.CPUModels = []string{cpu}
+				}
+				require.NoError(t, cluster.mutator.Client.Update(t.Context(), node))
+			}
+			for _, cpu := range test.finished {
+				name := constants.KernelCacheCaptureRevisionName("vllm", "669889f77f", cpu)
+				require.NoError(t, cluster.mutator.Client.Create(t.Context(), &v1alpha1.KernelCacheCapture{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: name},
+					Spec:       v1alpha1.KernelCacheCaptureSpec{CPUModel: cpu},
+					Status:     v1alpha1.KernelCacheCaptureStatus{Phase: v1alpha1.KernelCacheCapturePhaseComplete},
+				}))
+			}
+			pod := cluster.admit(t)
+			targets := offeredTargets(t, pod)
+			offered := make([]string, 0, len(targets))
+			for _, target := range targets {
+				require.Empty(t, target.GPUModel)
+				offered = append(offered, target.CPUModel)
+			}
+			require.ElementsMatch(t, test.wantOffered, offered)
+			require.Equal(t, test.wantCapture, hasCapturePlan(pod))
+		})
+	}
 }

@@ -52,6 +52,11 @@ func (r *KernelCacheNodeReconciler) reconcileStatus(
 			return fmt.Errorf("read the GPU models of node %q: %w", r.NodeName, err)
 		}
 		kernelCacheNode.Status.GPUModels = gpuModels
+		cpuModels, err := r.cpuModels()
+		if err != nil {
+			return fmt.Errorf("read the CPU models of node %q: %w", r.NodeName, err)
+		}
+		kernelCacheNode.Status.CPUModels = cpuModels
 		podsUsing, needsImageValidation, err := r.discoverCaches(ctx, kernelCacheNode, config.DefaultNodeGroup)
 		if err != nil {
 			return fmt.Errorf("discover KernelCaches for node %q: %w", r.NodeName, err)
@@ -135,7 +140,8 @@ func (r *KernelCacheNodeReconciler) discoverCaches(ctx context.Context, kernelCa
 			continue
 		}
 		// No Pod on this node would load it.
-		if !gpumodel.FitsNode(kernelCache.Spec.Artifact.GPUModel, kernelCacheNode.Status.GPUModels) {
+		target := gpumodel.TargetOf(kernelCache.Spec.Artifact.GPUModel, kernelCache.Spec.Artifact.CPUModel)
+		if !target.FitsNode(kernelCacheNode.Status.GPUModels, kernelCacheNode.Status.CPUModels) {
 			continue
 		}
 		if usage := kernelCache.Status.Usage; usage != nil {

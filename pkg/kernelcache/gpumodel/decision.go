@@ -29,13 +29,20 @@ const LinkerContainerName = "kernel-cache-linker"
 type Decision struct {
 	// GPUModel is the model of the GPU, empty on a node without an NVIDIA GPU.
 	GPUModel string `json:"gpuModel"`
-	// Identified is false when the linker cannot tell which GPU model the Pod got. Then it loads
-	// no cache, and the Pod captures none.
+	// CPUModel is the model of the CPU on a node without an NVIDIA GPU, and empty on one with.
+	CPUModel string `json:"cpuModel,omitempty"`
+	// Identified is false when the linker cannot tell which GPU model the Pod got, or on a node
+	// without an NVIDIA GPU, which CPU model. Then it loads no cache, and the Pod captures none.
 	Identified bool `json:"identified"`
 	// KernelCache is the namespace and name of the cache that it loaded, if any.
 	KernelCache string `json:"kernelCache"`
 	// Message says why it loaded none of the caches that the Pod has.
 	Message string `json:"message"`
+}
+
+// Target is what a cache must be made for to load where the linker ran.
+func (d *Decision) Target() Target {
+	return TargetOf(d.GPUModel, d.CPUModel)
 }
 
 // DecisionOf returns the linker's decision from the status of a Pod. done is false while the

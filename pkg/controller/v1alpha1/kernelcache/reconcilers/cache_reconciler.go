@@ -50,6 +50,7 @@ const (
 	reasonNodeGroupNotFound          = "NodeGroupNotFound"
 	reasonNoMatchingNodes            = "NoMatchingNodes"
 	reasonNoNodeWithGPUModel         = "NoNodeWithGPUModel"
+	reasonNoNodeWithCPUModel         = "NoNodeWithCPUModel"
 	reasonNoReadyNodes               = "NoReadyNodes"
 	reasonConfigError                = "ConfigError"
 	reasonFeatureDisabled            = "FeatureDisabled"

@@ -30,8 +30,20 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/cpumodel"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 )
+
+// testCPU is the CPU of the nodes of the linker tests, unless a test gives another cpuinfo.
+const testCPU = "AMD EPYC 7R32"
+
+// cpuInfo writes a file like /proc/cpuinfo.
+func cpuInfo(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "cpuinfo")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
 
 // The caches of the decision tests have one small file, which any cp copies the same way, but the
 // options of the script need GNU cp and find.
@@ -102,6 +114,7 @@ func runLinker(t *testing.T, root string, env []string, args ...string) gpumodel
 	terminationLog, decisionFile := filepath.Join(output, "termination-log"), filepath.Join(output, "decision.json")
 	command := exec.CommandContext(t.Context(), "/bin/sh", append([]string{"-c", kernelCacheLinkerScript, kernelCacheLinkerName}, args...)...) // #nosec G204 -- fixed script
 	command.Env = append(os.Environ(), linkerDriverRootEnv+"="+root, linkerTerminationLogEnv+"="+terminationLog, linkerDecisionFileEnv+"="+decisionFile)
+	command.Env = append(command.Env, linkerCPUInfoEnv+"="+cpuInfo(t, "processor\t: 0\nmodel name\t: "+testCPU+"\n"))
 	command.Env = append(command.Env, env...)
 	logs, err := command.CombinedOutput()
 	require.NoError(t, err, string(logs))
@@ -143,7 +156,7 @@ func TestKernelCacheLinkerLoadsOnlyTheCacheOfTheGPU(t *testing.T) {
 		{name: "cache of another GPU", gpus: []fakeGPU{{model: l4}}, env: requested, caches: []string{t4}, want: gpumodel.Decision{GPUModel: l4, Identified: true}, message: "no kernel cache for NVIDIA L4; the mounted caches are for Tesla T4"},
 		{name: "the right one of several caches", gpus: []fakeGPU{{model: l4}}, env: requested, caches: []string{t4, l4, a100}, wantCache: new(l4), want: gpumodel.Decision{GPUModel: l4, Identified: true}},
 		{name: "several caches of other GPUs", gpus: []fakeGPU{{model: l4}}, env: requested, caches: []string{t4, a100}, want: gpumodel.Decision{GPUModel: l4, Identified: true}, message: "no kernel cache for NVIDIA L4; the mounted caches are for Tesla T4, NVIDIA A100-SXM4-80GB"},
-		{name: "cache that names no GPU", gpus: []fakeGPU{{model: t4}}, env: requested, caches: []string{""}, want: gpumodel.Decision{GPUModel: t4, Identified: true}, message: "no kernel cache for Tesla T4; the mounted caches are for nodes without an NVIDIA GPU"},
+		{name: "cache that names no GPU", gpus: []fakeGPU{{model: t4}}, env: requested, caches: []string{""}, want: gpumodel.Decision{GPUModel: t4, Identified: true}, message: "no kernel cache for Tesla T4; the mounted caches are for the CPU " + testCPU},
 		{name: "capture only", gpus: []fakeGPU{{model: t4}}, env: requested, want: gpumodel.Decision{GPUModel: t4, Identified: true}},
 		{name: "several equal GPUs", gpus: []fakeGPU{{model: t4}, {model: t4}}, env: requested, caches: []string{t4}, wantCache: new(t4), want: gpumodel.Decision{GPUModel: t4, Identified: true}},
 		{name: "several GPU models", gpus: []fakeGPU{{model: t4}, {model: l4}}, env: requested, caches: []string{t4, l4}, message: "several GPU models"},
@@ -153,11 +166,11 @@ func TestKernelCacheLinkerLoadsOnlyTheCacheOfTheGPU(t *testing.T) {
 		{name: "name that breaks the decision", gpus: []fakeGPU{{model: `A"B\\C`}}, env: requested, caches: []string{t4}, message: "does not name the GPU"},
 		{name: "extra spaces in the name", gpus: []fakeGPU{{model: " Tesla \t T4 "}}, env: requested, caches: []string{t4}, wantCache: new(t4), want: gpumodel.Decision{GPUModel: t4, Identified: true}},
 
-		{name: "node without the driver", caches: []string{""}, wantCache: new(""), want: gpumodel.Decision{Identified: true}},
-		{name: "GPU cache on a node without the driver", caches: []string{t4}, want: gpumodel.Decision{Identified: true}, message: "no kernel cache for nodes without an NVIDIA GPU; the mounted caches are for Tesla T4"},
+		{name: "node without the driver", caches: []string{""}, wantCache: new(""), want: gpumodel.Decision{CPUModel: testCPU, Identified: true}},
+		{name: "GPU cache on a node without the driver", caches: []string{t4}, want: gpumodel.Decision{CPUModel: testCPU, Identified: true}, message: "no kernel cache for the CPU " + testCPU + "; the mounted caches are for Tesla T4"},
 		{name: "GPU requested and no driver", env: requested, caches: []string{"", t4}, message: "requests an NVIDIA GPU"},
 		// torch sees no GPU there, but a cache that does not fit is worse than none.
-		{name: "Pod without a GPU on a GPU node", gpus: []fakeGPU{{model: t4}}, caches: []string{""}, want: gpumodel.Decision{GPUModel: t4, Identified: true}, message: "no kernel cache for Tesla T4; the mounted caches are for nodes without an NVIDIA GPU"},
+		{name: "Pod without a GPU on a GPU node", gpus: []fakeGPU{{model: t4}}, caches: []string{""}, want: gpumodel.Decision{GPUModel: t4, Identified: true}, message: "no kernel cache for Tesla T4; the mounted caches are for the CPU " + testCPU},
 
 		{name: "MIG slice", gpus: []fakeGPU{{model: a100, slices: 7}}, env: requestedSlice, caches: []string{a100, slice}, wantCache: new(slice), want: gpumodel.Decision{GPUModel: slice, Identified: true}},
 		{name: "cache of the whole GPU on a slice", gpus: []fakeGPU{{model: a100, slices: 7}}, env: requestedSlice, caches: []string{a100}, want: gpumodel.Decision{GPUModel: slice, Identified: true}, message: "no kernel cache for " + slice + "; the mounted caches are for " + a100},
@@ -172,7 +185,8 @@ func TestKernelCacheLinkerLoadsOnlyTheCacheOfTheGPU(t *testing.T) {
 			for index, model := range test.caches {
 				source := t.TempDir()
 				require.NoError(t, os.WriteFile(filepath.Join(source, "kernel"), []byte("made for "+model), 0o600))
-				args = append(args, model, fmt.Sprintf("team/cache-%d", index), source, target)
+				// The caches made without a GPU were made on the test's CPU.
+				args = append(args, model, gpumodel.TargetOf(model, testCPU).CPUModel, fmt.Sprintf("team/cache-%d", index), source, target)
 				if test.wantCache != nil && model == *test.wantCache {
 					test.want.KernelCache = fmt.Sprintf("team/cache-%d", index)
 				}
@@ -207,12 +221,87 @@ func TestKernelCacheLinkerLoadsOnlyTheCacheOfTheGPU(t *testing.T) {
 	}
 }
 
+// On a node without an NVIDIA GPU the linker loads a cache only on the CPU model that the cache was
+// made on: compiled CPU kernels crash on a CPU that lacks one of their instructions.
+func TestKernelCacheLinkerLoadsOnlyTheCacheOfTheCPU(t *testing.T) {
+	requireGNUTools(t)
+	const (
+		xeon  = "Intel(R) Xeon(R) Platinum 8488C"
+		arm64 = "implementer 0x41 part 0xd0c"
+		t4    = "Tesla T4"
+	)
+	amd := "processor\t: 0\nmodel name\t: " + testCPU + "\n\nprocessor\t: 1\nmodel name\t: " + testCPU + "\n"
+	type cache struct{ gpu, cpu string }
+	tests := []struct {
+		name    string
+		cpuInfo string
+		gpus    []fakeGPU
+		caches  []cache
+		// wantCache is the index of the cache that is loaded.
+		wantCache *int
+		want      gpumodel.Decision
+		message   string
+	}{
+		{name: "cache of the CPU", cpuInfo: amd, caches: []cache{{cpu: testCPU}}, wantCache: new(0), want: gpumodel.Decision{CPUModel: testCPU, Identified: true}},
+		{name: "cache of another CPU", cpuInfo: amd, caches: []cache{{cpu: xeon}}, want: gpumodel.Decision{CPUModel: testCPU, Identified: true}, message: "no kernel cache for the CPU " + testCPU + "; the mounted caches are for the CPU " + xeon},
+		{name: "the right one of several caches", cpuInfo: amd, caches: []cache{{cpu: xeon}, {cpu: testCPU}, {gpu: t4}}, wantCache: new(1), want: gpumodel.Decision{CPUModel: testCPU, Identified: true}},
+		{name: "cache that names no CPU", cpuInfo: amd, caches: []cache{{}}, want: gpumodel.Decision{CPUModel: testCPU, Identified: true}, message: "no kernel cache for the CPU " + testCPU + "; the mounted caches are for a CPU that they do not name"},
+		{name: "arm64", cpuInfo: "processor\t: 0\nCPU implementer\t: 0x41\nCPU architecture: 8\nCPU part\t: 0xd0c\n", caches: []cache{{cpu: arm64}}, wantCache: new(0), want: gpumodel.Decision{CPUModel: arm64, Identified: true}},
+		{name: "extra spaces in the name", cpuInfo: "model name\t:  AMD   EPYC 7R32 \n", caches: []cache{{cpu: testCPU}}, wantCache: new(0), want: gpumodel.Decision{CPUModel: testCPU, Identified: true}},
+		{name: "several CPU models", cpuInfo: "CPU implementer\t: 0x41\nCPU part\t: 0xd05\n\nCPU implementer\t: 0x41\nCPU part\t: 0xd0b\n", caches: []cache{{cpu: "implementer 0x41 part 0xd05"}}, message: "several CPU models"},
+		{name: "CPU without a name", cpuInfo: "processor\t: 0\nmodel name\t:\n", caches: []cache{{}}, message: "does not name the CPU"},
+		{name: "name that breaks the decision", cpuInfo: "model name\t: A\"B\\C\n", caches: []cache{{cpu: `A"B\C`}}, message: "does not name the CPU"},
+		{name: "no cpuinfo", caches: []cache{{cpu: testCPU}}, message: "cannot read the CPU model"},
+		// A GPU cache runs on its GPU whatever the CPU next to it, and a GPU node has no CPU model.
+		{name: "GPU cache on another CPU", cpuInfo: "model name\t: " + xeon + "\n", gpus: []fakeGPU{{model: t4}}, caches: []cache{{gpu: t4}}, wantCache: new(0), want: gpumodel.Decision{GPUModel: t4, Identified: true}},
+		{name: "CPU cache on a GPU node", cpuInfo: amd, gpus: []fakeGPU{{model: t4}}, caches: []cache{{cpu: testCPU}}, want: gpumodel.Decision{GPUModel: t4, Identified: true}, message: "no kernel cache for Tesla T4; the mounted caches are for the CPU " + testCPU},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			target := filepath.Join(t.TempDir(), "cache")
+			var args []string
+			for index, made := range test.caches {
+				source := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(source, "kernel"), []byte(fmt.Sprintf("cache %d", index)), 0o600))
+				args = append(args, made.gpu, made.cpu, fmt.Sprintf("team/cache-%d", index), source, target)
+			}
+			if test.wantCache != nil {
+				test.want.KernelCache = fmt.Sprintf("team/cache-%d", *test.wantCache)
+			}
+			path := filepath.Join(t.TempDir(), "missing")
+			if test.cpuInfo != "" {
+				path = cpuInfo(t, test.cpuInfo)
+			}
+			decision := runLinker(t, driverRoot(t, test.gpus), []string{linkerCPUInfoEnv + "=" + path}, args...)
+			require.Contains(t, decision.Message, test.message)
+			require.Equal(t, test.message == "", decision.Message == "", decision.Message)
+			decision.Message = ""
+			require.Equal(t, test.want, decision)
+			if test.wantCache == nil {
+				require.NoDirExists(t, target, "nothing of a cache that does not fit is loaded")
+			} else {
+				content, err := os.ReadFile(filepath.Join(target, "kernel")) // #nosec G304 -- test directory
+				require.NoError(t, err)
+				require.Equal(t, fmt.Sprintf("cache %d", *test.wantCache), string(content))
+			}
+
+			// The node agent reads the same file in Go.
+			if test.gpus == nil {
+				models, _ := cpumodel.Detect(path)
+				model, known := cpumodel.OfNode(models)
+				require.Equal(t, decision.Identified, known, models)
+				require.Equal(t, decision.CPUModel, model)
+			}
+		})
+	}
+}
+
 // A cache whose image lacks a folder does not stop the Pod, and the Pod's event says why.
 func TestKernelCacheLinkerReportsAMissingFolder(t *testing.T) {
 	requireGNUTools(t)
 	missing := filepath.Join(t.TempDir(), "io.vllm.cache")
-	decision := runLinker(t, driverRoot(t, nil), nil, "", "team/cache", missing, filepath.Join(t.TempDir(), "cache"))
-	require.Equal(t, gpumodel.Decision{Identified: true, Message: "the image of kernel cache team/cache has no " + missing}, decision)
+	decision := runLinker(t, driverRoot(t, nil), nil, "", testCPU, "team/cache", missing, filepath.Join(t.TempDir(), "cache"))
+	require.Equal(t, gpumodel.Decision{CPUModel: testCPU, Identified: true, Message: "the image of kernel cache team/cache has no " + missing}, decision)
 }
 
 func TestNewLinkerKnowsWhatThePodRequests(t *testing.T) {
@@ -283,7 +372,7 @@ func TestKernelCacheLinkerCanRunAgain(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "torch", "rank_0", "index"), []byte("captured"), 0o400))
 	link := func() {
 		t.Helper()
-		require.Equal(t, "team/cache", runLinker(t, driverRoot(t, nil), nil, "", "team/cache", source, target).KernelCache)
+		require.Equal(t, "team/cache", runLinker(t, driverRoot(t, nil), nil, "", testCPU, "team/cache", source, target).KernelCache)
 	}
 	link()
 	// What the runtime adds stays.
@@ -325,7 +414,7 @@ func TestKernelCacheLinkerSkipsLockFiles(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "inductor", "kernel.py"), []byte("captured"), 0o400))
 	link := func() {
 		t.Helper()
-		require.Equal(t, "team/cache", runLinker(t, driverRoot(t, nil), nil, "", "team/cache", source, target).KernelCache)
+		require.Equal(t, "team/cache", runLinker(t, driverRoot(t, nil), nil, "", testCPU, "team/cache", source, target).KernelCache)
 	}
 	link()
 

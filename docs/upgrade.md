@@ -4,20 +4,20 @@
 
 Upgrade the CRD chart first, then `localmodelcache`.
 
-**Kernel caches on GPU nodes are captured once more.** A cache now loads only on the GPU model it was
-made for, and the caches from before the upgrade do not name theirs. Each Deployment on a GPU captures
-again when its next Pod starts. Until then, its Pods start without a cache. Caches on nodes without an
-NVIDIA GPU still load.
+**Kernel caches are captured once more.** A cache now loads only on the GPU model it was made for,
+or when it was made without an NVIDIA GPU, on the CPU model it was made on. The caches from before the
+upgrade name neither, and load on no node. Each Deployment captures again when its next Pod starts.
+Until then, its Pods start without a cache.
 
-Delete the old caches of Deployments on GPUs, which deletes their images as well. Their `GPU` column is
-empty:
+Delete the old caches, which deletes their images as well. Their `GPU` and `CPU` columns are empty:
 
 ```sh
 kubectl get kernelcaches -A
 ```
 
-A `KernelCache` that you created for an NVIDIA GPU needs `spec.artifact.gpuModel`. The artifact cannot
-be changed, so create it again. See [GPU models](kernel-cache.md#gpu-models).
+A `KernelCache` that you created needs `spec.artifact.gpuModel` for an NVIDIA GPU, or
+`spec.artifact.cpuModel` for nodes without one. The artifact cannot be changed, so create it again.
+See [GPU models](kernel-cache.md#gpu-models) and [CPU models](kernel-cache.md#cpu-models).
 
 If you set `kernelcache.mcvImage` to an image of your own, build it from this release. The capture
 program of an earlier one cannot run in the capture container.
