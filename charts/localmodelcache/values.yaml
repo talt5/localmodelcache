@@ -83,6 +83,7 @@ localmodelcache:
       insecure: false
       # -- `delete` or `retain`: whether deleting a KernelCache that the controller captured also deletes its image and signature from the registry. A KernelCache you create yourself never loses its image.
       imagePolicy: 'delete'
+      # -- ConfigMap with the CA of the registry, if the system's certificates do not cover it. Create it in each namespace whose Deployments use the kernel cache, and in the controller's namespace.
       caConfigMapRef:
         name: ''
         key: ''

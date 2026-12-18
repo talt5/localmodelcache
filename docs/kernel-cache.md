@@ -24,6 +24,16 @@ localmodelcache:
         pullRoleRef: {kind: ClusterRole, name: "system:image-puller"}
 ```
 
+On OpenShift, every namespace has the ConfigMap `openshift-service-ca.crt`. For another registry with
+a CA of its own, create the ConfigMap that `caConfigMapRef` names in:
+
+- each namespace whose Deployments use the kernel cache, since the capture sidecar mounts it. Without
+  it, the capture fails with `CaptureFailed`;
+- the controller's namespace. The controller uses it when a namespace has none, for example to delete
+  the cache images of a namespace that is being deleted.
+
+The container runtime of the nodes must trust the CA as well.
+
 Then name the nodes that get the images in a `KernelCacheNodeGroup`. Its `nodeSelector` and
 `tolerations` also place the kernel cache agent:
 
@@ -187,8 +197,9 @@ yourself, an image that another `KernelCache` uses, and an image outside `regist
 The registry must let the controller delete. Distribution (`registry:2`) does so only with
 `REGISTRY_STORAGE_DELETE_ENABLED=true`, and with `auth.type: none` the registry must allow it without
 credentials. While the registry cannot be reached or fails, the `KernelCache` stays `Terminating`
-for up to ten minutes. After that, or at once when the registry refuses, it goes, with an
-`ImageDeletionFailed` event that names the image to delete by hand.
+for up to ten minutes. After that, or at once when the registry refuses or its CA is missing, it goes,
+with an `ImageDeletionFailed` event that names the image to delete by hand. A namespace that is being
+deleted takes no events, so the controller's log names the image as well.
 
 The controller does not create a deleted `KernelCache` again. To capture the revision again instead,
 delete its `KernelCacheCapture` as well, and the next Pod of the revision on that GPU model captures. Nodes keep the

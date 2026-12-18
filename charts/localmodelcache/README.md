@@ -55,8 +55,7 @@ $ helm install localmodelcache oci://ghcr.io/talt5/charts/localmodelcache --vers
 | localmodelcache.kernelcache.registry.auth.pushRoleRef.name | string | `""` |  |
 | localmodelcache.kernelcache.registry.auth.tokenTTLSeconds | int | `600` |  |
 | localmodelcache.kernelcache.registry.auth.type | string | `"none"` |  |
-| localmodelcache.kernelcache.registry.caConfigMapRef.key | string | `""` |  |
-| localmodelcache.kernelcache.registry.caConfigMapRef.name | string | `""` |  |
+| localmodelcache.kernelcache.registry.caConfigMapRef | object | `{"key":"","name":""}` | ConfigMap with the CA of the registry, if the system's certificates do not cover it. Create it in each namespace whose Deployments use the kernel cache, and in the controller's namespace. |
 | localmodelcache.kernelcache.registry.endpoint | string | `""` |  |
 | localmodelcache.kernelcache.registry.imagePolicy | string | `"delete"` | `delete` or `retain`: whether deleting a KernelCache that the controller captured also deletes its image and signature from the registry. A KernelCache you create yourself never loses its image. |
 | localmodelcache.kernelcache.registry.insecure | bool | `false` | Push and pull cache images over plain HTTP, for a test registry without TLS. It excludes caConfigMapRef and the serviceAccountToken auth type, and the nodes' container runtime must allow the registry too. |

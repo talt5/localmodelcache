@@ -18,6 +18,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -31,7 +32,11 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	ociremote "github.com/sigstore/cosign/v3/pkg/oci/remote"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/security/fixture"
@@ -221,4 +226,28 @@ func TestDeleteControllerImage(t *testing.T) {
 	require.NoError(t, DeleteControllerImage(context.Background(), reader, "team",
 		kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: host}, image.String()))
 	require.False(t, exists(t, image))
+}
+
+func TestDeleteControllerImageRetriesAnAPIServerErrorButNotAMissingCA(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err       error
+		permanent bool
+	}{
+		"missing CA":       {err: apierrors.NewNotFound(corev1.Resource("configmaps"), "registry-ca"), permanent: true},
+		"API server error": {err: apierrors.NewInternalError(errors.New("etcd is down"))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reader := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+					return tc.err
+				},
+			}).Build()
+			err := DeleteControllerImage(t.Context(), reader, "team", kernelcacheconfig.KernelCacheRegistryConfig{
+				Endpoint:       "registry.example",
+				CAConfigMapRef: &kernelcacheconfig.KernelCacheConfigMapKeyRef{Name: "registry-ca", Key: "ca.crt"},
+			}, "registry.example/team/cache@sha256:"+strings.Repeat("a", 64))
+			require.ErrorIs(t, err, tc.err)
+			require.Equal(t, tc.permanent, IsPermanentDeleteError(err))
+		})
+	}
 }

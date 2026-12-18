@@ -18,6 +18,7 @@ package reconcilers
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -27,8 +28,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/go-logr/logr/funcr"
 	"github.com/google/go-containerregistry/pkg/name"
 	ggcrregistry "github.com/google/go-containerregistry/pkg/registry"
+	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -323,6 +326,58 @@ func TestDeletingACapturedCacheRetriesAnUnreachableRegistry(t *testing.T) {
 	})
 }
 
+// When a namespace is deleted, its ConfigMap with the CA of the registry goes before its caches do.
+func TestDeletingANamespaceDeletesTheImagesOfItsCaches(t *testing.T) {
+	server := httptest.NewTLSServer(ggcrregistry.New())
+	t.Cleanup(server.Close)
+	host := strings.TrimPrefix(server.URL, "https://")
+	registryConfig := `{"endpoint":"` + host + `","caConfigMapRef":{"name":"registry-ca","key":"ca.crt"}}`
+	registryCA := func(namespace string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "registry-ca", Namespace: namespace},
+			Data:       map[string]string{"ca.crt": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))},
+		}
+	}
+	push := func(t *testing.T) name.Digest {
+		t.Helper()
+		content, err := random.Image(256, 1)
+		require.NoError(t, err)
+		digest, err := content.Digest()
+		require.NoError(t, err)
+		image, err := name.NewDigest(host + "/team/kernel-cache-vllm@" + digest.String())
+		require.NoError(t, err)
+		require.NoError(t, remote.Write(image, content, remote.WithTransport(server.Client().Transport)))
+		return image
+	}
+
+	t.Run("with the CA in the controller's namespace", func(t *testing.T) {
+		image := push(t)
+		cache := capturedCache("captured", image.String(), constants.KernelCacheImageFinalizer)
+		h := newImageHarness(t, 0, registryConfig, cache, registryCA(constants.SystemNamespace))
+
+		h.deleteAndReconcile(cache)
+
+		require.True(t, h.gone(cache))
+		_, err := remote.Head(image, remote.WithTransport(server.Client().Transport))
+		require.Error(t, err, "the image is gone")
+	})
+	t.Run("with the CA nowhere", func(t *testing.T) {
+		image := push(t)
+		cache := capturedCache("captured", image.String(), constants.KernelCacheImageFinalizer)
+		h := newImageHarness(t, 0, registryConfig, cache)
+		log := &strings.Builder{}
+		h.reconciler.Log = funcr.New(func(_, args string) { log.WriteString(args + "\n") }, funcr.Options{})
+
+		result := h.deleteAndReconcile(cache)
+
+		require.Zero(t, result.RequeueAfter)
+		require.True(t, h.gone(cache), "no retry brings the CA back, and the cache would hold the namespace")
+		event := requireRecordedEvent(t, h.recorder.Events)
+		require.True(t, strings.HasPrefix(event, "Warning ImageDeletionFailed "), event)
+		require.Contains(t, log.String(), image.String(), "a namespace that is being deleted takes no event")
+	})
+}
+
 const openShiftRegistry = "image-registry.openshift-image-registry.svc:5000"
 
 var (
@@ -422,6 +477,23 @@ func TestDeletingACapturedCacheGivesUpWhenItMayNotDeleteImageStreamTags(t *testi
 	require.True(t, apierrors.IsNotFound(k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cache), &v1alpha1.KernelCache{})))
 	event := requireRecordedEvent(t, recorder.Events)
 	require.True(t, strings.HasPrefix(event, "Warning ImageDeletionFailed "), event)
+}
+
+// Deleting a namespace on OpenShift also deletes its image streams, and the image pruner frees
+// their images. The registry itself refuses to delete them.
+func TestDeletingACapturedCacheWhoseImageStreamIsGone(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	cache := capturedCache("captured", openShiftRegistry+"/gone/kernel-cache-vllm@"+digest, constants.KernelCacheImageFinalizer)
+	reconciler, k8sClient, recorder := newOpenShiftHarness(t, nil, interceptor.Funcs{}, cache)
+	require.NoError(t, k8sClient.Delete(t.Context(), cache))
+
+	result, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cache)})
+	require.NoError(t, err)
+
+	require.Zero(t, result.RequeueAfter)
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cache), &v1alpha1.KernelCache{})))
+	event := requireRecordedEvent(t, recorder.Events)
+	require.True(t, strings.HasPrefix(event, "Normal ImageDeleted "), event)
 }
 
 func TestDeletingTwoCachesWithTheSameImageDeletesIt(t *testing.T) {
