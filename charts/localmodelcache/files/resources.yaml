@@ -208,6 +208,7 @@ rules:
   - apps
   resources:
   - replicasets
+  - statefulsets
   verbs:
   - get
 - apiGroups:
@@ -231,6 +232,14 @@ rules:
   - imagestreamtags
   verbs:
   - delete
+- apiGroups:
+  - leaderworkerset.x-k8s.io
+  resources:
+  - leaderworkersets
+  verbs:
+  - get
+  - list
+  - watch
 - apiGroups:
   - local.cache.ai
   resources:

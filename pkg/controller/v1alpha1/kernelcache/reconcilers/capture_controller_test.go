@@ -53,6 +53,7 @@ import (
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registryauth"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
 
 const (
@@ -338,7 +339,7 @@ func TestCaptureControllerStartsTheCaptureContainerOfAReadyPod(t *testing.T) {
 
 	capture := harness.capture(t, "model-kcc-669889f77f-tesla-t4")
 	require.Equal(t, "true", capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey])
-	require.Equal(t, v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: "model"}, capture.Spec.SourceRef)
+	require.Equal(t, v1alpha1.KernelCacheSourceRef{Kind: workload.KindDeployment, Name: "model"}, capture.Spec.SourceRef)
 	require.Equal(t, teslaT4, capture.Spec.GPUModel)
 	require.Equal(t, testTargetImage+"-tesla-t4", capture.Spec.TargetImage)
 	require.Equal(t, testPlan().CachePaths, capture.Spec.CachePaths)

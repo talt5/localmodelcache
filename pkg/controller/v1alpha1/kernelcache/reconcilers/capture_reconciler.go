@@ -32,6 +32,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -91,6 +92,7 @@ const (
 	runtimeInfoModelURIHashKey                   = cacheidentity.ModelURIHashFactor
 	runtimeInfoRuntimeArgsHashKey                = cacheidentity.RuntimeArgsHashFactor
 	runtimeInfoRuntimeEnvHashKey                 = cacheidentity.RuntimeEnvHashFactor
+	runtimeInfoLeaderRuntimeHashKey              = "leaderRuntimeHash"
 )
 
 // signingRetryDelay is how soon a failed signing is tried again: the registry may be down, or
@@ -99,21 +101,15 @@ const signingRetryDelay = time.Minute
 
 var errCaptureProducerGone = errors.New("capture producer Pod is no longer available")
 
-// KernelCacheCaptureReconciler processes capture results for Deployments that opt into the kernel cache.
+// KernelCacheCaptureReconciler processes capture results for the workloads, Deployments and
+// LeaderWorkerSets, that opt into the kernel cache. A request names a workload by its namespace and
+// name, of either kind.
 type KernelCacheCaptureReconciler struct {
 	client.Client
 	Reader client.Reader
 }
 
 func (r *KernelCacheCaptureReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	deployment := &appsv1.Deployment{}
-	if err := r.Get(ctx, req.NamespacedName, deployment); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	if !deployment.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
-	}
-
 	kernelCacheConfig, err := kernelcacheconfig.Load(ctx, r.Client)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -123,12 +119,26 @@ func (r *KernelCacheCaptureReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	captures := &v1alpha1.KernelCacheCaptureList{}
-	if err := r.List(ctx, captures, client.InNamespace(deployment.Namespace)); err != nil {
+	if err := r.List(ctx, captures, client.InNamespace(req.Namespace)); err != nil {
 		return ctrl.Result{}, err
 	}
 	result := ctrl.Result{}
+	// A Deployment and a LeaderWorkerSet can have the same name.
+	sourcesPresent := map[string]bool{}
 	for i := range captures.Items {
-		if !captureReferencesDeployment(&captures.Items[i], deployment) {
+		if captures.Items[i].Spec.SourceRef.Name != req.Name {
+			continue
+		}
+		// The captures of a workload that is gone or going go with it.
+		kind := captures.Items[i].Spec.SourceRef.Kind
+		present, known := sourcesPresent[kind]
+		if !known {
+			if present, err = r.sourcePresent(ctx, &captures.Items[i]); err != nil {
+				return ctrl.Result{}, err
+			}
+			sourcesPresent[kind] = present
+		}
+		if !present {
 			continue
 		}
 		current, err := r.reconcileRuntimeResult(ctx, &captures.Items[i])
@@ -161,6 +171,34 @@ func (r *KernelCacheCaptureReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 	}
 	return result, nil
+}
+
+// sourcePresent reports whether the workload of a capture exists and is not being deleted.
+func (r *KernelCacheCaptureReconciler) sourcePresent(ctx context.Context, capture *v1alpha1.KernelCacheCapture) (bool, error) {
+	key := client.ObjectKey{Namespace: capture.Namespace, Name: capture.Spec.SourceRef.Name}
+	var source client.Object
+	var reader client.Reader = r.Client
+	switch capture.Spec.SourceRef.Kind {
+	case workload.KindDeployment:
+		source = &appsv1.Deployment{}
+	case workload.KindLeaderWorkerSet:
+		leaderWorkerSet := &unstructured.Unstructured{}
+		leaderWorkerSet.SetGroupVersionKind(workload.LeaderWorkerSetGVK)
+		source = leaderWorkerSet
+		// The controller does not cache LeaderWorkerSets, which may not be installed.
+		if r.Reader != nil {
+			reader = r.Reader
+		}
+	default:
+		return false, nil
+	}
+	if err := reader.Get(ctx, key, source); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return source.GetDeletionTimestamp().IsZero(), nil
 }
 
 func (r *KernelCacheCaptureReconciler) cleanupCaptureIdentities(ctx context.Context, capture *v1alpha1.KernelCacheCapture) error {
@@ -325,7 +363,7 @@ func (r *KernelCacheCaptureReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		Complete(r)
 }
 
-// capturePodPredicate accepts only Pods the kernel cache webhook mapped to a Deployment.
+// capturePodPredicate accepts only Pods the kernel cache webhook mapped to a workload.
 func capturePodPredicate() predicate.Predicate {
 	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
 		return obj.GetLabels()[constants.KernelCacheWorkloadLabelKey] != ""
@@ -337,11 +375,11 @@ func (r *KernelCacheCaptureReconciler) capturePodSourceRequests(_ context.Contex
 	if !ok {
 		return nil
 	}
-	deploymentName := workload.RecordedDeployment(pod)
-	if deploymentName == "" {
+	name := workload.RecordedName(pod)
+	if name == "" {
 		return nil
 	}
-	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: pod.Namespace, Name: deploymentName}}}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: pod.Namespace, Name: name}}}
 }
 
 func captureSigningSpec(config *kernelcacheconfig.KernelCacheConfig) *v1alpha1.KernelCacheSigningSpec {
@@ -355,19 +393,13 @@ func captureSigningSpec(config *kernelcacheconfig.KernelCacheConfig) *v1alpha1.K
 
 func (r *KernelCacheCaptureReconciler) captureSourceRequests(_ context.Context, object client.Object) []reconcile.Request {
 	capture, ok := object.(*v1alpha1.KernelCacheCapture)
-	if !ok || capture.Spec.SourceRef.Kind != constants.KernelCacheWorkloadKind {
+	if !ok || capture.Spec.SourceRef.Name == "" {
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{
 		Namespace: capture.Namespace,
 		Name:      capture.Spec.SourceRef.Name,
 	}}}
-}
-
-func captureReferencesDeployment(capture *v1alpha1.KernelCacheCapture, deployment *appsv1.Deployment) bool {
-	return capture.Namespace == deployment.Namespace &&
-		capture.Spec.SourceRef.Kind == constants.KernelCacheWorkloadKind &&
-		capture.Spec.SourceRef.Name == deployment.Name
 }
 
 func (r *KernelCacheCaptureReconciler) reconcileRuntimeResult(ctx context.Context, capture *v1alpha1.KernelCacheCapture) (*v1alpha1.KernelCacheCapture, error) {
@@ -757,6 +789,14 @@ func (r *KernelCacheCaptureReconciler) completeCaptureStatus(ctx context.Context
 		return errors.New("capture container image is required")
 	}
 	runtimeConfigFactors := cacheidentity.ExtractRuntimeConfigFactors(findContainer(capturePod.Spec.Containers, cachePaths[0].ContainerName))
+	var group *cacheidentity.GroupFactors
+	if capture.Spec.Group != nil {
+		group = &cacheidentity.GroupFactors{
+			Size:              capture.Spec.Group.Size,
+			WorkerIndex:       capture.Spec.Group.WorkerIndex,
+			LeaderRuntimeHash: runtimeInfo[runtimeInfoLeaderRuntimeHashKey],
+		}
+	}
 	cacheIdentity, err := cacheidentity.Build(cacheidentity.KernelCacheIdentityFactors{
 		Namespace:            capture.Namespace,
 		WorkloadKind:         capture.Spec.SourceRef.Kind,
@@ -768,6 +808,7 @@ func (r *KernelCacheCaptureReconciler) completeCaptureStatus(ctx context.Context
 		RuntimeArgsHash:      runtimeInfo[runtimeInfoRuntimeArgsHashKey],
 		RuntimeEnvHash:       runtimeInfo[runtimeInfoRuntimeEnvHashKey],
 		RuntimeConfigFactors: runtimeConfigFactors,
+		Group:                group,
 	})
 	if err != nil {
 		return err
@@ -802,39 +843,59 @@ func (r *KernelCacheCaptureReconciler) capturePod(ctx context.Context, capture *
 	if pod.DeletionTimestamp != nil {
 		return nil, nil
 	}
-	if workload.RecordedDeployment(pod) != capture.Spec.SourceRef.Name {
+	if workload.RecordedName(pod) != capture.Spec.SourceRef.Name {
 		return nil, errors.New("capture Pod does not belong to sourceRef")
+	}
+	generated := capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] == "true"
+	if generated && pod.Labels[revisionLabel(capture.Spec.SourceRef.Kind)] == "" {
+		return nil, errors.New("generated capture Pod revision label is required")
 	}
 	reader := r.Reader
 	if reader == nil {
 		reader = r.Client
 	}
-	if capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] == "true" {
-		podRevisionID := pod.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
-		if podRevisionID == "" {
-			return nil, errors.New("generated capture Pod revision label is required")
-		}
-		revision, err := workload.ResolveDeploymentRevision(ctx, reader, pod)
-		if err != nil {
+	resolved, err := workload.Resolve(ctx, reader, pod)
+	if err != nil {
+		return nil, err
+	}
+	if generated {
+		if err := generatedCaptureFitsPod(capture, resolved); err != nil {
 			return nil, err
 		}
-		if revision == nil || revision.Source.Name != capture.Spec.SourceRef.Name {
-			return nil, errors.New("capture Pod workload revision does not match sourceRef")
-		}
-		replicaSetRevisionID := revision.ReplicaSet.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
-		if replicaSetRevisionID == "" || podRevisionID != replicaSetRevisionID {
-			return nil, errors.New("capture Pod workload revision does not match ReplicaSet")
-		}
-		owner := metav1.GetControllerOf(capture)
-		if owner == nil || owner.Kind != "ReplicaSet" || owner.APIVersion != appsv1.SchemeGroupVersion.String() || owner.UID != revision.ReplicaSet.UID {
-			return nil, errors.New("capture Pod workload revision does not match capture owner")
-		}
-	} else if resolved, err := workload.ResolveDeployment(ctx, reader, pod); err != nil {
-		return nil, err
 	} else if resolved != nil && resolved.Name != capture.Spec.SourceRef.Name {
 		return nil, errors.New("capture Pod ownership chain does not match sourceRef")
 	}
 	return pod, nil
+}
+
+// revisionLabel returns the label that names the revision of a Pod of a workload of the kind.
+func revisionLabel(kind string) string {
+	if kind == workload.KindLeaderWorkerSet {
+		return workload.LeaderWorkerSetRevisionLabel
+	}
+	return appsv1.DefaultDeploymentUniqueLabelKey
+}
+
+// generatedCaptureFitsPod checks that a capture that the controller created is the one of the
+// Pod's workload: of its workload and revision, of its place in its group, and owned as the
+// controller owns the captures of the Pod's revision.
+func generatedCaptureFitsPod(capture *v1alpha1.KernelCacheCapture, resolved *workload.Workload) error {
+	if resolved == nil || resolved.Kind != capture.Spec.SourceRef.Kind || resolved.Name != capture.Spec.SourceRef.Name {
+		return errors.New("capture Pod workload revision does not match sourceRef")
+	}
+	owner := metav1.GetControllerOf(capture)
+	expected := resolved.CaptureOwner
+	if owner == nil || owner.Kind != expected.Kind || owner.APIVersion != expected.APIVersion || owner.UID != expected.UID {
+		return errors.New("capture Pod workload revision does not match capture owner")
+	}
+	if !reflect.DeepEqual(capture.Spec.Group, captureGroup(resolved)) {
+		return errors.New("capture Pod is at another place in its group than the capture is for")
+	}
+	target := gpumodel.TargetOf(capture.Spec.GPUModel, capture.Spec.CPUModel)
+	if capture.Name != constants.KernelCacheCaptureRevisionName(resolved.Name, resolved.CaptureID(), target.Name()) {
+		return errors.New("capture Pod workload revision does not match the capture")
+	}
+	return nil
 }
 
 func runtimeImage(pod *corev1.Pod, containerName string) (string, error) {
@@ -866,7 +927,7 @@ func parseRuntimeInfo(result map[string]string) (map[string]string, error) {
 	if info[runtimeInfoModelURIHashKey] == "" {
 		return nil, errors.New("runtimeInfo.modelURIHash is required")
 	}
-	for _, key := range []string{runtimeInfoCommandHashKey, runtimeInfoArgsHashKey, runtimeInfoModelURIHashKey, runtimeInfoRuntimeArgsHashKey, runtimeInfoRuntimeEnvHashKey} {
+	for _, key := range []string{runtimeInfoCommandHashKey, runtimeInfoArgsHashKey, runtimeInfoModelURIHashKey, runtimeInfoRuntimeArgsHashKey, runtimeInfoRuntimeEnvHashKey, runtimeInfoLeaderRuntimeHashKey} {
 		if value := info[key]; value != "" && !cacheidentity.IsSHA256(value) {
 			return nil, fmt.Errorf("runtimeInfo.%s must be a SHA-256 value", key)
 		}

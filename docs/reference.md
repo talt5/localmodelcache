@@ -14,7 +14,7 @@ kind.
 | `LocalModelNode` | cluster | | | the controller writes its spec, the node agent its status |
 | `KernelCacheNodeGroup` | cluster | `kcng` | | you |
 | `KernelCache` | namespace | `kc` | State, GPU, MountType, Pods-Using | the controller |
-| `KernelCacheCapture` | namespace | `kcc` | Phase, GPU, Image | the controller |
+| `KernelCacheCapture` | namespace | `kcc` | Phase, GPU, CPU, Worker, Image | the controller |
 | `KernelCacheNode` | cluster | `kcn` | GPU, Ready, Preparing, Error, Pods-Using | the kernel cache agent |
 
 ## Status of a cache
@@ -103,7 +103,7 @@ The kubelet records `FailedMount` on a Pod that waits for its model to download.
 | `local.cache.ai/pinned: "true"` | Cache | The model goes to every node of the cache's groups and is never evicted. |
 | `local.cache.ai/models: enabled` | Namespace | A `LocalModelCache` without `namespaceSelector` creates its claims there. |
 | `local.cache.ai/s3-endpoint`, `s3-region`, `s3-usehttps`, `s3-verifyssl`, `s3-usevirtualbucket`, `s3-useaccelerate`, `s3-useanoncredential`, `s3-cabundle`, `s3-cabundle-configmap` | Secret | S3 settings of the credentials. |
-| `local.cache.ai/kernelcache-supported`, `kernelcache-model-uri`, `kernelcache-container`, `kernelcache-nodegroup`, `kernelcache-sidecar-injection` | Pod template | Opt a Deployment into the kernel cache. See [Kernel cache](kernel-cache.md#opt-in-a-deployment). |
+| `local.cache.ai/kernelcache-supported`, `kernelcache-model-uri`, `kernelcache-container`, `kernelcache-nodegroup`, `kernelcache-sidecar-injection` | Pod template | Opt a Deployment, or both templates of a LeaderWorkerSet, into the kernel cache. See [Kernel cache](kernel-cache.md#opt-in-a-deployment). |
 
 Download Jobs carry the labels `model` (the cache), `modelNamespace` (for a namespace cache), `node`
 and `storageKey`. Values longer than 63 characters are shortened and end with a hash.

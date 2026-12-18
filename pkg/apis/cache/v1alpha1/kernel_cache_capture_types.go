@@ -27,6 +27,7 @@ import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="GPU",type=string,JSONPath=".spec.gpuModel"
 // +kubebuilder:printcolumn:name="CPU",type=string,JSONPath=".spec.cpuModel"
+// +kubebuilder:printcolumn:name="Worker",type=integer,JSONPath=".spec.group.workerIndex"
 // +kubebuilder:printcolumn:name="Image",type=string,JSONPath=".status.artifact.imageReference"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 type KernelCacheCapture struct {
@@ -39,7 +40,7 @@ type KernelCacheCapture struct {
 // KernelCacheCaptureSpec defines the desired capture configuration.
 // +k8s:openapi-gen=true
 type KernelCacheCaptureSpec struct {
-	// SourceRef identifies the source Deployment.
+	// SourceRef identifies the source workload.
 	// +kubebuilder:validation:Required
 	SourceRef KernelCacheSourceRef `json:"sourceRef"`
 
@@ -55,6 +56,12 @@ type KernelCacheCaptureSpec struct {
 	// +kubebuilder:validation:MaxLength=128
 	CPUModel string `json:"cpuModel,omitempty"`
 
+	// Group is the place in their group of the Pods that the capture is for, when they serve one
+	// model on several nodes, as the Pods of a LeaderWorkerSet do. Each place has a capture of its
+	// own: each node compiles its own ranks.
+	// +optional
+	Group *KernelCacheCaptureGroup `json:"group,omitempty"`
+
 	// TargetImage is the capture destination. If empty, the capture integration generates one.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
@@ -69,6 +76,18 @@ type KernelCacheCaptureSpec struct {
 	// Signing selects the signing profile when artifact signing is enabled.
 	// +optional
 	Signing *KernelCacheSigningSpec `json:"signing,omitempty"`
+}
+
+// KernelCacheCaptureGroup is a place in a group of Pods that serve one model on several nodes.
+// +kubebuilder:validation:XValidation:rule="self.workerIndex < self.size",message="workerIndex must be less than size"
+type KernelCacheCaptureGroup struct {
+	// Size is the number of Pods of the group, the leader included.
+	// +kubebuilder:validation:Minimum=1
+	Size int32 `json:"size"`
+
+	// WorkerIndex is the index of the Pods in their group, 0 for the leader.
+	// +kubebuilder:validation:Minimum=0
+	WorkerIndex int32 `json:"workerIndex"`
 }
 
 // KernelCacheCapturePhase represents the current capture phase.

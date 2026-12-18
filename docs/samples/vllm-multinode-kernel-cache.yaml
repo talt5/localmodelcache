@@ -1,0 +1,93 @@
+# Reuse vLLM's compiled kernels in a model that runs on several nodes, with a LeaderWorkerSet
+# (https://lws.sigs.k8s.io). Each node compiles the kernels of its own ranks, so each place in a
+# group gets caches of its own: the leader is worker 0, the workers 1 to size - 1.
+#
+# The kernelcache key of the localmodelcache-config ConfigMap must set "enabled": true and a
+# registry endpoint. Both templates opt in. The workers capture once the leader is ready, so the
+# leader needs a readiness or startup probe.
+#
+# This one uses vLLM's own multi-node mode. For Ray, run the leader with
+#   bash /vllm-workspace/examples/ray_serving/multi-node-serving.sh leader --ray_cluster_size=$(LWS_GROUP_SIZE);
+#   vllm serve Qwen/Qwen3-4B --tensor-parallel-size 2 --distributed-executor-backend ray
+# and the workers with
+#   bash /vllm-workspace/examples/ray_serving/multi-node-serving.sh worker --ray_address=$(LWS_LEADER_ADDRESS)
+# The vllm/vllm-openai image has this script but not Ray: use an image that adds it (pip install ray).
+# Ray's token authentication needs the same RAY_AUTH_TOKEN, from a Secret, in both templates.
+# With Ray, only groups of 2 nodes get caches for their workers: Ray gives the workers of larger
+# groups other ranks at each start.
+apiVersion: leaderworkerset.x-k8s.io/v1
+kind: LeaderWorkerSet
+metadata:
+  name: qwen3-multinode
+  namespace: inference
+spec:
+  replicas: 1
+  leaderWorkerTemplate:
+    size: 2
+    restartPolicy: RecreateGroupOnPodRestart
+    leaderTemplate:
+      metadata:
+        annotations:
+          local.cache.ai/kernelcache-supported: "true"
+          # Part of the cache identity: Pods serving another model never share a cache.
+          local.cache.ai/kernelcache-model-uri: hf://Qwen/Qwen3-4B
+      spec:
+        containers:
+          - name: vllm
+            image: vllm/vllm-openai:v0.35.0
+            command:
+              - sh
+              - -c
+              - "vllm serve Qwen/Qwen3-4B --tensor-parallel-size 2 --nnodes $(LWS_GROUP_SIZE)
+                --node-rank $(LWS_WORKER_INDEX) --master-addr $(LWS_LEADER_ADDRESS) --port 8000"
+            env:
+              # Optional: captures the kernels that the CUDA driver compiles as well.
+              - name: CUDA_CACHE_PATH
+                value: /var/cache/vllm/nv
+            ports:
+              - containerPort: 8000
+            # Required for capture: vLLM is ready once every node of the group compiled.
+            readinessProbe:
+              httpGet:
+                path: /health
+                port: 8000
+            resources:
+              limits:
+                nvidia.com/gpu: "1"
+            volumeMounts:
+              - name: dshm
+                mountPath: /dev/shm
+        volumes:
+          - name: dshm
+            emptyDir:
+              medium: Memory
+              sizeLimit: 2Gi
+    workerTemplate:
+      metadata:
+        annotations:
+          local.cache.ai/kernelcache-supported: "true"
+          local.cache.ai/kernelcache-model-uri: hf://Qwen/Qwen3-4B
+      spec:
+        containers:
+          - name: vllm
+            image: vllm/vllm-openai:v0.35.0
+            command:
+              - sh
+              - -c
+              - "vllm serve Qwen/Qwen3-4B --tensor-parallel-size 2 --nnodes $(LWS_GROUP_SIZE)
+                --node-rank $(LWS_WORKER_INDEX) --master-addr $(LWS_LEADER_ADDRESS) --headless"
+            env:
+              - name: CUDA_CACHE_PATH
+                value: /var/cache/vllm/nv
+            # A worker serves nothing and needs no probe.
+            resources:
+              limits:
+                nvidia.com/gpu: "1"
+            volumeMounts:
+              - name: dshm
+                mountPath: /dev/shm
+        volumes:
+          - name: dshm
+            emptyDir:
+              medium: Memory
+              sizeLimit: 2Gi

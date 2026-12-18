@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -78,10 +79,14 @@ func TestResolveDeployment(t *testing.T) {
 				fixture.rebuildReader()
 			}
 
-			resolved, err := ResolveDeployment(context.Background(), fixture.reader, fixture.pod)
+			resolved, err := Resolve(context.Background(), fixture.reader, fixture.pod)
 			require.NoError(t, err)
 			if tc.wantResult {
-				require.Equal(t, fixture.deployment.UID, resolved.UID)
+				require.Equal(t, &Workload{
+					Kind: KindDeployment, Name: "vllm", UID: fixture.deployment.UID, RevisionID: "abc123",
+					CaptureOwner: captureOwner(fixture.replicaSet, appsv1.SchemeGroupVersion.WithKind(replicaSetKind)),
+				}, resolved)
+				require.False(t, *resolved.CaptureOwner.BlockOwnerDeletion)
 			} else {
 				require.Nil(t, resolved)
 			}
@@ -93,6 +98,6 @@ func TestResolveDeploymentReturnsReaderError(t *testing.T) {
 	fixture := newDeploymentBackedWorkloadFixture(t)
 	fixture.reader = fake.NewClientBuilder().WithScheme(fixture.scheme).Build()
 
-	_, err := ResolveDeployment(context.Background(), fixture.reader, fixture.pod)
+	_, err := Resolve(context.Background(), fixture.reader, fixture.pod)
 	require.Error(t, err)
 }

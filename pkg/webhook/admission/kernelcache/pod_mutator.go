@@ -80,15 +80,16 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		return admission.ValidationResponse(true, "")
 	}
 
-	// Kernel caches are captured per Deployment revision, so the Pod must belong to a
-	// Deployment. Record it on the Pod for the controllers that map Pods to workloads.
-	deployment, err := workload.ResolveDeployment(ctx, m.reader(), pod)
+	// Kernel caches are captured per revision of a workload, so the Pod must belong to a
+	// Deployment or a LeaderWorkerSet. Record it on the Pod for the controllers that map Pods to
+	// workloads, and record the Pod's place in its group, which selects caches of its own.
+	resolved, err := workload.Resolve(ctx, m.reader(), pod)
 	if err != nil {
-		logger.Error(err, "Failed to resolve the Pod's Deployment")
+		logger.Error(err, "Failed to resolve the Pod's workload")
 		return skipped(err)
 	}
-	if deployment == nil {
-		return skipped(errors.New("the Pod is not owned by a Deployment"))
+	if resolved == nil {
+		return skipped(errors.New("the Pod is not owned by a Deployment or a LeaderWorkerSet"))
 	}
 	runtime, err := runtimeContainerForPod(pod)
 	if err != nil {
@@ -98,7 +99,14 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		// Another webhook changed the Pod, and the API server calls this one again.
 		return admission.ValidationResponse(true, "")
 	}
-	workload.RecordDeployment(pod, deployment.Name)
+	group, err := groupRecord(pod, runtime, resolved)
+	if err != nil {
+		return skipped(err)
+	}
+	workload.Record(pod, resolved.Name)
+	if err := workload.RecordGroup(pod, group); err != nil {
+		return skipped(err)
+	}
 
 	sidecarInjection := kernelCacheConfig.DefaultSidecarInjection
 	if value := pod.Annotations[constants.KernelCacheSidecarInjectionAnnotationKey]; strings.TrimSpace(value) != "" {
@@ -124,7 +132,9 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		warnings = append(warnings, "kernel cache mount skipped: "+err.Error())
 	}
 	if err == nil && sidecarInjection {
-		if err := m.prepareCapture(ctx, pod, kernelCacheConfig, gpus, mounted); err != nil {
+		if problem := leaderReadinessProblem(resolved); problem != nil {
+			warnings = append(warnings, "kernel cache capture skipped: "+problem.Error())
+		} else if err := m.prepareCapture(ctx, pod, kernelCacheConfig, gpus, mounted); err != nil {
 			logger.Error(err, "Kernel cache capture skipped", "pod", pod.GenerateName, "namespace", req.Namespace)
 			warnings = append(warnings, "kernel cache capture skipped: "+err.Error())
 		}

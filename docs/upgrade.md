@@ -52,6 +52,12 @@ once the runtime is ready, and it exits after the capture. See [Capture](kernel-
   kubectl delete validatingwebhookconfiguration kernelcachecapture.local.cache.ai
   ```
 
+**LeaderWorkerSets can use the kernel cache.** See
+[Multi-node serving](kernel-cache.md#multi-node-serving-with-leaderworkerset). The controller's role
+gains `get` on StatefulSets and `get`, `list` and `watch` on LeaderWorkerSets. The caches of
+Deployments do not change. A worker whose group started before the upgrade starts without the kernel
+cache until its group starts again, since its leader recorded nothing.
+
 ## From v0.5.1 to v0.6
 
 **Deleting a captured `KernelCache` now deletes its image and signature from the registry.** The

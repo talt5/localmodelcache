@@ -31,7 +31,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
@@ -67,8 +69,23 @@ func (r *KernelCacheCheckReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	}
 	cache, found := loadedCacheCheck(pod)
 	if !found || pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed ||
-		hasEphemeralContainer(pod, checkContainerName) || !runtimeReady(pod, cache.ContainerName) {
-		// The update that makes the runtime ready brings the Pod back.
+		hasEphemeralContainer(pod, checkContainerName) {
+		return ctrl.Result{}, nil
+	}
+	worker := isGroupWorker(pod)
+	var leader *corev1.Pod
+	if worker {
+		var err error
+		if leader, err = groupLeader(ctx, r.Reader, pod); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if !runtimeCompiled(pod, worker, leader, cache.ContainerName) {
+		// The update that makes the runtime ready brings the Pod back. A worker of a group comes
+		// back when its leader becomes ready, and looks again in a while.
+		if worker {
+			return ctrl.Result{RequeueAfter: captureCheckInterval}, nil
+		}
 		return ctrl.Result{}, nil
 	}
 	cfg, err := kernelcacheconfig.Load(ctx, r.Reader)
@@ -204,6 +221,10 @@ func (r *KernelCacheCheckReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return ctrl.NewControllerManagedBy(mgr).Named("kernelcache-check").
 		For(&corev1.Pod{}, builder.WithPredicates(checkPodEvents)).
+		// The workers of a group are checked once their leader is ready.
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+			return groupWorkerRequests(ctx, r.Client, obj)
+		}), builder.WithPredicates(groupLeaderStatusChanged())).
 		Complete(r)
 }
 

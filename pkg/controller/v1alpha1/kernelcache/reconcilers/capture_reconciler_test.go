@@ -133,7 +133,7 @@ func TestCompleteCaptureStatusIncludesPodRuntimeConfigFactors(t *testing.T) {
 	capture := &v1alpha1.KernelCacheCapture{
 		ObjectMeta: metav1.ObjectMeta{Name: "capture", Namespace: "team"},
 		Spec: v1alpha1.KernelCacheCaptureSpec{
-			SourceRef: v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: "model"},
+			SourceRef: v1alpha1.KernelCacheSourceRef{Kind: workload.KindDeployment, Name: "model"},
 			CachePaths: []v1alpha1.KernelCachePath{{
 				ContainerName: "localmodelcache-container", OCIPath: "io.vllm.cache",
 			}},
@@ -207,7 +207,7 @@ func TestGeneratedCapturePodRequiresRevisionLabel(t *testing.T) {
 			Labels:    map[string]string{constants.KernelCacheCaptureGeneratedLabelKey: "true"},
 		},
 		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
-			Kind: constants.KernelCacheWorkloadKind, Name: "model",
+			Kind: workload.KindDeployment, Name: "model",
 		}},
 	}
 
@@ -231,7 +231,7 @@ func TestSuccessfulCaptureWithMissingProducerFailsWithoutArtifact(t *testing.T) 
 	capture := &v1alpha1.KernelCacheCapture{
 		ObjectMeta: metav1.ObjectMeta{Name: "capture", Namespace: "team"},
 		Spec: v1alpha1.KernelCacheCaptureSpec{
-			SourceRef:  v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: "model"},
+			SourceRef:  v1alpha1.KernelCacheSourceRef{Kind: workload.KindDeployment, Name: "model"},
 			CachePaths: []v1alpha1.KernelCachePath{{ContainerName: "localmodelcache-container", ContainerPath: "/runtime/vllm", OCIPath: "io.vllm.cache"}},
 		},
 		Status: v1alpha1.KernelCacheCaptureStatus{
@@ -845,7 +845,7 @@ func unchangedCaptureFixture() (*appsv1.Deployment, *corev1.ConfigMap, *v1alpha1
 			Labels:    map[string]string{constants.KernelCacheCaptureGeneratedLabelKey: "true"},
 		},
 		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
-			Kind: constants.KernelCacheWorkloadKind, Name: deployment.Name,
+			Kind: workload.KindDeployment, Name: deployment.Name,
 		}},
 		Status: v1alpha1.KernelCacheCaptureStatus{
 			Phase:         v1alpha1.KernelCacheCapturePhaseCapturing,
@@ -865,7 +865,7 @@ func completedUnsignedCapture(name string, deployment *appsv1.Deployment) *v1alp
 	return &v1alpha1.KernelCacheCapture{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: deployment.Namespace},
 		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
-			Kind: constants.KernelCacheWorkloadKind, Name: deployment.Name,
+			Kind: workload.KindDeployment, Name: deployment.Name,
 		}},
 		Status: v1alpha1.KernelCacheCaptureStatus{
 			Phase: v1alpha1.KernelCacheCapturePhaseComplete,
@@ -1012,7 +1012,7 @@ func TestCapturePodOfADeploymentWithALongName(t *testing.T) {
 	require.NoError(t, corev1.AddToScheme(scheme))
 	long := strings.Repeat("a", 60) + "." + strings.Repeat("b", 192)
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: "team"}}
-	workload.RecordDeployment(pod, long)
+	workload.Record(pod, long)
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).Build()
 	reconciler := &KernelCacheCaptureReconciler{Client: k8sClient}
 
@@ -1023,7 +1023,7 @@ func TestCapturePodOfADeploymentWithALongName(t *testing.T) {
 	capture := &v1alpha1.KernelCacheCapture{
 		ObjectMeta: metav1.ObjectMeta{Name: "capture", Namespace: "team"},
 		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
-			Kind: constants.KernelCacheWorkloadKind, Name: long,
+			Kind: workload.KindDeployment, Name: long,
 		}},
 	}
 	result := map[string]string{runtimeResultSourcePodNameKey: pod.Name}

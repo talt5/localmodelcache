@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -40,6 +41,14 @@ const (
 	RuntimeArgsHashFactor = "runtimeArgsHash"
 	// RuntimeEnvHashFactor identifies the environment and user that can change them.
 	RuntimeEnvHashFactor = "runtimeEnvHash"
+	// GroupSizeFactor is the number of Pods of a multi-node group, such as one of a LeaderWorkerSet.
+	GroupSizeFactor = "group.size"
+	// GroupWorkerIndexFactor is a Pod's index in its group, 0 for the leader. Each node compiles
+	// the ranks of its own index.
+	GroupWorkerIndexFactor = "group.workerIndex"
+	// GroupLeaderRuntimeHashFactor identifies the runtime of the group's leader, whose settings the
+	// workers compile with when the leader runs them, as with Ray.
+	GroupLeaderRuntimeHashFactor = "group.leaderRuntimeHash"
 )
 
 // KernelCacheIdentityFactors contains the factors used to build a KernelCache identity.
@@ -54,6 +63,18 @@ type KernelCacheIdentityFactors struct {
 	RuntimeArgsHash      string
 	RuntimeEnvHash       string
 	RuntimeConfigFactors map[string]string
+	// Group is the Pod's place in a multi-node group, nil for a Pod that serves its model alone.
+	Group *GroupFactors
+}
+
+// GroupFactors describe a Pod's place in a group of Pods that serve one model on several nodes.
+type GroupFactors struct {
+	// Size is the number of Pods of the group, the leader included.
+	Size int32
+	// WorkerIndex is the Pod's index in the group, 0 for the leader.
+	WorkerIndex int32
+	// LeaderRuntimeHash is the RuntimeHash of the group's leader.
+	LeaderRuntimeHash string
 }
 
 type imageReferenceType int
@@ -98,12 +119,51 @@ func validateAndClassifyIdentityFactors(identityFactors KernelCacheIdentityFacto
 			return KernelCacheIdentityFactors{}, imageReferenceFloating, errors.New("runtime argument and environment hashes must be SHA-256 values")
 		}
 	}
+	if group := identityFactors.Group; group != nil {
+		if group.WorkerIndex < 0 || group.WorkerIndex >= group.Size {
+			return KernelCacheIdentityFactors{}, imageReferenceFloating, fmt.Errorf("worker %d is not in a group of %d", group.WorkerIndex, group.Size)
+		}
+		if !IsSHA256(group.LeaderRuntimeHash) {
+			return KernelCacheIdentityFactors{}, imageReferenceFloating, errors.New("the runtime hash of the group's leader must be a SHA-256 value")
+		}
+	}
 	identityFactors.RuntimeImage = NormalizeRuntimeImage(identityFactors.RuntimeImage)
 	imageType, err := classifyImageReference(identityFactors.RuntimeImage)
 	if err != nil {
 		return KernelCacheIdentityFactors{}, imageReferenceFloating, err
 	}
 	return identityFactors, imageType, nil
+}
+
+// RuntimeHash identifies a runtime by the factors that select its caches, without the workload
+// and the group that it runs in: its image, model, and the arguments, environment and options that
+// can change what it compiles. It is empty for an image without a version, which no cache fits.
+func RuntimeHash(identityFactors KernelCacheIdentityFactors) (string, error) {
+	runtime := KernelCacheIdentityFactors{
+		Namespace:            "-",
+		WorkloadKind:         "-",
+		WorkloadName:         "-",
+		RuntimeImage:         identityFactors.RuntimeImage,
+		ModelURIHash:         identityFactors.ModelURIHash,
+		RuntimeArgsHash:      identityFactors.RuntimeArgsHash,
+		RuntimeEnvHash:       identityFactors.RuntimeEnvHash,
+		RuntimeConfigFactors: identityFactors.RuntimeConfigFactors,
+	}
+	normalized, imageType, err := validateAndClassifyIdentityFactors(runtime)
+	if err != nil || imageType == imageReferenceFloating {
+		return "", err
+	}
+	return calculateCompatibilityFootprint(normalized), nil
+}
+
+// addGroupFactors adds the factors of the Pod's place in its group, when it has one.
+func addGroupFactors(factors map[string]string, group *GroupFactors) {
+	if group == nil {
+		return
+	}
+	factors[GroupSizeFactor] = strconv.FormatInt(int64(group.Size), 10)
+	factors[GroupWorkerIndexFactor] = strconv.FormatInt(int64(group.WorkerIndex), 10)
+	factors[GroupLeaderRuntimeHashFactor] = group.LeaderRuntimeHash
 }
 
 func buildIdentityFactors(identityFactors KernelCacheIdentityFactors) map[string]string {
@@ -119,6 +179,7 @@ func buildIdentityFactors(identityFactors KernelCacheIdentityFactors) map[string
 	addOptionalFactor(factorValues, RuntimeArgsHashFactor, identityFactors.RuntimeArgsHash)
 	addOptionalFactor(factorValues, RuntimeEnvHashFactor, identityFactors.RuntimeEnvHash)
 	addRuntimeConfigFactors(factorValues, identityFactors.RuntimeConfigFactors)
+	addGroupFactors(factorValues, identityFactors.Group)
 	return factorValues
 }
 
@@ -130,6 +191,7 @@ func calculateCompatibilityFootprint(identityFactors KernelCacheIdentityFactors)
 	addOptionalFactor(compatibility, RuntimeArgsHashFactor, identityFactors.RuntimeArgsHash)
 	addOptionalFactor(compatibility, RuntimeEnvHashFactor, identityFactors.RuntimeEnvHash)
 	addRuntimeConfigFactors(compatibility, identityFactors.RuntimeConfigFactors)
+	addGroupFactors(compatibility, identityFactors.Group)
 	return Calculate(compatibility)
 }
 
@@ -143,6 +205,7 @@ func calculateWorkloadFootprint(identityFactors KernelCacheIdentityFactors) stri
 	}
 	addOptionalFactor(workload, CommandHashFactor, identityFactors.CommandHash)
 	addOptionalFactor(workload, ArgsHashFactor, identityFactors.ArgsHash)
+	addGroupFactors(workload, identityFactors.Group)
 	return Calculate(workload)
 }
 

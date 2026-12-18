@@ -14,7 +14,8 @@ server. It does not serve models itself.
   uses.
 - **Shared storage:** or imports it once into a ReadWriteMany PVC of yours.
 - **Kernel cache:** captures what a Deployment compiled, such as vLLM's `torch.compile` cache, as an OCI
-  image and mounts it into its later Pods on the same GPU model.
+  image and mounts it into its later Pods on the same GPU model. Models that run on several nodes
+  with a LeaderWorkerSet get a cache for each node of a group.
 - **OpenShift and air-gapped clusters:** SecurityContextConstraints are included, and each release has an
   offline bundle.
 
@@ -96,7 +97,7 @@ nodes, Quay and Harbor.
 | [Install](docs/install.md) | Helm, OpenShift, air-gapped clusters, settings |
 | [Model cache](docs/model-cache.md) | Node groups, pinning, eviction, mounting, shared PVCs, credentials, teams |
 | [Operations](docs/operations.md) | Loading models ahead, adding and removing nodes, resizing, retries, cleanup, uninstalling |
-| [Kernel cache](docs/kernel-cache.md) | Turning it on, opting in Deployments |
+| [Kernel cache](docs/kernel-cache.md) | Turning it on, opting in Deployments and LeaderWorkerSets |
 | [Upgrade](docs/upgrade.md) | Moving between versions |
 | [Edge cases](docs/edge-cases.md) | What happens when nodes come and go, disks fill, downloads fail or a component is down |
 | [Troubleshooting](docs/troubleshooting.md) | From a symptom to its cause and fix, with every webhook and event message |

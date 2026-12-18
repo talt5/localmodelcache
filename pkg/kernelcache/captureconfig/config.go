@@ -81,6 +81,9 @@ type RuntimeInfo struct {
 	// controller cannot read it from the Pod, which the platform changes after the webhook:
 	// OpenShift sets the user.
 	RuntimeEnvHash string `json:"runtimeEnvHash,omitempty"`
+	// LeaderRuntimeHash identifies the runtime of the leader of the Pod's multi-node group. It is
+	// empty for a Pod without a group.
+	LeaderRuntimeHash string `json:"leaderRuntimeHash,omitempty"`
 }
 
 // MarshalCaptureConfig serializes and validates a capture configuration.

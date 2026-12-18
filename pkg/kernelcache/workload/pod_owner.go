@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package workload resolves Kubernetes-managed workload ownership for kernel cache captures.
+// Package workload resolves the workloads that own the Pods that use kernel caches.
 package workload
 
 import (
@@ -31,18 +31,16 @@ const (
 	deploymentKind = "Deployment"
 )
 
-// ResolveDeployment resolves the Deployment that owns a Pod through its ReplicaSet,
-// without requiring a revision label. It returns nil when the Pod is not owned by a
-// Deployment or an owner reference does not match the object it names.
-func ResolveDeployment(ctx context.Context, reader client.Reader, pod *corev1.Pod) (*appsv1.Deployment, error) {
-	resolved, err := resolveDeploymentBackedWorkload(ctx, reader, pod)
-	if err != nil || resolved == nil {
-		return nil, err
-	}
-	return resolved.Source, nil
+// deploymentRevision is the Deployment and ReplicaSet that control a Pod, and the revision that
+// they give it.
+type deploymentRevision struct {
+	Source     *appsv1.Deployment
+	ReplicaSet *appsv1.ReplicaSet
+	// RevisionID is the pod-template-hash of the Pod, or else of its ReplicaSet.
+	RevisionID string
 }
 
-func resolveDeploymentBackedWorkload(ctx context.Context, reader client.Reader, pod *corev1.Pod) (*WorkloadRevision, error) {
+func resolveDeploymentBackedWorkload(ctx context.Context, reader client.Reader, pod *corev1.Pod) (*deploymentRevision, error) {
 	if reader == nil || pod == nil {
 		return nil, nil
 	}
@@ -75,7 +73,7 @@ func resolveDeploymentBackedWorkload(ctx context.Context, reader client.Reader, 
 	if revisionID == "" {
 		revisionID = replicaSet.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
 	}
-	return &WorkloadRevision{Source: deployment, ReplicaSet: replicaSet, RevisionID: revisionID}, nil
+	return &deploymentRevision{Source: deployment, ReplicaSet: replicaSet, RevisionID: revisionID}, nil
 }
 
 func controllerOwner(obj metav1.Object, apiVersion, kind string) *metav1.OwnerReference {

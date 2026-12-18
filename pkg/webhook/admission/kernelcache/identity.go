@@ -19,6 +19,7 @@ package kernelcache
 import (
 	"errors"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -31,6 +32,8 @@ import (
 type workloadRef struct {
 	Kind string
 	Name string
+	// Group is the Pod's place in its multi-node group, nil for a Pod of a Deployment.
+	Group *workload.GroupRecord
 }
 
 // identityForPod builds the KernelCache identity from the Pod workload, runtime container, and model URI.
@@ -49,15 +52,41 @@ func identityForPod(pod *corev1.Pod, modelURI string) (v1alpha1.KernelCacheIdent
 	identityFactors.Namespace = pod.Namespace
 	identityFactors.WorkloadKind = source.Kind
 	identityFactors.WorkloadName = source.Name
+	if group := source.Group; group != nil {
+		identityFactors.Group = &cacheidentity.GroupFactors{
+			Size:              group.Size,
+			WorkerIndex:       group.WorkerIndex,
+			LeaderRuntimeHash: group.LeaderRuntimeHash,
+		}
+	}
 	return cacheidentity.Build(identityFactors)
 }
 
-// workloadRefForPod reads the Deployment that the webhook resolved for the Pod and recorded on it.
+// workloadRefForPod reads the workload that the webhook resolved for the Pod and recorded on it:
+// a LeaderWorkerSet when it recorded the Pod's group, or else a Deployment.
 func workloadRefForPod(pod *corev1.Pod) (workloadRef, error) {
-	if name := workload.RecordedDeployment(pod); name != "" {
-		return workloadRef{Kind: constants.KernelCacheWorkloadKind, Name: name}, nil
+	name := workload.RecordedName(pod)
+	if name == "" {
+		return workloadRef{}, errors.New("workload identity label is required")
 	}
-	return workloadRef{}, errors.New("workload identity label is required")
+	group, err := workload.RecordedGroup(pod)
+	if err != nil {
+		return workloadRef{}, err
+	}
+	if group != nil {
+		return workloadRef{Kind: workload.KindLeaderWorkerSet, Name: name, Group: group}, nil
+	}
+	return workloadRef{Kind: workload.KindDeployment, Name: name}, nil
+}
+
+// captureIDForPod names the captures of the Pod: its revision and, in a multi-node group, its place
+// there. It is empty for a Pod without a revision, which does not capture. The controller names
+// the captures that it creates the same way, from the Pod's workload.
+func captureIDForPod(pod *corev1.Pod, source workloadRef) string {
+	if source.Group == nil {
+		return pod.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
+	}
+	return constants.KernelCacheGroupRevisionID(pod.Labels[workload.LeaderWorkerSetRevisionLabel], source.Group.WorkerIndex)
 }
 
 // resolveRuntimeContainerName resolves the requested container, or else the container the

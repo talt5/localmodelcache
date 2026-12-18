@@ -25,6 +25,9 @@ spec:
     - jsonPath: .spec.cpuModel
       name: CPU
       type: string
+    - jsonPath: .spec.group.workerIndex
+      name: Worker
+      type: integer
     - jsonPath: .status.artifact.imageReference
       name: Image
       type: string

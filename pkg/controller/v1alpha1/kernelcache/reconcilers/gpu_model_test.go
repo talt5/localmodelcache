@@ -32,6 +32,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
 
 // Pods of one revision that run on two GPU models capture two caches, at the same time.
@@ -113,7 +114,7 @@ func TestExistingCaptureKeepsItsTargetImage(t *testing.T) {
 	existing := &v1alpha1.KernelCacheCapture{
 		ObjectMeta: metav1.ObjectMeta{Name: "model-kcc-669889f77f-tesla-t4", Namespace: "team", Labels: map[string]string{constants.KernelCacheCaptureGeneratedLabelKey: "true"}},
 		Spec: v1alpha1.KernelCacheCaptureSpec{
-			SourceRef: v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: "model"}, GPUModel: teslaT4, TargetImage: "registry.example/own:v1",
+			SourceRef: v1alpha1.KernelCacheSourceRef{Kind: workload.KindDeployment, Name: "model"}, GPUModel: teslaT4, TargetImage: "registry.example/own:v1",
 		},
 	}
 	harness := newCaptureHarness(t, existing)

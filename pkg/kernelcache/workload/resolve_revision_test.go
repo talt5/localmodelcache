@@ -26,16 +26,14 @@ import (
 
 func TestResolveDeploymentRevision(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		mutate     func(*deploymentBackedWorkloadFixture)
-		wantID     string
-		wantError  string
-		wantResult bool
+		name      string
+		mutate    func(*deploymentBackedWorkloadFixture)
+		wantID    string
+		wantError string
 	}{
 		{
-			name:       "resolves matching pod and replica set revision",
-			wantID:     "abc123",
-			wantResult: true,
+			name:   "resolves matching pod and replica set revision",
+			wantID: "abc123",
 		},
 		{
 			name: "rejects mismatched pod and replica set revisions",
@@ -49,11 +47,11 @@ func TestResolveDeploymentRevision(t *testing.T) {
 			mutate: func(fixture *deploymentBackedWorkloadFixture) {
 				delete(fixture.pod.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
 			},
-			wantID:     "abc123",
-			wantResult: true,
+			wantID: "abc123",
 		},
 		{
-			name: "returns no result when both revisions are missing",
+			// Such a Pod uses caches, and does not capture.
+			name: "resolves no revision when both revisions are missing",
 			mutate: func(fixture *deploymentBackedWorkloadFixture) {
 				delete(fixture.pod.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
 				delete(fixture.replicaSet.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
@@ -67,20 +65,16 @@ func TestResolveDeploymentRevision(t *testing.T) {
 				fixture.rebuildReader()
 			}
 
-			revision, err := ResolveDeploymentRevision(context.Background(), fixture.reader, fixture.pod)
+			revision, err := Resolve(context.Background(), fixture.reader, fixture.pod)
 			if tc.wantError != "" {
 				require.EqualError(t, err, "pod revision \"different\" "+tc.wantError+" \"abc123\"")
 				require.Nil(t, revision)
 				return
 			}
 			require.NoError(t, err)
-			if !tc.wantResult {
-				require.Nil(t, revision)
-				return
-			}
 			require.NotNil(t, revision)
-			require.Equal(t, fixture.deployment.UID, revision.Source.UID)
-			require.Equal(t, fixture.replicaSet, revision.ReplicaSet)
+			require.Equal(t, fixture.deployment.UID, revision.UID)
+			require.Equal(t, fixture.replicaSet.UID, revision.CaptureOwner.UID)
 			require.Equal(t, tc.wantID, revision.RevisionID)
 		})
 	}

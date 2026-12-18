@@ -1,7 +1,8 @@
 # Kernel cache
 
 The kernel cache captures the compiled kernels (for example vLLM's `torch.compile` and Triton
-caches) of a running Deployment and mounts them into its later Pods, so they skip compilation.
+caches) of a running Deployment, or of a [LeaderWorkerSet](#multi-node-serving-with-leaderworkerset)
+that runs a model on several nodes, and mounts them into its later Pods, so they skip compilation.
 
 ## Turn it on
 
@@ -27,7 +28,7 @@ localmodelcache:
 On OpenShift, every namespace has the ConfigMap `openshift-service-ca.crt`. For another registry with
 a CA of its own, create the ConfigMap that `caConfigMapRef` names in:
 
-- each namespace whose Deployments use the kernel cache, since the capture container mounts it.
+- each namespace whose workloads use the kernel cache, since the capture container mounts it.
   Without it, the capture fails with `CaptureFailed`;
 - the controller's namespace. The controller uses it when a namespace has none, for example to delete
   the cache images of a namespace that is being deleted.
@@ -59,7 +60,9 @@ A Deployment opts in with annotations on its Pod template:
 | `local.cache.ai/kernelcache-nodegroup` | The `KernelCacheNodeGroup` of the cache. Needed only when the node is in more than one. |
 | `local.cache.ai/kernelcache-sidecar-injection` | `"true"` or `"false"` to override capture for this workload. |
 
-A full example is [docs/samples/vllm-kernel-cache.yaml](samples/vllm-kernel-cache.yaml).
+A full example is [docs/samples/vllm-kernel-cache.yaml](samples/vllm-kernel-cache.yaml). A
+LeaderWorkerSet opts in the same way, on both of its templates: see
+[Multi-node serving](#multi-node-serving-with-leaderworkerset).
 
 > **Capture needs a readiness probe.** The runtime container must have a `readinessProbe` or a
 > `startupProbe`, such as vLLM's `/health` on port 8000, of any kind. The capture starts once the
@@ -253,6 +256,75 @@ load the model that it compiled ahead of time, with or without a kernel cache. L
 container, it has no resources of its own. A policy that refuses ephemeral containers leaves Pods
 unchecked, and they run as before.
 
+## Multi-node serving with LeaderWorkerSet
+
+A [LeaderWorkerSet](https://lws.sigs.k8s.io) runs one model on several nodes. Each of its groups is a
+leader Pod and `size - 1` workers. Each node compiles the kernels of its own ranks, so each place in
+a group gets caches of its own: the leader is worker 0, the workers are 1 to `size - 1`. Both ways in
+which vLLM runs a group work: its own multi-node mode (`--nnodes`), and Ray.
+
+Annotate both templates as for a Deployment, and give the leader's runtime container a readiness or
+startup probe:
+
+```yaml
+apiVersion: leaderworkerset.x-k8s.io/v1
+kind: LeaderWorkerSet
+spec:
+  leaderWorkerTemplate:
+    size: 2
+    leaderTemplate:
+      metadata:
+        annotations:
+          local.cache.ai/kernelcache-supported: "true"
+          local.cache.ai/kernelcache-model-uri: hf://Qwen/Qwen3-4B
+      spec:
+        containers:
+          - name: vllm
+            command: [sh, -c, "vllm serve Qwen/Qwen3-4B --tensor-parallel-size 2 --nnodes $(LWS_GROUP_SIZE)
+              --node-rank $(LWS_WORKER_INDEX) --master-addr $(LWS_LEADER_ADDRESS) --port 8000"]
+            readinessProbe: {httpGet: {path: /health, port: 8000}}
+    workerTemplate:
+      metadata:
+        annotations: # the same two
+      spec:
+        containers:
+          - name: vllm
+            command: [sh, -c, "vllm serve ... --headless"] # the leader's, with --headless
+```
+
+A full example, with the commands for Ray, is
+[docs/samples/vllm-multinode-kernel-cache.yaml](samples/vllm-multinode-kernel-cache.yaml). For Ray,
+note that the `vllm/vllm-openai` image does not include Ray, and that Ray's token authentication
+needs the same `RAY_AUTH_TOKEN` in both templates. The first group of a revision captures each place:
+
+```console
+$ kubectl get kernelcachecaptures
+NAME                                 PHASE      GPU         CPU   WORKER   IMAGE
+qwen-kcc-5d8c7f9b6-w0-nvidia-l4      Complete   NVIDIA L4         0        registry.example/inference/kernel-cache-qwen@sha256:…
+qwen-kcc-5d8c7f9b6-w1-nvidia-l4      Complete   NVIDIA L4         1        registry.example/inference/kernel-cache-qwen@sha256:…
+```
+
+A cache of a group carries the factors `group.size`, `group.workerIndex` and
+`group.leaderRuntimeHash`, which identifies the leader's runtime: with Ray, the workers compile what
+the leader's runtime tells them.
+
+| Case | What happens |
+| --- | --- |
+| The leader | Captures once its runtime is ready, as a Pod of a Deployment does. |
+| A worker | Captures once its group's leader is ready, since vLLM's leader is ready only after every node of the group compiled. A worker serves nothing, so it needs no probe. |
+| The leader's runtime has no readiness or startup probe | The workers do not capture, with the warning `kernel cache capture skipped: container "vllm" of its leader qwen-0 needs a readinessProbe: ...`. |
+| The leader does not use the kernel cache | Its workers neither, with the warning `kernel cache skipped: its leader qwen-0 does not use kernel caches: ...`. |
+| Ray, in groups of 2 | Each place gets its caches. |
+| Ray, in groups of 3 or more | Only the leader gets caches. Ray gives the leader's node the first ranks and orders the other nodes by random IDs, so a worker gets other ranks at each start. Workers whose command runs `ray start` or vLLM's `multi-node-serving.sh worker` start without the kernel cache, with the warning `kernel cache skipped: Ray gives the workers of a group of 3 or more nodes other ranks at each start; ...`. vLLM's own multi-node mode has no such limit. |
+| `replicas` above 1 | The first group to reach a place captures it, and the other groups load its cache. |
+| Only the leader's template changes | The workers capture again, since their caches depend on the leader's runtime. |
+| `size` changes | Every place captures again. |
+| The nodes of a group have different GPU models | Each Pod loads, or captures, the cache of its own GPU model. |
+| `groupIdentity: Hash` | Works the same. |
+| The LeaderWorkerSet is deleted | Its captures go with it, and its `KernelCache`s stay, as those of a Deployment do. |
+
+The kernel cache never places the Pods of a group. Your scheduler, such as KAI Scheduler, does.
+
 ## Signatures
 
 By default (`kernelcache.artifactSecurity.mode: cert`) the controller signs each image that it
@@ -323,8 +395,8 @@ a cache without the compiled model.
 For a test registry without TLS, set `registry.insecure: true`. The container runtime of the
 nodes must allow the registry as well.
 
-A cache outlives its Deployment, so that the next Deployment with the same runtime and model starts
-fast. To remove one, delete its `KernelCache`. The controller then deletes its image and signature
+A cache outlives its Deployment or LeaderWorkerSet, so that the next one with the same runtime and
+model starts fast. To remove one, delete its `KernelCache`. The controller then deletes its image and signature
 from the registry. On OpenShift it deletes their tags from the image stream instead, and the
 cluster's image pruner frees the space. It keeps the image of a `KernelCache` that you created
 yourself, an image that another `KernelCache` uses, and an image outside `registry.endpoint`. Set
