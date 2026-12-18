@@ -29,6 +29,10 @@ spec:
         - name: vllm
           image: vllm/vllm-openai:v0.23.0
           args: ["--model", "Qwen/Qwen3-0.6B"]
+          env:
+            # Optional: captures the kernels that the CUDA driver compiles as well.
+            - name: CUDA_CACHE_PATH
+              value: /var/cache/vllm/nv
           ports:
             - containerPort: 8000
           # Required for capture: the capture sidecar copies the cache once this answers. It must
