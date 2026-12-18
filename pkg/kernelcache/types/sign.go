@@ -24,6 +24,10 @@ type SignRequest struct {
 	// ProfileRef identifies the namespace-scoped signing profile as namespace/name.
 	ProfileRef string
 
+	// Claims say what the image was captured for. They are signed with it, so that a check can
+	// refuse a cache that names the image for another target.
+	Claims map[string]string
+
 	RegistrySettings
 }
 

@@ -40,9 +40,23 @@ import (
 // verify-side tests need not depend on the signer. Keep the two in sync.
 func Sign(tb testing.TB, ref name.Reference, digest string, leafKey *ecdsa.PrivateKey, leafCertPEM, caChainPEM []byte) {
 	tb.Helper()
+	SignWithClaims(tb, ref, digest, leafKey, leafCertPEM, caChainPEM, nil)
+}
+
+// SignWithClaims signs like Sign, with claims in the optional part of the signed payload, as the
+// controller signs what a captured image is for.
+func SignWithClaims(tb testing.TB, ref name.Reference, digest string, leafKey *ecdsa.PrivateKey, leafCertPEM, caChainPEM []byte, claims map[string]string) {
+	tb.Helper()
 	digestRef := ref.Context().Digest(digest)
 
-	pl, err := (&payload.Cosign{Image: digestRef}).MarshalJSON()
+	var annotations map[string]any
+	if claims != nil {
+		annotations = make(map[string]any, len(claims))
+		for key, value := range claims {
+			annotations[key] = value
+		}
+	}
+	pl, err := (&payload.Cosign{Image: digestRef, Annotations: annotations}).MarshalJSON()
 	require.NoError(tb, err)
 
 	sv, err := signature.LoadSignerVerifier(leafKey, crypto.SHA256)

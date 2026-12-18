@@ -21,6 +21,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -31,8 +32,10 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/sigstore/cosign/v3/pkg/cosign"
+	"github.com/sigstore/cosign/v3/pkg/oci"
 	ociremote "github.com/sigstore/cosign/v3/pkg/oci/remote"
 	"github.com/sigstore/sigstore/pkg/cryptoutils"
+	"github.com/sigstore/sigstore/pkg/signature/payload"
 
 	"github.com/talt5/localmodelcache/pkg/kernelcache/types"
 )
@@ -221,9 +224,70 @@ func (v *certVerifier) Verify(ctx context.Context, req types.VerifyRequest) (typ
 		res.Reason = "no valid signatures"
 		return res, nil
 	}
+	if req.Claims != nil {
+		if signed, matched := matchClaims(sigs, req.Claims); !matched {
+			res.Verified = false
+			res.ClaimsMismatch = true
+			res.SignedClaims = signed
+			res.Reason = "no valid signature says that the image was captured for this target"
+			return res, nil
+		}
+	}
 
 	res.Verified = true
 	return res, nil
+}
+
+// matchClaims reports whether one of the verified signatures makes every claim, and returns the
+// claims of the first one to say what the image was captured for instead.
+func matchClaims(sigs []oci.Signature, claims map[string]string) (map[string]string, bool) {
+	var first map[string]string
+	for _, sig := range sigs {
+		signed, err := claimsOf(sig)
+		if err != nil {
+			continue
+		}
+		if first == nil {
+			first = signed
+		}
+		if claimsMade(signed, claims) {
+			return nil, true
+		}
+	}
+	if first == nil {
+		first = map[string]string{}
+	}
+	return first, false
+}
+
+// claimsOf returns the string claims in the optional part of a signature's payload.
+func claimsOf(sig oci.Signature) (map[string]string, error) {
+	data, err := sig.Payload()
+	if err != nil {
+		return nil, err
+	}
+	var signed payload.SimpleContainerImage
+	if err := json.Unmarshal(data, &signed); err != nil {
+		return nil, err
+	}
+	claims := make(map[string]string, len(signed.Optional))
+	for key, value := range signed.Optional {
+		if text, ok := value.(string); ok {
+			claims[key] = text
+		}
+	}
+	return claims, nil
+}
+
+// claimsMade reports whether signed makes each claim, an empty one included. Claims that the
+// check does not name are left to later checks.
+func claimsMade(signed, claims map[string]string) bool {
+	for key, value := range claims {
+		if made, ok := signed[key]; !ok || made != value {
+			return false
+		}
+	}
+	return true
 }
 
 // isFailedCheck tells a signature that is missing or does not verify, which is the result of a

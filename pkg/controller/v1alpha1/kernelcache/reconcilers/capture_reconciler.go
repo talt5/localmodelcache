@@ -604,6 +604,7 @@ func (r *KernelCacheCaptureReconciler) signArtifact(
 	result, err := signer.Sign(ctx, kernelcachetypes.SignRequest{
 		ImageRef:   image,
 		ProfileRef: constants.SystemNamespace + "/" + config.ArtifactSecurity.Cert.SigningProfileRef,
+		Claims:     artifactClaims(*capture.Status.Artifact),
 		RegistrySettings: kernelcachetypes.RegistrySettings{
 			RegistryTransport:     registryAccess.Transport,
 			RegistryAuthenticator: registryAccess.Authenticator,

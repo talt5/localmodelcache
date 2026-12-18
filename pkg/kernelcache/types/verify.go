@@ -28,6 +28,10 @@ type VerifyRequest struct {
 	// ignore it.
 	Annotations map[string]string
 
+	// Claims, when set, must all be made by a valid signature of the image: it was captured for
+	// what they say. A nil map checks the signature alone.
+	Claims map[string]string
+
 	RegistrySettings
 }
 
@@ -46,6 +50,14 @@ type VerifyResult struct {
 
 	// Reason is a human-readable explanation, used for status and logging.
 	Reason string
+
+	// ClaimsMismatch reports that the image has a valid signature, but none that makes the claims
+	// of the request: the image was captured for another target.
+	ClaimsMismatch bool
+
+	// SignedClaims are the claims of the first valid signature when ClaimsMismatch is set, empty
+	// for a signature that makes none.
+	SignedClaims map[string]string
 }
 
 // ShouldBlock reports whether a consumer must block use of the image given a

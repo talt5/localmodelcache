@@ -53,6 +53,11 @@ var (
 	// KernelCacheWorkloadAnnotationKey has the name when it is too long for the label, which then
 	// holds its hash. Package workload reads and writes both.
 	KernelCacheWorkloadAnnotationKey = "internal." + APIGroupName + "/kernelcache-workload"
+	// The claims that the controller signs with a captured image: what it was captured for. A
+	// KernelCache that names the image passes its check only when its artifact says the same.
+	KernelCacheGPUModelClaim               = APIGroupName + "/gpu-model"
+	KernelCacheCPUModelClaim               = APIGroupName + "/cpu-model"
+	KernelCacheCompatibilityFootprintClaim = APIGroupName + "/compatibility-footprint"
 )
 
 // KernelCacheWorkloadKind is the kind of workload kernel caches are captured from and mounted
