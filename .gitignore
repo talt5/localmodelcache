@@ -67,8 +67,10 @@ docker-compose.yml
 # Istio installer downloaded by quick install
 istio-*
 
-# Claude code
-.claude/
+# Claude Code: the project settings and skills are shared, the rest stays local
+.claude/*
+!.claude/settings.json
+!.claude/skills/
 
 # bkit
 .bkit/

@@ -20,11 +20,14 @@ The target platform is OpenShift 4.22 (Kubernetes 1.35), often air-gapped. Plain
 
   The other files in `charts/localmodelcache/files/` (`*-patch.yaml`) and `templates/` are written by hand.
 - **CEL rules in kubebuilder markers**: write a rule that contains `''` as a backtick string with `""` instead, since gofmt turns `''` in a doc comment into `”`. A rule over a list or string needs `maxItems`/`maxLength` there, or the API server refuses the CRD for its estimated cost.
-- **The Makefile is the source of truth.** Read `Makefile`, its `Makefile.*.mk` includes and `deps.env` (tool and release versions) before running or modifying build steps. GNU make 4 and GNU sed are required.
-- **Two Go modules.** `kernelcache/mcv` has its own `go.mod` and needs gpgme and other CGO libraries. Where they are missing, `make vet` and `make go-lint` skip it and `make test` never runs it; the `mcv-build-test` workflow does. Change Go and shared dependency versions in both modules.
+- **The Makefile is the source of truth.** Read `Makefile`, its `Makefile.*.mk` includes and `deps.env` (tool and release versions) before running or modifying build steps. GNU make 4 and GNU sed are required. On macOS, put Homebrew's `make` and `gnu-sed` `gnubin` folders first on `PATH`.
+- **`make go-lint` rewrites code.** It runs `golangci-lint --fix`, whose `dupword` check has deleted words from string constants: a repeated `fi` in the embedded linker script, and a word of an expected event message. Run `make precommit` before testing on a cluster, or diff the tree after it and test again what it changed.
+- **Two Go modules.** `kernelcache/mcv` has its own `go.mod` and needs gpgme and other CGO libraries. Where they are missing, `make vet` and `make go-lint` skip it and `make test` never runs it; the `mcv-build-test` workflow does. Without them, test it with `GOFLAGS="-tags=containers_image_openpgp,exclude_graphdriver_btrfs" go test -timeout 120s ./pkg/... ./cmd/...` in `kernelcache/mcv`. Change Go and shared dependency versions in both modules.
+- **`go.sum` picks up stray lines** when you `go build` or `go run` a tool inside the repository, and sometimes from `make test-focus`. Run `git checkout go.sum` before precommit if you did not change dependencies.
+- `kernelcache/mcv/mcv.Dockerfile` has CRLF line endings. Keep them.
 - **Platform hooks.** `//go:build !distro` guards `pkg/controller/v1alpha1/localmodelnode/platform_default.go` and `pkg/testing/ctrl_default.go`. Distributions replace `cmd/*/main_start_default.go` instead. `GOTAGS` sets the tags.
 - **Image names** must agree in `charts/_common`, `images.env` and the publishing workflows (`TestChartImagesArePublished`).
-- **`make precommit` before committing.** It handles formatting, linting, code generation and manifest sync in the right order.
+- **`make precommit` before committing.** It handles formatting, linting, code generation and manifest sync in the right order. When local Go is newer than `go.mod`, `verify-module-size` downloads the pinned toolchain into a temporary module cache and can fail to delete it. Then run the other precommit targets, commit, and run `make GOTOOLCHAIN=local verify-module-size`, which checks `HEAD`. Never run the whole precommit with `GOTOOLCHAIN=local`: golangci-lint then fails on the newer standard library.
 - Keep `The KServe Authors` copyright headers. New files get `The LocalModelCache Authors`.
 
 ## Project Structure
@@ -82,7 +85,14 @@ make test-focus PKG=./pkg/localmodelcache RUN='^TestGetStorageInitializerConfigs
 make test-focus PKG=./pkg/controller/v1alpha1/localmodel FOCUS='own namespace'
 ```
 
-`PKG` takes package patterns, `RUN` a `go test -run` regex and `FOCUS` a Ginkgo focus regex. With `FOCUS`, packages without a Ginkgo suite are skipped. A Ginkgo suite runs from one `Test*` function, so naming it in `RUN` skips the plain tests in the same package. After an API type change, run `make manifests` first: envtest loads the CRDs from `test/crds/`.
+`PKG` takes package patterns, `RUN` a `go test -run` regex and `FOCUS` a Ginkgo focus regex. With `FOCUS`, packages without a Ginkgo suite are skipped. A Ginkgo suite runs from one `Test*` function, so naming it in `RUN` skips the plain tests in the same package. After an API type change, run `make manifests` first: envtest loads the CRDs from `test/crds/`. envtest suites pass only through `make test` and `make test-focus`, which set up the assets, not through a plain `go test`.
+
+The tests that run the kernel cache linker script need GNU `cp` and `find`, and `dash`, so they skip on macOS. Run them in Linux, for example:
+
+```
+GOOS=linux GOARCH=$(go env GOARCH) CGO_ENABLED=0 go test -c -o /tmp/kc/webhook.test ./pkg/webhook/admission/kernelcache
+docker run --rm -v /tmp/kc:/t:ro debian:bookworm-slim /t/webhook.test -test.run Linker -test.v
+```
 
 ## Testing
 
@@ -91,6 +101,10 @@ make test-focus PKG=./pkg/controller/v1alpha1/localmodel FOCUS='own namespace'
 - The fake client ignores RBAC and admission. After changing RBAC, also test on a cluster
 - `pkg/testing` has the tests of the whole repository: names, charts, images and RBAC. Chart tests are skipped without Helm
 - Python: `.github/workflows/python-test.yml` has the commands
+- Check that a new test bites: break the code it covers on purpose and watch it fail, then restore the code
+- Statuses and object metadata store times in whole seconds. Objects that a spec orders by creation time must be created in different seconds (same-second caches are peers), and a grace period in a spec must be at least two seconds
+- Bound what a test writes and always pass `-timeout` to `go test`. A runaway test once wrote a 51 GB log and filled the disk
+- Behaviour changes also run on real clusters before the PR: kind for plain Kubernetes and several nodes, OpenShift (OpenShift Local works) for SCCs, SELinux and the upgrade from the last release, and a cloud GPU VM for anything GPU-specific. envtest and the fake client have no kubelet, scheduler, garbage collector or admission plugins. Recipes are in `.claude/skills/localmodelcache-dev/references/`
 
 ### envtest
 
@@ -110,11 +124,29 @@ envtest runs a real API server and etcd but NOT built-in controllers (Deployment
 4. **Verify** - run selective tests, then `make precommit` before committing
 5. **Document** - update `docs/` and the samples when behaviour or settings change
 
+## Working with the maintainer
+
+- **The maintainer merges every PR and publishes every release.** Never merge a PR, push to `master` or push a release tag unless asked to for that PR or release.
+- **One change per PR, branched from an updated `origin/master`**: `git fetch && git switch -c <type>/<topic> origin/master`. Never base a PR on another PR's branch: PRs are merged by click, branches are not deleted, and stacked PRs have lost commits here. To work on several fixes at once, give each its own git worktree, and test them together on a throwaway merge branch that is never pushed.
+- **Plan behaviour and API changes first.** Show the YAML users write and see, a table of cases (default, empty, edge cases, deletion, upgrade), the files to change and how you will verify it. Offer candidate names for a new field with a short snippet and let the maintainer pick. Name status values and reasons after their subject: `ModelDownloaded`, not `NodeDownloaded`. Prefer the most Kubernetes-native design.
+- **Production context:** mostly vLLM (SGLang second), on air-gapped OpenShift, with KAI Scheduler placing GPU Pods. A Deployment's GPU or CPU type can change between Pods. Support vLLM first for engine features.
+- **After a review,** list the findings numbered, with their severity, and ask which to fix. Fix exactly those. Never narrow a request silently: say what a limit forced you to leave out.
+- **Secrets:** never print or commit a pull secret, a cluster password (`crc start` prints the kubeadmin password, so never save its output), cloud keys or tokens. Do not send the maintainer's personal details to outside services.
+- **Paid cloud resources** (GPU VMs) need the maintainer's approval and budget, and so does any quota increase. Tag every resource, keep a cost ledger, delete everything at the end and check that the lists are empty.
+- **Reports** are plain and short: what changed, what ran where (envtest, kind, OpenShift, which GPU and runtime version), and what was not tested. Back claims with an experiment, and write a "Correction:" line when something you said earlier was wrong.
+
 ## Pull requests and releases
 
 Before you write a PR title or description, read `.github/PULL_REQUEST_TEMPLATE.md`. Its comments are the rules: follow them, then delete every one. `.github/PR_DESCRIPTION_EXAMPLES.md` shows the right size.
 
-Sign off commits (`git commit -s`). Releases follow [docs/development.md](docs/development.md#release). Tag only a commit that is on `master`, and publish the draft only after every image of the chart can be pulled.
+Sign off commits (`git commit -s`). Releases follow [docs/development.md](docs/development.md#release). Tag only a commit that is on `master`, and publish the draft only after every image of the chart can be pulled. The version PR updates `## Compatibility` in `README.md` for that release only, with the versions really tested.
+
+CI:
+
+- `PR Style Check` fails while the description has `<!--` or `-->`, and checks the title (`type(scope): lowercase subject`, at most 75 characters). After fixing them, edit the PR: a re-run reuses the old text.
+- A workflow that fails to start does not show in `gh pr checks`. Look at `gh run list` too.
+- Known flakes: the MCV image build when Ubuntu mirrors lag (`kernelcache/mcv/apt-retry.sh` retries), and `proxy.golang.org` dropping a module download. Re-run the failed jobs. CI tests each PR merged with `master`, so a fix on `master` helps open PRs after a re-run.
+- `runtime-release-test.yml` runs on a GPU only while the repository variable `GPU_RUNNER_LABEL` names a self-hosted runner.
 
 ## Controller-Runtime Patterns
 
