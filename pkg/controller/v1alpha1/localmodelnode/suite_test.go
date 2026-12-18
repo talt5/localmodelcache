@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -32,6 +33,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
 	pkgtest "github.com/talt5/localmodelcache/pkg/testing"
 	// +kubebuilder:scaffold:imports
@@ -62,6 +64,33 @@ func (r claimDenyingReader) Get(ctx context.Context, key client.ObjectKey, obj c
 	return r.Reader.Get(ctx, key, obj, opts...)
 }
 
+// lagNodes makes the cached client of the node agent of the suite serve each LocalModelNode as it
+// first read it while set, as a cache that has not caught up with the agent's own writes.
+var (
+	lagNodes atomic.Bool
+	// lagged holds the LocalModelNodes that the cached client serves, by name.
+	lagged sync.Map
+)
+
+// laggingClient serves LocalModelNodes from lagged while lagNodes is set.
+type laggingClient struct{ client.Client }
+
+func (c laggingClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	node, ok := obj.(*v1alpha1.LocalModelNode)
+	if !ok || !lagNodes.Load() {
+		return c.Client.Get(ctx, key, obj, opts...)
+	}
+	if old, seen := lagged.Load(key.Name); seen {
+		old.(*v1alpha1.LocalModelNode).DeepCopyInto(node)
+		return nil
+	}
+	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	lagged.Store(key.Name, node.DeepCopy())
+	return nil
+}
+
 func TestAPIs(t *testing.T) {
 	RegisterFailHandler(Fail)
 
@@ -79,7 +108,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		}
 
 		return (&LocalModelNodeReconciler{
-			Client:    mgr.GetClient(),
+			Client:    laggingClient{Client: mgr.GetClient()},
 			APIReader: claimDenyingReader{Reader: mgr.GetAPIReader()},
 			Clientset: clientset,
 			Scheme:    mgr.GetScheme(),

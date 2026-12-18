@@ -291,6 +291,31 @@ var _ = Describe("Model usage on the node", func() {
 		}, timeout, interval).Should(Equal(v1alpha1.ModelDownloaded), "a complete folder needs no download")
 	})
 
+	It("Should keep the folders it found while its cache has not caught up with its report", func(ctx SpecContext) {
+		key := v1alpha1.GetStorageKey("hf://org/found-late", nil)
+		fsMock.mockModel(&MockFileInfo{name: key, isDir: true})
+		lagNodes.Store(true)
+		DeferCleanup(func() {
+			lagNodes.Store(false)
+			lagged.Delete(worker)
+		})
+		hold(ctx)
+		Eventually(found(ctx), timeout, interval).Should(ConsistOf(key))
+
+		// The next pass, as the one that a new download Job starts a millisecond after the report.
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			localModelNode := &v1alpha1.LocalModelNode{}
+			if err := k8sClient.Get(ctx, client.ObjectKey{Name: worker}, localModelNode); err != nil {
+				return err
+			}
+			localModelNode.Annotations = map[string]string{"test/pass": "2"}
+			return k8sClient.Update(ctx, localModelNode)
+		})).To(Succeed())
+		Consistently(hasFolder(key), 3*time.Second, interval).Should(BeTrue(),
+			"a cache without the agent's report must not make the found folder look unknown")
+		Expect(found(ctx)()).To(ConsistOf(key))
+	})
+
 	It("Should trust a complete folder whose status was lost, and remove a copy that no Job vouches for", func(ctx SpecContext) {
 		const uri = "hf://org/trusted"
 		key := v1alpha1.GetStorageKey(uri, nil)
