@@ -34,7 +34,8 @@ jobs:
   # Run tests.
   # See also https://docs.docker.com/docker-hub/builds/automated-testing/
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
 
     steps:
       - name: Checkout source
@@ -52,22 +53,30 @@ jobs:
       - name: Free-up disk space
         uses: ./.github/actions/free-up-disk-space
 
-      - name: Run tests
-        run: |
-          if [ -f docker-compose.test.yml ]; then
-            docker-compose --file docker-compose.test.yml build
-            docker-compose --file docker-compose.test.yml run sut
-          else
-            docker buildx build --target mcv-minimal --file kernelcache/mcv/mcv.Dockerfile .
-          fi
+      # mcv-build-test.yml builds every target as amd64 on every PR, so the
+      # publisher only needs to cover the other published platform
+      - name: Build mcv-minimal
+        run: docker buildx build --platform linux/arm64/v8 --target mcv-minimal --file kernelcache/mcv/mcv.Dockerfile .
 
-  # Push image to GitHub Packages.
-  # See also https://docs.docker.com/docker-hub/builds/
+      - name: Build mcv-unified
+        run: docker buildx build --platform linux/arm64/v8 --target mcv-unified --file kernelcache/mcv/mcv.Dockerfile .
+
+  # Push the minimal and the unified image to GitHub Packages. Each platform is built on a runner of
+  # its own architecture, since emulating arm64 makes the build many times slower, and merge joins
+  # them in one tag.
+  # See also https://docs.docker.com/build/ci/github-actions/multi-platform/
   push:
     # Ensure test job passes before pushing image.
     needs: test
 
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64/v8
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     if: github.event_name == 'push'
     permissions:
       contents: read
@@ -92,6 +101,117 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Export image variable
+        run: echo "IMAGE_ID=$(echo "ghcr.io/${{ github.repository_owner }}/$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+
+      - name: Build and push mcv-minimal by digest
+        id: minimal
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          platforms: ${{ matrix.platform }}
+          context: .
+          file: kernelcache/mcv/mcv.Dockerfile
+          target: mcv-minimal
+          outputs: type=image,name=${{ env.IMAGE_ID }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          sbom: true
+
+      # The vendor images are not published. ROCm and Gaudi publish amd64 packages only.
+      - name: Build mcv-rocm
+        if: matrix.platform == 'linux/amd64'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          platforms: linux/amd64
+          context: .
+          file: kernelcache/mcv/mcv.Dockerfile
+          target: mcv-rocm
+          push: false
+          provenance: false
+          sbom: true
+
+      - name: Build mcv-gaudi
+        if: matrix.platform == 'linux/amd64'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          platforms: linux/amd64
+          context: .
+          file: kernelcache/mcv/mcv.Dockerfile
+          target: mcv-gaudi
+          push: false
+          provenance: false
+          sbom: true
+
+      - name: Build mcv-cuda
+        if: matrix.platform == 'linux/amd64'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          platforms: linux/amd64
+          context: .
+          file: kernelcache/mcv/mcv.Dockerfile
+          target: mcv-cuda
+          push: false
+          provenance: false
+          sbom: true
+
+      - name: Build and push mcv-unified by digest
+        id: unified
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          platforms: ${{ matrix.platform }}
+          context: .
+          file: kernelcache/mcv/mcv.Dockerfile
+          target: mcv-unified
+          outputs: type=image,name=${{ env.IMAGE_ID }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          sbom: true
+
+      - name: Export digests
+        env:
+          MINIMAL: ${{ steps.minimal.outputs.digest }}
+          UNIFIED: ${{ steps.unified.outputs.digest }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests/minimal" "$RUNNER_TEMP/digests/unified"
+          touch "$RUNNER_TEMP/digests/minimal/${MINIMAL#sha256:}" "$RUNNER_TEMP/digests/unified/${UNIFIED#sha256:}"
+          echo "PLATFORM_PAIR=${PLATFORM//\//-}" >> "$GITHUB_ENV"
+
+      - name: Upload digests
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: digests-${{ env.PLATFORM_PAIR }}
+          path: ${{ runner.temp }}/digests
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    needs: push
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          cache-binary: true
+
+      - name: Login to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Export version variable
         run: |
           IMAGE_ID=ghcr.io/${{ github.repository_owner }}/$IMAGE_NAME
@@ -102,71 +222,24 @@ jobs:
           # Strip git ref prefix from version
           VERSION=$(echo "${{ github.ref }}" | sed -e 's,.*/\(.*\),\1,')
 
-          # Strip "v" prefix from tag name
-          # [[ "${{ github.ref }}" == "refs/tags/"* ]] && VERSION=$(echo $VERSION | sed -e 's/^v//')
-
           # Use Docker `latest` tag convention
           [ "$VERSION" == "master" ] && VERSION=latest
 
           echo VERSION=$VERSION >> $GITHUB_ENV
           echo IMAGE_ID=$IMAGE_ID >> $GITHUB_ENV
 
-      - name: Build and push mcv-minimal
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with:
-          platforms: linux/amd64
-          context: .
-          file: kernelcache/mcv/mcv.Dockerfile
-          target: mcv-minimal
-          push: true
-          tags: ${{ env.IMAGE_ID }}:${{ env.VERSION }}-minimal
-          provenance: false
-          sbom: true
+      - name: Create the multi-platform tags
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          for variant in minimal unified; do
+            sources=()
+            for digest in "$variant"/*; do sources+=("$IMAGE_ID@sha256:${digest##*/}"); done
+            [ "${#sources[@]}" = 2 ] || { echo "expected 2 $variant digests, got: ${sources[*]}"; exit 1; }
+            docker buildx imagetools create -t "$IMAGE_ID:$VERSION-$variant" "${sources[@]}"
+          done
 
-      - name: Build and push mcv-rocm
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with:
-          platforms: linux/amd64
-          context: .
-          file: kernelcache/mcv/mcv.Dockerfile
-          target: mcv-rocm
-          push: false
-          tags: ${{ env.IMAGE_ID }}:${{ env.VERSION }}-rocm
-          provenance: false
-          sbom: true
-
-      - name: Build and push mcv-gaudi
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with:
-          platforms: linux/amd64
-          context: .
-          file: kernelcache/mcv/mcv.Dockerfile
-          target: mcv-gaudi
-          push: false
-          tags: ${{ env.IMAGE_ID }}:${{ env.VERSION }}-gaudi
-          provenance: false
-          sbom: true
-
-      - name: Build and push mcv-cuda
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with:
-          platforms: linux/amd64
-          context: .
-          file: kernelcache/mcv/mcv.Dockerfile
-          target: mcv-cuda
-          push: false
-          tags: ${{ env.IMAGE_ID }}:${{ env.VERSION }}-cuda
-          provenance: false
-          sbom: true
-
-      - name: Build and push mcv-unified
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with:
-          platforms: linux/amd64
-          context: .
-          file: kernelcache/mcv/mcv.Dockerfile
-          target: mcv-unified
-          push: true
-          tags: ${{ env.IMAGE_ID }}:${{ env.VERSION }}-unified
-          provenance: false
-          sbom: true
+      - name: Inspect the images
+        run: |
+          for variant in minimal unified; do
+            docker buildx imagetools inspect "$IMAGE_ID:$VERSION-$variant"
+          done
