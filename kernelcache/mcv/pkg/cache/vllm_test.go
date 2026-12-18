@@ -357,3 +357,130 @@ func TestDetectActualGPUInfo_NoGPUMode(t *testing.T) {
 		t.Errorf("expected ptxVersion 0, got %d", ptxVersion)
 	}
 }
+
+// withoutGPU makes mcv run as the capture container does: on a node with a GPU, but without one
+// of its own to detect.
+func withoutGPU(t *testing.T) {
+	t.Helper()
+	if _, err := config.Initialize(t.TempDir()); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	enabled := config.IsGPUEnabled()
+	config.SetEnabledGPU(false)
+	t.Cleanup(func() { config.SetEnabledGPU(enabled) })
+}
+
+// writeTritonKernel writes what Triton keeps of one compiled kernel: the metadata, which names
+// the target that it was compiled for, and the group file.
+func writeTritonKernel(t *testing.T, dir, backend string, arch any, warpSize int) {
+	t.Helper()
+	metadata, err := json.Marshal(map[string]any{
+		"hash":      "8d2c7c4b0e0a4f7a9b1d3e5f60718293a4b5c6d7e8f9011223344556677889900",
+		"target":    map[string]any{"backend": backend, "arch": arch, "warp_size": warpSize},
+		"num_warps": 4, "num_stages": 3, "name": "triton_poi_fused_add_0",
+	})
+	assert.NoError(t, err)
+	writeTestFile(t, filepath.Join(dir, "triton_poi_fused_add_0.json"), metadata)
+	writeTestFile(t, filepath.Join(dir, "__grp__triton_poi_fused_add_0.json"), []byte(`{"child_paths":{}}`))
+	writeTestFile(t, filepath.Join(dir, "triton_poi_fused_add_0.cubin"), []byte("cubin"))
+}
+
+// newBinaryCache builds a fake per-piecewise binary cache: a rank folder with the key factors
+// that vLLM writes, one compiled artifact, and the inductor cache next to them.
+func newBinaryCache(t *testing.T, cacheDir string) (inductorDir string) {
+	t.Helper()
+	rankDir := filepath.Join(cacheDir, constants.TorchCompileDir, "812060ef78", testRank00)
+	factors, err := json.Marshal(map[string]any{
+		"code_hash": "c0de", "compiler_hash": "c0c0", "config_hash": "cf9",
+		"env": map[string]any{"VLLM_TARGET_DEVICE": "cuda", "VLLM_MAIN_CUDA_VERSION": "12.9"},
+	})
+	assert.NoError(t, err)
+	writeTestFile(t, filepath.Join(rankDir, "backbone", "cache_key_factors.json"), factors)
+	writeTestFile(t, filepath.Join(rankDir, "backbone", "artifact_compile_range_1_2048"), []byte("artifact"))
+	writeTestFile(t, filepath.Join(rankDir, "inductor_cache", "fxgraph", "kq", "fkq3xvq"), []byte("graph"))
+	return filepath.Join(rankDir, "inductor_cache", "triton", "0", "QW3J5Y2L")
+}
+
+func summaryTargets(t *testing.T, vllmCache *VLLMCache) []SummaryTargetInfo {
+	t.Helper()
+	if !assert.NotNil(t, vllmCache) {
+		return nil
+	}
+	var summary Summary
+	assert.NoError(t, json.Unmarshal([]byte(vllmCache.Summary()), &summary))
+	return summary.Targets
+}
+
+// Without a GPU, the summary names the target of the compiled kernels: the capture container never
+// has a GPU, and every capture said sm_75 whatever compiled it.
+func TestVLLMCacheSummary_WithoutGPUNamesTheTargetOfTheKernels(t *testing.T) {
+	withoutGPU(t)
+	megaAOTKernels := func(cacheDir string) string {
+		return filepath.Join(cacheDir, constants.TorchCompileDir, torchAOTCompileDirName, megaAOTHash,
+			"inductor_cache", "triton", "0", "QW3J5Y2L")
+	}
+	tests := []struct {
+		name     string
+		build    func(t *testing.T, cacheDir string) string
+		backend  string
+		arch     any
+		warpSize int
+		want     SummaryTargetInfo
+	}{
+		{
+			name: "mega-AOT bundle, CUDA",
+			build: func(t *testing.T, cacheDir string) string {
+				newMegaAOTCache(t, cacheDir, []string{testRank00, "rank_1_0"})
+				return megaAOTKernels(cacheDir)
+			},
+			backend: "cuda", arch: 120, warpSize: 32,
+			want: SummaryTargetInfo{Backend: CUDABackend, Arch: "sm_120", WarpSize: 32},
+		},
+		{
+			name: "mega-AOT bundle, ROCm",
+			build: func(t *testing.T, cacheDir string) string {
+				newMegaAOTCache(t, cacheDir, []string{testRank00})
+				return megaAOTKernels(cacheDir)
+			},
+			backend: "hip", arch: "gfx942", warpSize: 64,
+			want: SummaryTargetInfo{Backend: HIPBackend, Arch: "gfx942", WarpSize: 64},
+		},
+		{
+			name:    "per-piecewise binary cache keeps the CUDA version of its environment",
+			build:   newBinaryCache,
+			backend: "cuda", arch: 89, warpSize: 32,
+			want: SummaryTargetInfo{Backend: CUDABackend, Arch: "sm_89", WarpSize: 32, CUDAVersion: "12.9"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cacheDir := t.TempDir()
+			writeTritonKernel(t, tc.build(t, cacheDir), tc.backend, tc.arch, tc.warpSize)
+
+			assert.Equal(t, []SummaryTargetInfo{tc.want}, summaryTargets(t, DetectVLLMCache(cacheDir)))
+		})
+	}
+}
+
+// Without a GPU and without Triton kernels, nothing says which architecture the cache is for: the
+// summary says so rather than naming one.
+func TestVLLMCacheSummary_WithoutGPUOrKernelsTheArchIsUnknown(t *testing.T) {
+	withoutGPU(t)
+	for name, build := range map[string]func(t *testing.T, cacheDir string){
+		"mega-AOT bundle": func(t *testing.T, cacheDir string) {
+			newMegaAOTCache(t, cacheDir, []string{testRank00})
+		},
+		"per-piecewise binary cache": func(t *testing.T, cacheDir string) { newBinaryCache(t, cacheDir) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cacheDir := t.TempDir()
+			build(t, cacheDir)
+
+			targets := summaryTargets(t, DetectVLLMCache(cacheDir))
+			if assert.Len(t, targets, 1) {
+				assert.Equal(t, CUDABackend, targets[0].Backend)
+				assert.Equal(t, "unknown", targets[0].Arch)
+			}
+		})
+	}
+}

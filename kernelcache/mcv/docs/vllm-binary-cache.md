@@ -341,7 +341,7 @@ MCV automatically detects hardware information from the system and combines it w
 ```
 
 - **Backend**: Extracted from `VLLM_TARGET_DEVICE` environment variable
-- **Arch**: **Detected from actual GPU** on the system with "sm_" prefix (e.g., `sm_75` for Tesla T4, `sm_80` for A100, `sm_89` for RTX 4090). CUDA architectures are formatted with the "sm_" prefix to match NVIDIA conventions.
+- **Arch**: **Detected from actual GPU** on the system with "sm_" prefix (e.g., `sm_75` for Tesla T4, `sm_80` for A100, `sm_89` for RTX 4090). CUDA architectures are formatted with the "sm_" prefix to match NVIDIA conventions. Without a GPU, as in a capture container, it is the target of the Triton kernels in the cache, and `unknown` when the cache has none.
 - **Warp Size**: 32 (CUDA default)
 - **PTX Version**: PTX version from NVIDIA driver (e.g., 590 for driver 590.48.01)
 - **CUDA Version**: CUDA toolkit version from `VLLM_MAIN_CUDA_VERSION` (e.g., "12.9")
@@ -359,7 +359,7 @@ MCV automatically detects hardware information from the system and combines it w
 ```
 
 - **Backend**: Extracted from `VLLM_TARGET_DEVICE` environment variable
-- **Arch**: **Detected from actual GPU** on the system (e.g., `gfx90a` for MI250, `gfx942` for MI300)
+- **Arch**: **Detected from actual GPU** on the system (e.g., `gfx90a` for MI250, `gfx942` for MI300), or else from the Triton kernels in the cache, as for CUDA
 - **Warp Size**: 64 (AMD wavefront size)
 
 **Note**: If GPU detection fails, MCV will warn that the cache may not be compatible with the current GPU. Always verify GPU compatibility before deployment.
