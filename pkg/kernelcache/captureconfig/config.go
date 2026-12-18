@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package captureconfig defines the JSON contracts exchanged between the
-// KernelCache webhook/controller and the MCV capture sidecar.
+// Package captureconfig defines the JSON contracts between the kernel cache webhook, the
+// controller and the capture container.
 package captureconfig
 
 import (
@@ -23,28 +23,25 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 )
 
 const (
-	// CurrentVersion is the capture configuration wire format version.
-	CurrentVersion = 1
+	// CurrentVersion is the capture configuration wire format version. Version 1 was the
+	// sidecar's, which took a snapshot of the cache folder when it started.
+	CurrentVersion = 2
 
-	// CaptureModeEnv enables capture orchestration in the MCV sidecar.
+	// CaptureModeEnv makes the capture image run the capture program.
 	CaptureModeEnv = "MCV_CAPTURE_MODE"
 	// CaptureConfigEnv contains the JSON capture configuration.
 	CaptureConfigEnv = "MCV_CAPTURE_CONFIG"
-	// ReadinessConfigEnv contains the JSON workload readiness configuration.
-	ReadinessConfigEnv = "MCV_READINESS_CONFIG"
-	// RuntimeInfoEnv contains the JSON runtime identity information.
-	RuntimeInfoEnv = "MCV_RUNTIME_INFO"
 )
 
-// CaptureConfig contains the values shared by the webhook, controller, and
-// capture entrypoint for one capture session.
+// CaptureConfig is what the controller tells the capture container about one capture session.
 type CaptureConfig struct {
-	// Version identifies the JSON wire format used by the capture sidecar.
+	// Version identifies the JSON wire format used by the capture container.
 	Version int `json:"version"`
 	// CacheDir is the mounted cache directory that MCV snapshots and packages.
 	CacheDir string `json:"cacheDir"`
@@ -54,6 +51,9 @@ type CaptureConfig struct {
 	Capture CaptureIdentity `json:"capture"`
 	// CachePaths describes the cache directories included in the captured image.
 	CachePaths []v1alpha1.KernelCachePath `json:"cachePaths"`
+	// ChangedAfter is an RFC 3339 time before the runtime started: what changed in the cache
+	// folder after it is the runtime's.
+	ChangedAfter string `json:"changedAfter"`
 }
 
 // CaptureIdentity identifies a capture session.
@@ -66,27 +66,8 @@ type CaptureIdentity struct {
 	SessionID string `json:"sessionID"`
 }
 
-// ReadinessConfig configures the workload readiness check.
-type ReadinessConfig struct {
-	// URL is the HTTP readiness endpoint polled by the capture sidecar.
-	URL string `json:"url"`
-	// MCVCaptureReadinessTimeoutSeconds is the maximum readiness wait time.
-	MCVCaptureReadinessTimeoutSeconds int64 `json:"mcvCaptureReadinessTimeoutSeconds"`
-	// ProbeTimeoutSeconds is the timeout of one request, the probe's own. Runtimes such as
-	// SGLang answer their health check with a generation, which takes longer than a second.
-	ProbeTimeoutSeconds int64 `json:"probeTimeoutSeconds,omitempty"`
-	// HTTPHeaders are the headers that the probe sends, such as the runtime's API key.
-	HTTPHeaders []HTTPHeader `json:"httpHeaders,omitempty"`
-}
-
-// HTTPHeader is a header of the readiness request.
-type HTTPHeader struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
-}
-
-// RuntimeInfo contains runtime identity values passed to the capture sidecar
-// and copied into the capture result.
+// RuntimeInfo identifies the runtime as the webhook saw it, and goes into the identity of the
+// captured cache.
 type RuntimeInfo struct {
 	// CommandHash identifies the runtime container command.
 	CommandHash string `json:"commandHash,omitempty"`
@@ -132,27 +113,6 @@ func ParseCaptureConfig(value string) (CaptureConfig, error) {
 	return config, nil
 }
 
-// MarshalReadinessConfig serializes readiness configuration.
-func MarshalReadinessConfig(config ReadinessConfig) (string, error) {
-	if err := validateReadinessConfig(config); err != nil {
-		return "", fmt.Errorf("marshal readiness config: %w", err)
-	}
-	data, err := json.Marshal(config)
-	if err != nil {
-		return "", fmt.Errorf("marshal readiness config: %w", err)
-	}
-	return string(data), nil
-}
-
-// MarshalRuntimeInfo serializes runtime information.
-func MarshalRuntimeInfo(info RuntimeInfo) (string, error) {
-	data, err := json.Marshal(info)
-	if err != nil {
-		return "", fmt.Errorf("marshal runtime info: %w", err)
-	}
-	return string(data), nil
-}
-
 func validateCaptureConfig(config CaptureConfig) error {
 	if config.CacheDir == "" {
 		return errors.New("cacheDir is required")
@@ -183,15 +143,11 @@ func validateCaptureConfig(config CaptureConfig) error {
 			return fmt.Errorf("cachePaths[%d].ociPath is required", index)
 		}
 	}
-	return nil
-}
-
-func validateReadinessConfig(config ReadinessConfig) error {
-	if strings.TrimSpace(config.URL) == "" {
-		return errors.New("url is required")
+	if config.ChangedAfter == "" {
+		return errors.New("changedAfter is required")
 	}
-	if config.MCVCaptureReadinessTimeoutSeconds <= 0 {
-		return errors.New("mcvCaptureReadinessTimeoutSeconds must be greater than zero")
+	if _, err := time.Parse(time.RFC3339Nano, config.ChangedAfter); err != nil {
+		return errors.New("changedAfter must be an RFC 3339 time")
 	}
 	return nil
 }

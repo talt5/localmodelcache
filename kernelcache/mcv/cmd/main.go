@@ -90,6 +90,7 @@ func buildRootCommand() *cobra.Command {
 	var createFlag, extractFlag, snapshotFlag, deltaFromSnapshotFlag, baremetalFlag, noGPUFlag, checkCompatFlag, gpuInfoFlag, stubFlag, versionFlag bool
 	var timeout int
 	var ociPath string
+	var changedAfter string
 
 	cmd := &cobra.Command{
 		Use:   "mcv",
@@ -108,13 +109,14 @@ and performing hardware compatibility checks.`,
 				os.Exit(exitNormal)
 			}
 			config.SetOCIPath(ociPath)
-			handleRunCommand(imageName, cacheDirName, logLevel, builder, resultPath, snapshotPath, excludedDirectories, createFlag, extractFlag, snapshotFlag, deltaFromSnapshotFlag, baremetalFlag, noGPUFlag, checkCompatFlag, gpuInfoFlag, stubFlag, timeout)
+			handleRunCommand(imageName, cacheDirName, logLevel, builder, resultPath, snapshotPath, changedAfter, excludedDirectories, createFlag, extractFlag, snapshotFlag, deltaFromSnapshotFlag, baremetalFlag, noGPUFlag, checkCompatFlag, gpuInfoFlag, stubFlag, timeout)
 		},
 	}
 
 	addFlags(cmd, &imageName, &cacheDirName, &logLevel, &builder, &resultPath, &snapshotPath, &excludedDirectories, &createFlag, &extractFlag, &snapshotFlag, &deltaFromSnapshotFlag, &baremetalFlag, &noGPUFlag, &checkCompatFlag, &gpuInfoFlag, &stubFlag, &timeout)
 	cmd.Flags().BoolVar(&versionFlag, "version", false, "Display the version of the application")
 	cmd.Flags().StringVar(&ociPath, "oci-path", "", "Image directory that --create packs the cache into (default: the directory of the detected cache type)")
+	cmd.Flags().StringVar(&changedAfter, "changed-after", "", "Create an image of what changed in the cache directory after this RFC 3339 time, such as the start of the runtime (requires --create --builder oci)")
 	return cmd
 }
 
@@ -150,13 +152,18 @@ func addFlags(cmd *cobra.Command, imageName, cacheDirName, logLevel, builder, re
 	cmd.MarkFlagsMutuallyExclusive("no-gpu", "check-compat")
 }
 
-func handleRunCommand(imageName, cacheDirName, logLevel, builder, resultPath, snapshotPath string, excludedDirectories []string, createFlag, extractFlag, snapshotFlag, deltaFromSnapshotFlag, baremetalFlag, noGPUFlag, checkCompatFlag, gpuInfoFlag, stubFlag bool, timeout int) {
+func handleRunCommand(imageName, cacheDirName, logLevel, builder, resultPath, snapshotPath, changedAfter string, excludedDirectories []string, createFlag, extractFlag, snapshotFlag, deltaFromSnapshotFlag, baremetalFlag, noGPUFlag, checkCompatFlag, gpuInfoFlag, stubFlag bool, timeout int) {
 	// Validate flag combinations
 	if err := validateFlagCombinations(createFlag, extractFlag, snapshotFlag, gpuInfoFlag, checkCompatFlag, imageName, cacheDirName, stubFlag); err != nil {
 		logging.Error(err)
 		os.Exit(exitLogError)
 	}
 	if err := validateDeltaFlag(deltaFromSnapshotFlag, createFlag, builder); err != nil {
+		logging.Error(err)
+		os.Exit(exitDeltaError)
+	}
+	since, err := changedAfterFlag(changedAfter, deltaFromSnapshotFlag, createFlag, builder)
+	if err != nil {
 		logging.Error(err)
 		os.Exit(exitDeltaError)
 	}
@@ -169,7 +176,7 @@ func handleRunCommand(imageName, cacheDirName, logLevel, builder, resultPath, sn
 	configureBoolFlags(baremetalFlag, noGPUFlag, stubFlag)
 
 	if createFlag {
-		runCreate(imageName, cacheDirName, builder, resultPath, snapshotPath, deltaFromSnapshotFlag)
+		runCreate(imageName, cacheDirName, builder, resultPath, snapshotPath, deltaFromSnapshotFlag, since)
 		return
 	}
 	if snapshotFlag {
@@ -215,6 +222,26 @@ func validateDeltaFlag(deltaFromSnapshotFlag, createFlag bool, builder string) e
 		return errors.New("--delta-from-snapshot requires --builder oci")
 	}
 	return nil
+}
+
+// changedAfterFlag reads --changed-after, which only an OCI image of a delta can use.
+func changedAfterFlag(changedAfter string, deltaFromSnapshotFlag, createFlag bool, builder string) (time.Time, error) {
+	if changedAfter == "" {
+		return time.Time{}, nil
+	}
+	switch {
+	case !createFlag:
+		return time.Time{}, errors.New("--changed-after can only be used with --create")
+	case builder != imgbuild.OCI:
+		return time.Time{}, errors.New("--changed-after requires --builder oci")
+	case deltaFromSnapshotFlag:
+		return time.Time{}, errors.New("--changed-after and --delta-from-snapshot cannot be used together")
+	}
+	since, err := time.Parse(time.RFC3339Nano, changedAfter)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("--changed-after must be an RFC 3339 time: %w", err)
+	}
+	return since, nil
 }
 
 func validateFlagCombinations(createFlag, extractFlag, snapshotFlag, gpuInfoFlag, checkCompatFlag bool, imageName, cacheDirName string, stubFlag bool) error {
@@ -349,7 +376,7 @@ func configureBoolFlags(baremetalFlag, noGPUFlag, stub bool) {
 	}
 }
 
-func runCreate(imageName, cacheDir, builder, resultPath, snapshotPath string, deltaFromSnapshot bool) {
+func runCreate(imageName, cacheDir, builder, resultPath, snapshotPath string, deltaFromSnapshot bool, since time.Time) {
 	// Chroot isolation is used in restricted container environments where creating
 	// a user namespace is not available.
 	if builder != imgbuild.OCI && !strings.EqualFold(os.Getenv("BUILDAH_ISOLATION"), "chroot") {
@@ -378,7 +405,25 @@ func runCreate(imageName, cacheDir, builder, resultPath, snapshotPath string, de
 		exitWithFailure(resultPath, "Failed to create builder", err, exitCreateError)
 	}
 	if deltaFromSnapshot {
-		runDeltaCreate(builderInstance, imageName, cacheDir, snapshotPath, resultPath)
+		deltaBuilder, ok := builderInstance.(imgbuild.DeltaImageBuilder)
+		if !ok {
+			logging.Error("Selected builder does not support delta OCI creation")
+			os.Exit(exitDeltaError)
+		}
+		runDeltaCreate(resultPath, "Failed to create OCI cache image from snapshot delta", func() (*imgbuild.CreateResult, error) {
+			return deltaBuilder.CreateDeltaImageWithResult(imageName, cacheDir, snapshotPath)
+		})
+		return
+	}
+	if !since.IsZero() {
+		changedBuilder, ok := builderInstance.(imgbuild.ChangedImageBuilder)
+		if !ok {
+			logging.Error("Selected builder cannot create an image of what changed")
+			os.Exit(exitDeltaError)
+		}
+		runDeltaCreate(resultPath, "Failed to create OCI cache image of what changed after "+since.Format(time.RFC3339), func() (*imgbuild.CreateResult, error) {
+			return changedBuilder.CreateChangedImageWithResult(imageName, cacheDir, since)
+		})
 		return
 	}
 
@@ -407,19 +452,15 @@ func runCreate(imageName, cacheDir, builder, resultPath, snapshotPath string, de
 	logging.Info("OCI image created successfully.")
 }
 
-func runDeltaCreate(builderInstance imgbuild.ImageBuilder, imageName, cacheDir, snapshotPath, resultPath string) {
-	deltaBuilder, ok := builderInstance.(imgbuild.DeltaImageBuilder)
-	if !ok {
-		logging.Error("Selected builder does not support delta OCI creation")
-		os.Exit(exitDeltaError)
-	}
-	result, err := deltaBuilder.CreateDeltaImageWithResult(imageName, cacheDir, snapshotPath)
+// runDeltaCreate creates an image of what is new in the cache directory, or reports that nothing is.
+func runDeltaCreate(resultPath, action string, create func() (*imgbuild.CreateResult, error)) {
+	result, err := create()
 	if err != nil {
 		exitCode := exitDeltaError
 		if errors.Is(err, imgbuild.ErrNoKernels) {
 			exitCode = exitNoKernels
 		}
-		exitWithFailure(resultPath, "Failed to create OCI cache image from snapshot delta", err, exitCode)
+		exitWithFailure(resultPath, action, err, exitCode)
 	}
 	if resultPath != "" {
 		if err := writeCreateResult(resultPath, result); err != nil {

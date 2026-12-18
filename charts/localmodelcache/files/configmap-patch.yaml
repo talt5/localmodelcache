@@ -114,7 +114,5 @@ data:
       },
       "abandonedCapturePolicy": "{{ .Values.localmodelcache.kernelcache.abandonedCapturePolicy }}",
       "jobTTLSecondsAfterFinished": {{ .Values.localmodelcache.kernelcache.jobTTLSecondsAfterFinished | toJson }},
-      "mcvCaptureReadinessTimeoutSeconds": {{ .Values.localmodelcache.kernelcache.mcvCaptureReadinessTimeoutSeconds | toJson }},
-      "mcvResources": {{ .Values.localmodelcache.kernelcache.mcvResources | toJson }},
       "reconcileIntervalSeconds": {{ .Values.localmodelcache.kernelcache.reconcileIntervalSeconds | toJson }}
     }

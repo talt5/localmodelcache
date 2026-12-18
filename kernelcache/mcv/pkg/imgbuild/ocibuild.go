@@ -70,6 +70,27 @@ func (b *ociBuilder) CreateDeltaImageWithResult(imageName, cacheDir, snapshotPat
 		logging.Infof("Snapshot version %d has no file state; creating a full OCI cache image", previous.Version)
 		return b.createImageWithResult(imageName, cacheDir, nil, previousRoot.ExcludedDirectories)
 	}
+	return b.createImageSince(imageName, cacheDir, previous, previousRoot)
+}
+
+// CreateChangedImageWithResult creates an image of what changed in the cache folder after a time,
+// such as the start of the runtime. A file that changed after it is new; the others were there.
+func (b *ociBuilder) CreateChangedImageWithResult(imageName, cacheDir string, since time.Time) (*CreateResult, error) {
+	cacheDir = filepath.Clean(cacheDir)
+	previous, err := cachesnapshot.CaptureRoots([]cachesnapshot.RootOptions{{
+		Source:              cacheDir,
+		ExcludedDirectories: cachesnapshot.DefaultExcludedDirectories(),
+		ChangedBefore:       since,
+	}})
+	if err != nil {
+		return nil, fmt.Errorf("record the cache folder as it was at %s: %w", since.UTC().Format(time.RFC3339), err)
+	}
+	return b.createImageSince(imageName, cacheDir, previous, previous.Roots[0])
+}
+
+// createImageSince creates an image of what changed in the cache folder since the previous record
+// of it, or reports that nothing did.
+func (b *ociBuilder) createImageSince(imageName, cacheDir string, previous *cachesnapshot.Document, previousRoot cachesnapshot.Root) (*CreateResult, error) {
 	current, err := cachesnapshot.CaptureRoots([]cachesnapshot.RootOptions{{
 		Source:              cacheDir,
 		ExcludedDirectories: previousRoot.ExcludedDirectories,

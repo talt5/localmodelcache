@@ -43,3 +43,8 @@ type ResultImageBuilder interface {
 type DeltaImageBuilder interface {
 	CreateDeltaImageWithResult(imageName, cacheDir, snapshotPath string) (*CreateResult, error)
 }
+
+// ChangedImageBuilder creates an image of what changed in a folder after a time.
+type ChangedImageBuilder interface {
+	CreateChangedImageWithResult(imageName, cacheDir string, since time.Time) (*CreateResult, error)
+}

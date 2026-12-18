@@ -30,6 +30,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
@@ -612,4 +613,78 @@ func TestOCISnapshotSkipsUnreadableFiles(t *testing.T) {
 	require.FileExists(t, filepath.Join(destination, "torch_compile_cache", "hash", "kernel.bin"))
 	require.DirExists(t, filepath.Join(destination, "modelinfos"))
 	require.NoFileExists(t, filepath.Join(destination, "modelinfos", "model.json"))
+}
+
+// Packs what the runtime wrote after a time: the folders and files that are new or changed since.
+func TestCreateChangedImage(t *testing.T) {
+	ctx := context.Background()
+	cacheDir := t.TempDir()
+	write := func(path, content string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(cacheDir, path)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(cacheDir, path), []byte(content), 0o600))
+	}
+	write("torch_compile_cache/old/kept.bin", "kept")
+	time.Sleep(20 * time.Millisecond)
+	since := time.Now()
+	time.Sleep(20 * time.Millisecond)
+	write("torch_compile_cache/torch_aot_compile/"+testCacheHash+"/rank_0_0/model", "compiled")
+
+	imageName := newTestRegistry(t) + "/cache:changed"
+	result, err := (&ociBuilder{}).CreateChangedImageWithResult(imageName, cacheDir, since)
+	require.NoError(t, err)
+	require.Equal(t, CreateStateSucceeded, result.State)
+	ref, err := name.NewDigest(result.ImageReference, name.Insecure)
+	require.NoError(t, err)
+	image, err := remote.Image(ref, remote.WithContext(ctx))
+	require.NoError(t, err)
+	files := readLayerFiles(t, image)
+	require.Equal(t, "compiled", files["io.vllm.cache/torch_compile_cache/torch_aot_compile/"+testCacheHash+"/rank_0_0/model"])
+	require.NotContains(t, files, "io.vllm.cache/torch_compile_cache/old/kept.bin", "a file from before the runtime started is not its cache")
+}
+
+// Packs the whole folder when it was empty at the time, as the folder that the webhook adds is.
+func TestCreateChangedImageOfAnEmptyFolder(t *testing.T) {
+	ctx := context.Background()
+	cacheDir := t.TempDir()
+	since := time.Now()
+	time.Sleep(20 * time.Millisecond)
+	compiled := filepath.Join(cacheDir, "torch_compile_cache", "torch_aot_compile", testCacheHash, "rank_0_0")
+	require.NoError(t, os.MkdirAll(compiled, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(compiled, "model"), []byte("a"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(cacheDir, "nv"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "nv", "index"), []byte("nv"), 0o600))
+
+	imageName := newTestRegistry(t) + "/cache:empty"
+	result, err := (&ociBuilder{}).CreateChangedImageWithResult(imageName, cacheDir, since)
+	require.NoError(t, err)
+	require.Equal(t, CreateStateSucceeded, result.State)
+	ref, err := name.NewDigest(result.ImageReference, name.Insecure)
+	require.NoError(t, err)
+	image, err := remote.Image(ref, remote.WithContext(ctx))
+	require.NoError(t, err)
+	files := readLayerFiles(t, image)
+	require.Equal(t, "a", files["io.vllm.cache/torch_compile_cache/torch_aot_compile/"+testCacheHash+"/rank_0_0/model"])
+	require.Equal(t, "nv", files["io.vllm.cache/nv/index"])
+}
+
+// Reports Unchanged when nothing changed after the time, however much is in the folder.
+func TestCreateChangedImageUnchanged(t *testing.T) {
+	for name, prepare := range map[string]func(string){
+		"empty": func(string) {},
+		"only older files": func(cacheDir string) {
+			require.NoError(t, os.MkdirAll(filepath.Join(cacheDir, "torch_compile_cache", "old"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "torch_compile_cache", "old", "model"), []byte("old"), 0o600))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cacheDir := t.TempDir()
+			prepare(cacheDir)
+			time.Sleep(20 * time.Millisecond)
+			result, err := (&ociBuilder{}).CreateChangedImageWithResult("example.com/cache:test", cacheDir, time.Now())
+			require.NoError(t, err)
+			require.Equal(t, CreateStateUnchanged, result.State)
+			require.Empty(t, result.ImageReference)
+		})
+	}
 }

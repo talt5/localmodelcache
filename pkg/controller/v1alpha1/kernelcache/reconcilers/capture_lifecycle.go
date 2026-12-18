@@ -18,12 +18,14 @@ package reconcilers
 
 import (
 	"context"
-	"reflect"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -45,12 +47,18 @@ func isReopenableProducerGoneCapture(capture *v1alpha1.KernelCacheCapture) bool 
 	return failedCaptureReason(capture) == kernelCacheCaptureReasonProducerGone
 }
 
-// isReopenableCapture identifies generated captures that the next Pod of their revision
-// captures again: their producer disappeared, or their sidecar could not complete them, such as
-// when the registry was down while it pushed. A sidecar that failed never reports again, so the
-// new Pod's sidecar claims the capture.
+// isReopenableCapture identifies generated captures that another Pod of their revision captures
+// again: their producer disappeared, their capture failed, such as when the registry was down
+// while it pushed, or it found nothing new, such as in a runtime that had not compiled yet.
 func isReopenableCapture(capture *v1alpha1.KernelCacheCapture) bool {
-	return kernelcacheutil.CaptureCanRetry(failedCaptureReason(capture))
+	return unchangedCapture(capture) || kernelcacheutil.CaptureCanRetry(failedCaptureReason(capture))
+}
+
+// unchangedCapture identifies a generated capture whose last session found nothing new.
+func unchangedCapture(capture *v1alpha1.KernelCacheCapture) bool {
+	return capture != nil && capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] == "true" &&
+		capture.Status.Phase == v1alpha1.KernelCacheCapturePhaseUnchanged &&
+		capture.Status.Artifact == nil && capture.Status.KernelCacheRef == nil
 }
 
 // failedCaptureReason returns the reason of a generated capture that failed without an
@@ -70,8 +78,8 @@ func failedCaptureReason(capture *v1alpha1.KernelCacheCapture) string {
 	return condition.Reason
 }
 
-// failedCapturePod returns the Pod whose capture failed. It does not capture again: its sidecar
-// stopped when it failed.
+// failedCapturePod returns the Pod of the last session. It does not capture again: what it would
+// capture has not changed.
 func failedCapturePod(capture *v1alpha1.KernelCacheCapture) string {
 	if name := capture.Status.RuntimeResult[runtimeResultSourcePodNameKey]; name != "" {
 		return name
@@ -82,55 +90,66 @@ func failedCapturePod(capture *v1alpha1.KernelCacheCapture) string {
 	return ""
 }
 
-// reopenCapture resets stale capture state before a new Pod claims it.
-func reopenCapture(ctx context.Context, c client.Client, reader client.Reader, key types.NamespacedName) (*v1alpha1.KernelCacheCapture, error) {
+// claimCapture makes the Pod the producer of a capture that has no result yet, or whose last
+// session failed or found nothing new in another Pod. It starts a session and clears what the
+// last one left. It returns nil when another Pod claimed the capture first.
+func claimCapture(ctx context.Context, c client.Client, reader client.Reader, key types.NamespacedName, pod *corev1.Pod) (*v1alpha1.KernelCacheCapture, error) {
 	if reader == nil {
 		reader = c
 	}
-	var reopened *v1alpha1.KernelCacheCapture
+	var claimed *v1alpha1.KernelCacheCapture
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		claimed = nil
 		current := &v1alpha1.KernelCacheCapture{}
 		if err := reader.Get(ctx, key, current); err != nil {
-			if apierrors.IsNotFound(err) {
-				reopened = nil
-				return nil
-			}
-			return err
+			return client.IgnoreNotFound(err)
 		}
-		if !isReopenableCapture(current) {
-			// Another reconciler may have completed or replaced the capture while
-			// this retry was in progress. Leave the newer terminal state alone.
-			reopened = nil
+		if !mayCapture(current, pod) || (current.Status.ActiveSession != nil && !isTerminalCapture(current)) {
 			return nil
 		}
-
-		reason, message := kernelCacheCaptureReasonRetryingProducerGone, "retrying capture after the producer Pod disappeared"
-		if failedCaptureReason(current) == kernelCacheCaptureReasonFailed {
-			reason, message = kernelCacheCaptureReasonRetryingFailure, "retrying capture in a new Pod after the last attempt failed"
+		message := "capturing in Pod " + pod.Name
+		switch {
+		case unchangedCapture(current):
+			message += ", since Pod " + failedCapturePod(current) + " found no new kernels"
+		case isTerminalCapture(current):
 			if failed := meta.FindStatusCondition(current.Status.Conditions, kernelCacheCaptureReadyConditionType); failed != nil && failed.Message != "" {
-				message += ": " + failed.Message
+				message += " after the last attempt failed: " + failed.Message
 			}
 		}
+		if len(message) > maxCaptureMessageLength {
+			message = message[:maxCaptureMessageLength]
+		}
+		session := &v1alpha1.KernelCacheCaptureSession{
+			ID:                 string(uuid.NewUUID()),
+			PodName:            pod.Name,
+			NodeName:           pod.Spec.NodeName,
+			RequestedNodeGroup: pod.Annotations[constants.KernelCacheNodeGroupAnnotationKey],
+		}
 		desired := current.Status.DeepCopy()
-		desired.ActiveSession = nil
-		desired.RuntimeResult = nil
+		desired.ActiveSession = session
+		desired.RuntimeResult = map[string]string{
+			runtimeResultStateKey:            runtimeResultCapturingState,
+			runtimeResultMessageKey:          message,
+			runtimeResultSourcePodNameKey:    pod.Name,
+			runtimeResultCaptureSessionIDKey: session.ID,
+			runtimeResultStartedAtKey:        time.Now().UTC().Format(time.RFC3339),
+		}
 		desired.Artifact = nil
 		desired.CapturedAt = nil
 		desired.CapturedCacheSizeBytes = nil
 		desired.KernelCacheRef = nil
 		desired.Signing = nil
-		desired.Phase = v1alpha1.KernelCacheCapturePhasePending
-		setCaptureCondition(desired, metav1.ConditionFalse, reason, message, current.Generation)
-		if reflect.DeepEqual(current.Status, *desired) {
-			reopened = current
-			return nil
-		}
+		desired.Phase = v1alpha1.KernelCacheCapturePhaseCapturing
+		setCaptureCondition(desired, metav1.ConditionFalse, kernelCacheCaptureReasonCapturing, message, current.Generation)
 		current.Status = *desired
 		if err := c.Status().Update(ctx, current); err != nil {
 			return err
 		}
-		reopened = current
+		claimed = current
 		return nil
 	})
-	return reopened, err
+	if apierrors.IsConflict(err) {
+		return nil, nil
+	}
+	return claimed, err
 }

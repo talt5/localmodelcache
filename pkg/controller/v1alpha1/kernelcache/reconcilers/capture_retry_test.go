@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -55,8 +56,9 @@ func failedTestCapture(reason string) *v1alpha1.KernelCacheCapture {
 	}
 }
 
-// A registry that is down, or a runtime slower than the readiness wait, fails one capture. The
-// next Pod of the revision captures again; a runtime that compiled nothing would not.
+// A registry that is down fails one capture, and a runtime that had compiled nothing yet finds
+// nothing new. The next Pod of the revision captures again; a runtime that compiled nothing that
+// the capture can pack would not.
 func TestFailedCaptureReopensForTheNextPod(t *testing.T) {
 	require.True(t, isReopenableCapture(failedTestCapture(kernelCacheCaptureReasonFailed)))
 	require.True(t, isReopenableCapture(failedTestCapture(kernelCacheCaptureReasonProducerGone)))
@@ -64,20 +66,30 @@ func TestFailedCaptureReopensForTheNextPod(t *testing.T) {
 	manual := failedTestCapture(kernelCacheCaptureReasonFailed)
 	manual.Labels = nil
 	require.False(t, isReopenableCapture(manual))
+	unchanged := failedTestCapture("")
+	unchanged.Status.Phase, unchanged.Status.Conditions = v1alpha1.KernelCacheCapturePhaseUnchanged, nil
+	require.True(t, isReopenableCapture(unchanged))
+	unchanged.Labels = nil
+	require.False(t, isReopenableCapture(unchanged), "the user decides about a capture of their own")
 	require.Equal(t, "first-pod", failedCapturePod(failedTestCapture(kernelCacheCaptureReasonFailed)), "the Pod that failed does not capture again")
 
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	capture := failedTestCapture(kernelCacheCaptureReasonFailed)
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(capture).WithStatusSubresource(capture).Build()
-	reopened, err := reopenCapture(t.Context(), k8sClient, k8sClient, client.ObjectKeyFromObject(capture))
+	first := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "first-pod", Namespace: "team"}}
+	claimed, err := claimCapture(t.Context(), k8sClient, k8sClient, client.ObjectKeyFromObject(capture), first)
 	require.NoError(t, err)
-	require.NotNil(t, reopened)
-	require.Equal(t, v1alpha1.KernelCacheCapturePhasePending, reopened.Status.Phase)
-	require.Nil(t, reopened.Status.ActiveSession)
-	condition := meta.FindStatusCondition(reopened.Status.Conditions, kernelCacheCaptureReadyConditionType)
-	require.Equal(t, kernelCacheCaptureReasonRetryingFailure, condition.Reason)
-	require.Contains(t, condition.Message, "push failed")
+	require.Nil(t, claimed, "the Pod that failed does not capture again")
+	second := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "second-pod", Namespace: "team"}}
+	claimed, err = claimCapture(t.Context(), k8sClient, k8sClient, client.ObjectKeyFromObject(capture), second)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	require.Equal(t, v1alpha1.KernelCacheCapturePhaseCapturing, claimed.Status.Phase)
+	require.Equal(t, "second-pod", claimed.Status.ActiveSession.PodName)
+	condition := meta.FindStatusCondition(claimed.Status.Conditions, kernelCacheCaptureReadyConditionType)
+	require.Equal(t, kernelCacheCaptureReasonCapturing, condition.Reason)
+	require.Equal(t, "capturing in Pod second-pod after the last attempt failed: push failed", condition.Message)
 }
 
 // A capture restored from a backup lost its owner. The controller adopts it instead of

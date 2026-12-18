@@ -20,7 +20,26 @@ A `KernelCache` that you created for an NVIDIA GPU needs `spec.artifact.gpuModel
 be changed, so create it again. See [GPU models](kernel-cache.md#gpu-models).
 
 If you set `kernelcache.mcvImage` to an image of your own, build it from this release. The capture
-sidecar of an earlier one captures nothing on GPU nodes.
+program of an earlier one cannot run in the capture container.
+
+**A short-lived capture container replaces the capture sidecar.** The controller adds it to a Pod
+once the runtime is ready, and it exits after the capture. See [Capture](kernel-cache.md#capture).
+
+- Pods that started before the upgrade keep their sidecar. A capture that one of them runs finishes,
+  and the controller starts no new capture in them. New Pods capture with the capture container.
+- The settings `kernelcache.mcvResources` and `kernelcache.mcvCaptureReadinessTimeoutSeconds` are
+  gone, and ignored when set: the capture container has no resources of its own.
+- The init container `kernel-cache-linker` now has the runtime container's CPU, memory and ephemeral
+  storage requests and limits.
+- Capture accepts a readiness or startup probe of any kind, not only an HTTP readiness probe.
+- **Action required** if a policy of your cluster refuses ephemeral containers: allow the
+  controller's ServiceAccount, or captures fail with `CaptureRefused`.
+- If you installed with `kubectl apply` instead of Helm, delete the validating webhook that the
+  sidecar used, since `kubectl apply` keeps it:
+
+  ```sh
+  kubectl delete validatingwebhookconfiguration kernelcachecapture.local.cache.ai
+  ```
 
 ## From v0.5.1 to v0.6
 

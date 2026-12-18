@@ -298,10 +298,13 @@ func main() {
 			RegistryProbe: &kernelcachewebhook.RegistryProbe{},
 		},
 	})
+	// Until 0.7 a webhook checked the reports of the capture sidecars. Helm removes its
+	// configuration on upgrade, and kubectl apply leaves it, which would send each status update
+	// of a KernelCacheCapture here. Remove the path in the release after 0.7.
 	mgr.GetWebhookServer().Register("/validate-kernelcachecapture-status", &webhook.Admission{
-		Handler: &kernelcachewebhook.CaptureStatusValidator{
-			Decoder: admission.NewDecoder(mgr.GetScheme()),
-		},
+		Handler: admission.HandlerFunc(func(context.Context, admission.Request) admission.Response {
+			return admission.Allowed("")
+		}),
 	})
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

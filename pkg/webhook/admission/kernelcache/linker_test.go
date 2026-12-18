@@ -230,14 +230,47 @@ func TestNewLinkerKnowsWhatThePodRequests(t *testing.T) {
 			runtime := &corev1.Container{Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{test.resource: resource.MustParse("1")}}}
 			linker := newLinker(runtime, &kernelcacheconfig.KernelCacheConfig{})
 			require.Equal(t, test.want, linker.Env)
-			// The scheduler must place the Pod as if the linker were not there.
+			// The scheduler must place the Pod as if the linker were not there: it asks for no GPU.
 			for _, list := range []corev1.ResourceList{linker.Resources.Requests, linker.Resources.Limits} {
-				require.Len(t, list, 2)
-				require.Contains(t, list, corev1.ResourceCPU)
-				require.Contains(t, list, corev1.ResourceMemory)
+				for name := range list {
+					require.Contains(t, []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage}, name)
+				}
 			}
 		})
 	}
+}
+
+// The requests of a Pod are the larger of its init containers' and the sum of its containers'.
+// A linker that asks for what the runtime asks for changes neither them, which the scheduler and
+// ResourceQuotas count, nor the Pod's QoS class, and it passes every LimitRange that the runtime
+// passes.
+func TestLinkerTakesTheResourcesOfTheRuntime(t *testing.T) {
+	runtime := &corev1.Container{Resources: corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:              resource.MustParse("4"),
+			corev1.ResourceMemory:           resource.MustParse("16Gi"),
+			corev1.ResourceEphemeralStorage: resource.MustParse("10Gi"),
+			"nvidia.com/gpu":                resource.MustParse("1"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceMemory: resource.MustParse("16Gi"),
+			"nvidia.com/gpu":      resource.MustParse("1"),
+		},
+	}}
+	linker := newLinker(runtime, &kernelcacheconfig.KernelCacheConfig{})
+	require.Equal(t, corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:              resource.MustParse("4"),
+			corev1.ResourceMemory:           resource.MustParse("16Gi"),
+			corev1.ResourceEphemeralStorage: resource.MustParse("10Gi"),
+		},
+		Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("16Gi")},
+	}, linker.Resources)
+	runtime.Resources.Requests[corev1.ResourceCPU] = resource.MustParse("1")
+	require.Equal(t, resource.MustParse("4"), linker.Resources.Requests[corev1.ResourceCPU], "the linker has a copy")
+
+	require.Equal(t, corev1.ResourceRequirements{}, newLinker(&corev1.Container{}, &kernelcacheconfig.KernelCacheConfig{}).Resources,
+		"a runtime without resources is best effort, and so is its linker")
 }
 
 // A node reboot runs the init containers again, over the links of the first run.

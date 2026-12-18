@@ -39,6 +39,7 @@ func TestCaptureConfigRoundTrip(t *testing.T) {
 			ContainerPath: "/tmp/vllm",
 			OCIPath:       "io.vllm.cache",
 		}},
+		ChangedAfter: "2026-12-18T01:02:03Z",
 	}
 
 	value, err := MarshalCaptureConfig(want)
@@ -49,8 +50,9 @@ func TestCaptureConfigRoundTrip(t *testing.T) {
 }
 
 func TestParseCaptureConfigRejectsUnsupportedVersion(t *testing.T) {
-	_, err := ParseCaptureConfig(`{"version":2}`)
-	require.EqualError(t, err, "unsupported capture config version 2")
+	// Version 1 was the sidecar's, which took a snapshot at its start.
+	_, err := ParseCaptureConfig(`{"version":1}`)
+	require.EqualError(t, err, "unsupported capture config version 1")
 }
 
 func TestMarshalCaptureConfigRejectsMissingRequiredFields(t *testing.T) {
@@ -68,6 +70,7 @@ func TestMarshalCaptureConfigRejectsMissingRequiredFields(t *testing.T) {
 			ContainerPath: "/tmp/vllm",
 			OCIPath:       "io.vllm.cache",
 		}},
+		ChangedAfter: "2026-12-18T01:02:03Z",
 	}
 	tests := []struct {
 		name   string
@@ -83,6 +86,8 @@ func TestMarshalCaptureConfigRejectsMissingRequiredFields(t *testing.T) {
 		{name: "container name", mutate: func(config *CaptureConfig) { config.CachePaths[0].ContainerName = "" }, err: "cachePaths[0].containerName is required"},
 		{name: "container path", mutate: func(config *CaptureConfig) { config.CachePaths[0].ContainerPath = "" }, err: "cachePaths[0].containerPath is required"},
 		{name: "oci path", mutate: func(config *CaptureConfig) { config.CachePaths[0].OCIPath = "" }, err: "cachePaths[0].ociPath is required"},
+		{name: "changed after", mutate: func(config *CaptureConfig) { config.ChangedAfter = "" }, err: "changedAfter is required"},
+		{name: "changed after a time", mutate: func(config *CaptureConfig) { config.ChangedAfter = "yesterday" }, err: "changedAfter must be an RFC 3339 time"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -96,49 +101,11 @@ func TestMarshalCaptureConfigRejectsMissingRequiredFields(t *testing.T) {
 }
 
 func TestParseCaptureConfigRejectsMissingRequiredFields(t *testing.T) {
-	_, err := ParseCaptureConfig(`{"version":1,"cacheDir":"/workspace/cache/0","targetImage":"registry.example/team/cache:session","capture":{"name":"capture","namespace":"team","sessionID":"session-id"}}`)
+	_, err := ParseCaptureConfig(`{"version":2,"cacheDir":"/workspace/cache/0","targetImage":"registry.example/team/cache:session","capture":{"name":"capture","namespace":"team","sessionID":"session-id"}}`)
 	require.EqualError(t, err, "parse capture config: cachePaths is required")
 }
 
 func TestParseCaptureConfigRejectsInvalidJSON(t *testing.T) {
-	_, err := ParseCaptureConfig(`{"version":1,`)
+	_, err := ParseCaptureConfig(`{"version":2,`)
 	require.Error(t, err)
-}
-
-func TestMarshalReadinessConfig(t *testing.T) {
-	value, err := MarshalReadinessConfig(ReadinessConfig{
-		URL:                               "http://127.0.0.1:8080/health",
-		MCVCaptureReadinessTimeoutSeconds: 600,
-	})
-	require.NoError(t, err)
-	require.JSONEq(t, `{"url":"http://127.0.0.1:8080/health","mcvCaptureReadinessTimeoutSeconds":600}`, value)
-}
-
-func TestMarshalReadinessConfigRejectsInvalidValues(t *testing.T) {
-	tests := []struct {
-		name   string
-		config ReadinessConfig
-		err    string
-	}{
-		{name: "missing URL", config: ReadinessConfig{MCVCaptureReadinessTimeoutSeconds: 600}, err: "url is required"},
-		{name: "whitespace URL", config: ReadinessConfig{URL: "  ", MCVCaptureReadinessTimeoutSeconds: 600}, err: "url is required"},
-		{name: "zero timeout", config: ReadinessConfig{URL: "http://127.0.0.1:8080/health"}, err: "mcvCaptureReadinessTimeoutSeconds must be greater than zero"},
-		{name: "negative timeout", config: ReadinessConfig{URL: "http://127.0.0.1:8080/health", MCVCaptureReadinessTimeoutSeconds: -1}, err: "mcvCaptureReadinessTimeoutSeconds must be greater than zero"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			_, err := MarshalReadinessConfig(test.config)
-			require.EqualError(t, err, "marshal readiness config: "+test.err)
-		})
-	}
-}
-
-func TestMarshalRuntimeInfo(t *testing.T) {
-	value, err := MarshalRuntimeInfo(RuntimeInfo{
-		CommandHash:  "command-hash",
-		ArgsHash:     "args-hash",
-		ModelURIHash: "model-uri-hash",
-	})
-	require.NoError(t, err)
-	require.JSONEq(t, `{"commandHash":"command-hash","argsHash":"args-hash","modelURIHash":"model-uri-hash"}`, value)
 }

@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -115,4 +116,31 @@ func TestMCVWritesWhyItFailed(t *testing.T) {
 	require.Equal(t, exitCreateError, code)
 	require.Equal(t, imgbuild.CreateStateFailed, result.State)
 	require.Contains(t, result.Message, filepath.Join(cacheDir, "missing"))
+}
+
+// Packs only what changed after a time, which the controller takes from the Pod's start.
+func TestMCVCapturesWhatChangedAfterATime(t *testing.T) {
+	cacheDir := t.TempDir()
+	old := filepath.Join(cacheDir, "torch_compile_cache", "torch_aot_compile", "0123456789abcdef0123456789abcdef", "rank_0_0", "model")
+	require.NoError(t, os.MkdirAll(filepath.Dir(old), 0o700))
+	require.NoError(t, os.WriteFile(old, []byte("old"), 0o600))
+	time.Sleep(20 * time.Millisecond)
+	since := time.Now().UTC().Format(time.RFC3339Nano)
+	create := []string{"--create", "--builder", "oci", "--image", "127.0.0.1:1/cache:test", "--dir", cacheDir, "--changed-after", since}
+
+	code, result := runMCV(t, create...)
+	require.Equal(t, exitNormal, code)
+	require.Equal(t, imgbuild.CreateStateUnchanged, result.State, "the files were there before the time")
+
+	kernel := filepath.Join(cacheDir, "torch_compile_cache", "torch_aot_compile", "fedcba9876543210fedcba9876543210", "rank_0_0", "model")
+	require.NoError(t, os.MkdirAll(filepath.Dir(kernel), 0o700))
+	require.NoError(t, os.WriteFile(kernel, []byte("kernel"), 0o600))
+	code, result = runMCV(t, create...)
+	require.Equal(t, exitDeltaError, code, "the new file is packed, and the push fails")
+	require.Equal(t, imgbuild.CreateStateFailed, result.State)
+	require.Contains(t, result.Message, "127.0.0.1:1")
+
+	code, result = runMCV(t, "--create", "--builder", "oci", "--image", "127.0.0.1:1/cache:test", "--dir", cacheDir, "--changed-after", "yesterday")
+	require.Equal(t, exitDeltaError, code)
+	require.Nil(t, result, "a wrong flag fails before anything runs")
 }

@@ -483,8 +483,9 @@ func (r *KernelCacheCaptureReconciler) reconcileCurrentRuntimeResult(ctx context
 	case runtimeResultFailedState:
 		desired.Phase = v1alpha1.KernelCacheCapturePhaseFailed
 		reason := kernelCacheCaptureReasonFailed
-		if capture.Status.RuntimeResult[runtimeResultReasonKey] == kernelCacheCaptureReasonNoKernels {
-			reason = kernelCacheCaptureReasonNoKernels
+		switch result := capture.Status.RuntimeResult[runtimeResultReasonKey]; result {
+		case kernelCacheCaptureReasonNoKernels, kernelcacheutil.KernelCacheCaptureReasonRefused:
+			reason = result
 		}
 		setCaptureCondition(desired, metav1.ConditionFalse, reason, runtimeMessage(capture.Status.RuntimeResult, "kernel cache capture failed"), capture.Generation)
 	default:
@@ -684,6 +685,9 @@ func (r *KernelCacheCaptureReconciler) completeCaptureStatus(ctx context.Context
 	imageReference := result[runtimeResultImageReferenceKey]
 	if !isDigestReference(imageReference) {
 		return errors.New("runtime result imageReference must be a digest-pinned OCI reference")
+	}
+	if target := capture.Spec.TargetImage; target != "" && !inRepository(imageReference, target) {
+		return fmt.Errorf("runtime result imageReference %s is not in the repository of %s", imageReference, target)
 	}
 
 	cachePaths, err := captureCachePaths(capture, result)

@@ -90,6 +90,5 @@ data:
       },
       "abandonedCapturePolicy": "retain",
       "jobTTLSecondsAfterFinished": 600,
-      "mcvCaptureReadinessTimeoutSeconds": 600,
       "reconcileIntervalSeconds": 300
     }

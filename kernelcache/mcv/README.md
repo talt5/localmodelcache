@@ -179,9 +179,8 @@ The OCI builder packages and pushes a cache image directly to a registry. It
 also supports creating an image from cache changes recorded after a baseline
 snapshot. See [docs/oci-delta-capture.md](./docs/oci-delta-capture.md).
 
-The LocalModelCache capture sidecar uses the same OCI and snapshot flow with grouped
-configuration and readiness reporting. See
-[docs/capture-sidecar.md](./docs/capture-sidecar.md).
+The LocalModelCache capture container uses the same OCI flow and packs the files that changed after
+the runtime started. See [docs/capture-container.md](./docs/capture-container.md).
 
 CLI constraints:
 

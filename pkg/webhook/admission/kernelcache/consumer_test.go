@@ -21,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -97,11 +98,16 @@ func TestInjectKernelCacheMountResolvesOptionalContainerPath(t *testing.T) {
 	}
 }
 
-// A namespace with a ResourceQuota refuses Pods with a container that sets no requests or limits.
-func TestInjectKernelCacheMountSetsLinkerResources(t *testing.T) {
+// A namespace with a ResourceQuota refuses Pods with a container that sets no requests or limits,
+// and a strict LimitRange refuses one that sets too little.
+func TestInjectKernelCacheMountGivesTheLinkerTheResourcesOfTheRuntime(t *testing.T) {
+	resources := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("8Gi")},
+		Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("8Gi")},
+	}
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "model-pod", Namespace: "team"},
-		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "vllm"}}},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "vllm", Resources: resources}}},
 	}
 	cache := &v1alpha1.KernelCache{
 		ObjectMeta: metav1.ObjectMeta{Name: "manual-cache", Namespace: "team"},
@@ -112,11 +118,7 @@ func TestInjectKernelCacheMountSetsLinkerResources(t *testing.T) {
 	}
 
 	require.NoError(t, injectKernelCacheMount(pod, cache, &kernelcacheconfig.KernelCacheConfig{}))
-	linker := pod.Spec.InitContainers[0]
-	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
-		require.Contains(t, linker.Resources.Requests, name)
-		require.Contains(t, linker.Resources.Limits, name)
-	}
+	require.Equal(t, resources, pod.Spec.InitContainers[0].Resources, "a Guaranteed Pod stays Guaranteed")
 }
 
 // vLLM derives its cache from HOME unless VLLM_CACHE_ROOT is set, and the image or platform

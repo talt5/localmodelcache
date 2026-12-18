@@ -33,7 +33,10 @@ import (
 )
 
 const (
-	TokenRequesterRole            = "localmodelcache-kernelcache-token-requester" // #nosec G101 -- this is an RBAC role name, not a credential
+	TokenRequesterRole = "localmodelcache-kernelcache-token-requester" // #nosec G101 -- this is an RBAC role name, not a credential
+	// TokenRequesterManagedLabel is on the RoleBinding in a workload namespace that lets the
+	// controller request tokens for the pusher identities there.
+	TokenRequesterManagedLabel    = "internal.local.cache.ai/kernelcache-token-requester" // #nosec G101 -- this is a label name, not a credential
 	ManagedLabel                  = "internal.local.cache.ai/kernelcache-registry"
 	AccessSecretAnnotation        = "internal.local.cache.ai/kernelcache-access-secret"
 	AccessNamePrefix              = "mcv-registry-"
@@ -115,11 +118,7 @@ func NewProvider(c kubernetes.Interface, cfg kernelcacheconfig.KernelCacheRegist
 	case "", kernelcacheconfig.KernelCacheRegistryAuthTypeNone:
 		return NoAuthProvider{}, nil
 	case kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken:
-		ttl := cfg.Auth.TokenTTLSeconds
-		if ttl == 0 {
-			ttl = kernelcacheconfig.DefaultKernelCacheRegistryTokenTTLSeconds
-		}
-		return &ServiceAccountTokenProvider{Client: c, TTLSeconds: ttl}, nil
+		return &ServiceAccountTokenProvider{Client: c, TTLSeconds: int64(tokenTTL(cfg) / time.Second)}, nil
 	default:
 		return nil, fmt.Errorf("unsupported registry authentication provider %q", cfg.Auth.Type)
 	}

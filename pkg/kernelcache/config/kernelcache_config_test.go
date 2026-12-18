@@ -44,7 +44,6 @@ func TestNewKernelCacheConfigDefaults(t *testing.T) {
 		g.Expect(config.RuntimeImagePrefetch.Enabled).To(gomega.BeFalse())
 		g.Expect(config.RuntimeImagePrefetch.JobTTLSecondsAfterFinished).ToNot(gomega.BeNil())
 		g.Expect(*config.RuntimeImagePrefetch.JobTTLSecondsAfterFinished).To(gomega.Equal(DefaultKernelCacheRuntimeImagePrefetchJobTTLSeconds))
-		g.Expect(config.MCVCaptureReadinessTimeoutSeconds).To(gomega.Equal(DefaultKernelCacheMCVCaptureReadinessTimeoutSeconds))
 		g.Expect(config.AbandonedCapturePolicy).To(gomega.Equal(DefaultKernelCacheAbandonedCapturePolicy))
 		g.Expect(config.Registry.Endpoint).To(gomega.BeEmpty())
 		g.Expect(config.Registry.Insecure).To(gomega.BeFalse())
@@ -317,16 +316,6 @@ func TestNewKernelCacheConfigRejectsInvalidJSON(t *testing.T) {
 	g.Expect(err.Error()).To(gomega.ContainSubstring("unable to unmarshal kernelcache"))
 }
 
-func TestNewKernelCacheConfigRejectsInvalidMCVCaptureReadinessTimeout(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-	configMap := &corev1.ConfigMap{Data: map[string]string{
-		KernelCacheConfigKeyName: `{"mcvCaptureReadinessTimeoutSeconds":0}`,
-	}}
-
-	_, err := NewKernelCacheConfig(configMap)
-	g.Expect(err).To(gomega.MatchError("kernelcache.mcvCaptureReadinessTimeoutSeconds must be greater than zero"))
-}
-
 func TestNewKernelCacheConfigRejectsPVCDefaultMountType(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	configMap := &corev1.ConfigMap{Data: map[string]string{
@@ -337,31 +326,15 @@ func TestNewKernelCacheConfigRejectsPVCDefaultMountType(t *testing.T) {
 	g.Expect(err).To(gomega.MatchError(`kernelcache.defaultMountType must be oci, got "pvc"`))
 }
 
-func TestNewKernelCacheConfigUsesConfiguredMCVCaptureReadinessTimeout(t *testing.T) {
+// The capture sidecar had settings that the capture container does not need. A ConfigMap from
+// before the upgrade keeps them, and still loads.
+func TestNewKernelCacheConfigIgnoresTheSettingsOfTheSidecar(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
-	configMap := &corev1.ConfigMap{Data: map[string]string{
-		KernelCacheConfigKeyName: `{"mcvCaptureReadinessTimeoutSeconds":900}`,
-	}}
-
-	config, err := NewKernelCacheConfig(configMap)
-	g.Expect(err).ShouldNot(gomega.HaveOccurred())
-	g.Expect(config.MCVCaptureReadinessTimeoutSeconds).To(gomega.Equal(int64(900)))
-}
-
-func TestNewKernelCacheConfigReadsMCVResources(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-	config, err := NewKernelCacheConfig(&corev1.ConfigMap{})
-	g.Expect(err).ShouldNot(gomega.HaveOccurred())
-	g.Expect(config.MCVResourceRequirements()).To(gomega.Equal(DefaultMCVResources()))
-
-	config, err = NewKernelCacheConfig(&corev1.ConfigMap{Data: map[string]string{
-		KernelCacheConfigKeyName: `{"mcvResources": {"requests": {"cpu": "200m"}, "limits": {"cpu": "2", "memory": "2Gi"}}}`,
+	config, err := NewKernelCacheConfig(&corev1.ConfigMap{Data: map[string]string{
+		KernelCacheConfigKeyName: `{"mcvCaptureReadinessTimeoutSeconds": 0, "mcvResources": {"requests": {"cpu": "200m"}}, "mcvImage": "example/mcv:test"}`,
 	}})
 	g.Expect(err).ShouldNot(gomega.HaveOccurred())
-	resources := config.MCVResourceRequirements()
-	g.Expect(resources.Requests.Cpu().String()).To(gomega.Equal("200m"))
-	g.Expect(resources.Limits.Memory().String()).To(gomega.Equal("2Gi"))
-	g.Expect(config.DeepCopy().MCVResources).To(gomega.Equal(config.MCVResources))
+	g.Expect(config.MCVImage).To(gomega.Equal("example/mcv:test"))
 }
 
 func TestNewKernelCacheConfigUsesConfiguredValues(t *testing.T) {
@@ -374,7 +347,6 @@ func TestNewKernelCacheConfigUsesConfiguredValues(t *testing.T) {
 			"defaultNodeGroup": "gpu-nodes",
 			"jobNamespace": "kernel-cache-jobs",
 			"mcvImage": "example/mcv:test",
-			"mcvCaptureReadinessTimeoutSeconds": 900,
 			"prefetchImage": "example/prefetch:test",
 			"runtimeImagePrefetch": {
 				"enabled": true,
@@ -394,7 +366,6 @@ func TestNewKernelCacheConfigUsesConfiguredValues(t *testing.T) {
 	g.Expect(config.DefaultNodeGroup).To(gomega.Equal("gpu-nodes"))
 	g.Expect(config.JobNamespace).To(gomega.Equal("kernel-cache-jobs"))
 	g.Expect(config.MCVImage).To(gomega.Equal("example/mcv:test"))
-	g.Expect(config.MCVCaptureReadinessTimeoutSeconds).To(gomega.Equal(int64(900)))
 	g.Expect(config.PrefetchImage).To(gomega.Equal("example/prefetch:test"))
 	g.Expect(config.RuntimeImagePrefetch.Enabled).To(gomega.BeTrue())
 	g.Expect(config.RuntimeImagePrefetch.JobTTLSecondsAfterFinished).ToNot(gomega.BeNil())
@@ -435,11 +406,6 @@ func TestNewKernelCacheConfigRejectsInvalidValues(t *testing.T) {
 			name:        "invalid mount type",
 			config:      `{"defaultMountType":"pvc"}`,
 			expectedErr: `kernelcache.defaultMountType must be oci, got "pvc"`,
-		},
-		{
-			name:        "invalid readiness timeout",
-			config:      `{"mcvCaptureReadinessTimeoutSeconds":0}`,
-			expectedErr: "kernelcache.mcvCaptureReadinessTimeoutSeconds must be greater than zero",
 		},
 		{
 			name:        "invalid abandoned capture policy",

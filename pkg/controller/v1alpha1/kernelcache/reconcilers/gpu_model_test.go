@@ -17,20 +17,12 @@ limitations under the License.
 package reconcilers
 
 import (
-	"encoding/json"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
-	appsv1 "k8s.io/api/apps/v1"
-	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
-	kubernetesfake "k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,139 +31,27 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
-	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
-	"github.com/talt5/localmodelcache/pkg/kernelcache/reporter"
 )
-
-const (
-	teslaT4  = "Tesla T4"
-	nvidiaL4 = "NVIDIA L4"
-)
-
-// linkerStatus is the status of a Pod whose linker finished with a decision.
-func linkerStatus(decision gpumodel.Decision) corev1.PodStatus {
-	message, err := json.Marshal(decision)
-	if err != nil {
-		panic(err)
-	}
-	return corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{
-		Name:  gpumodel.LinkerContainerName,
-		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: string(message)}},
-	}}}
-}
-
-// captureHarness is one revision of a Deployment whose Pods capture.
-type captureHarness struct {
-	*KernelCacheCaptureControllerReconciler
-	replicaSet *appsv1.ReplicaSet
-	clientset  *kubernetesfake.Clientset
-}
-
-func newCaptureHarness(t *testing.T, objects ...client.Object) *captureHarness {
-	t.Helper()
-	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, rbacv1.AddToScheme, v1alpha1.AddToScheme} {
-		require.NoError(t, add(scheme))
-	}
-	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "model", Namespace: "team", UID: "deployment-uid"}}
-	replicaSet := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
-		Name: "model-669889f77f", Namespace: "team", UID: "replicaset-uid",
-		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(deployment, appsv1.SchemeGroupVersion.WithKind("Deployment"))},
-	}}
-	objects = append(objects, deployment, replicaSet,
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team"}},
-		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: constants.LocalModelConfigMapName, Namespace: constants.SystemNamespace},
-			Data:       map[string]string{"kernelcache": `{"enabled":true}`},
-		})
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&v1alpha1.KernelCacheCapture{}).Build()
-	clientset := kubernetesfake.NewSimpleClientset()
-	clientset.PrependReactor("create", "serviceaccounts", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		if action.GetSubresource() != "token" {
-			return false, nil, nil
-		}
-		request := action.(k8stesting.CreateAction).GetObject().(*authenticationv1.TokenRequest).DeepCopy()
-		request.Status.Token = "reporter-token"
-		request.Status.ExpirationTimestamp = metav1.NewTime(time.Now().Add(10 * time.Minute))
-		return true, request, nil
-	})
-	return &captureHarness{
-		KernelCacheCaptureControllerReconciler: &KernelCacheCaptureControllerReconciler{
-			Client: k8sClient, Reader: k8sClient, Clientset: clientset, Recorder: events.NewFakeRecorder(4),
-			OperatorNamespace: "localmodelcache", OperatorServiceAccount: "operator",
-		},
-		replicaSet: replicaSet,
-		clientset:  clientset,
-	}
-}
-
-// reconcilePod adds a Pod of the revision, as the webhook makes it, and reconciles it.
-func (h *captureHarness) reconcilePod(t *testing.T, name string, status corev1.PodStatus) {
-	t.Helper()
-	config, err := captureconfig.MarshalCaptureConfig(newTestCaptureConfig("model-kcc-669889f77f", name))
-	require.NoError(t, err)
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name, Namespace: "team", UID: types.UID(name),
-			Labels:          map[string]string{constants.KernelCacheWorkloadLabelKey: "model", "pod-template-hash": "669889f77f"},
-			Annotations:     map[string]string{reporter.AccessSecretAnnotation: reporter.SecretName(name)},
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(h.replicaSet, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))},
-		},
-		Spec:   corev1.PodSpec{NodeName: "gpu-node", Containers: []corev1.Container{{Name: "mcv", Env: []corev1.EnvVar{{Name: captureconfig.CaptureConfigEnv, Value: config}}}}},
-		Status: status,
-	}
-	require.NoError(t, h.Create(t.Context(), pod))
-	_, err = h.clientset.CoreV1().Pods("team").Create(t.Context(), pod.DeepCopy(), metav1.CreateOptions{})
-	require.NoError(t, err)
-	_, err = h.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
-	require.NoError(t, err)
-}
-
-// captures returns the target images of the captures by their GPU model.
-func (h *captureHarness) captures(t *testing.T) map[string]string {
-	t.Helper()
-	list := &v1alpha1.KernelCacheCaptureList{}
-	require.NoError(t, h.List(t.Context(), list))
-	images := map[string]string{}
-	for _, capture := range list.Items {
-		images[capture.Spec.GPUModel] = capture.Spec.TargetImage
-	}
-	return images
-}
-
-// access returns what a Pod may report to, or nil when it was granted nothing.
-func (h *captureHarness) access(t *testing.T, pod string) *reporter.Target {
-	t.Helper()
-	secrets, err := h.clientset.CoreV1().Secrets("team").List(t.Context(), metav1.ListOptions{})
-	require.NoError(t, err)
-	for _, secret := range secrets.Items {
-		if secret.Name == reporter.SecretName(pod) {
-			credential := &reporter.Credential{}
-			require.NoError(t, json.Unmarshal(secret.Data[reporter.AccessKey], credential))
-			return &credential.Target
-		}
-	}
-	return nil
-}
 
 // Pods of one revision that run on two GPU models capture two caches, at the same time.
 func TestEachGPUModelHasACaptureOfItsOwn(t *testing.T) {
 	harness := newCaptureHarness(t)
-	harness.reconcilePod(t, "on-t4", linkerStatus(gpumodel.Decision{GPUModel: teslaT4, Identified: true}))
-	harness.reconcilePod(t, "on-l4", linkerStatus(gpumodel.Decision{GPUModel: nvidiaL4, Identified: true}))
-	harness.reconcilePod(t, "on-cpu", linkerStatus(gpumodel.Decision{Identified: true}))
-	harness.reconcilePod(t, "second-on-t4", linkerStatus(gpumodel.Decision{GPUModel: teslaT4, Identified: true}))
+	harness.reconcilePod(t, "on-t4", readyStatus(gpumodel.Decision{GPUModel: teslaT4, Identified: true}))
+	harness.reconcilePod(t, "on-l4", readyStatus(gpumodel.Decision{GPUModel: nvidiaL4, Identified: true}))
+	harness.reconcilePod(t, "on-cpu", readyStatus(gpumodel.Decision{Identified: true}))
+	harness.reconcilePod(t, "second-on-t4", readyStatus(gpumodel.Decision{GPUModel: teslaT4, Identified: true}))
 
-	const image = "registry.example/team/cache:session"
+	image := testTargetImage
 	require.Equal(t, map[string]string{teslaT4: image + "-tesla-t4", nvidiaL4: image + "-l4", "": image}, harness.captures(t))
-	for pod, want := range map[string]reporter.Target{
-		"on-t4":        {CaptureName: "model-kcc-669889f77f-tesla-t4", TargetImage: image + "-tesla-t4"},
-		"on-l4":        {CaptureName: "model-kcc-669889f77f-l4", TargetImage: image + "-l4"},
-		"on-cpu":       {CaptureName: "model-kcc-669889f77f", TargetImage: image},
-		"second-on-t4": {CaptureName: "model-kcc-669889f77f-tesla-t4", TargetImage: image + "-tesla-t4"},
+	for pod, want := range map[string]string{
+		"on-t4":  image + "-tesla-t4",
+		"on-l4":  image + "-l4",
+		"on-cpu": image,
+		// The capture of its GPU model goes on in the first Pod.
+		"second-on-t4": "",
 	} {
-		require.Equal(t, &want, harness.access(t, pod), pod)
+		require.Equal(t, want, harness.target(t, pod), pod)
 	}
 }
 
@@ -189,7 +69,7 @@ func TestPodsThatHaveNothingToCapture(t *testing.T) {
 			harness := newCaptureHarness(t)
 			harness.reconcilePod(t, "pod", status)
 			require.Empty(t, harness.captures(t))
-			require.Nil(t, harness.access(t, "pod"))
+			require.Empty(t, harness.target(t, "pod"))
 		})
 	}
 }
@@ -203,8 +83,8 @@ func TestExistingCaptureKeepsItsTargetImage(t *testing.T) {
 		},
 	}
 	harness := newCaptureHarness(t, existing)
-	harness.reconcilePod(t, "pod", linkerStatus(gpumodel.Decision{GPUModel: teslaT4, Identified: true}))
-	require.Equal(t, &reporter.Target{CaptureName: existing.Name, TargetImage: "registry.example/own:v1"}, harness.access(t, "pod"))
+	harness.reconcilePod(t, "pod", readyStatus(gpumodel.Decision{GPUModel: teslaT4, Identified: true}))
+	require.Equal(t, "registry.example/own:v1", harness.target(t, "pod"))
 }
 
 func TestLinkerFinishedPassesOnce(t *testing.T) {

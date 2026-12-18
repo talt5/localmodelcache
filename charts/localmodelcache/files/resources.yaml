@@ -164,6 +164,12 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - pods/ephemeralcontainers
+  verbs:
+  - update
+- apiGroups:
+  - ""
+  resources:
   - secrets
   verbs:
   - create
@@ -297,11 +303,8 @@ rules:
   resources:
   - roles
   verbs:
-  - create
   - delete
   - get
-  - patch
-  - update
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -666,7 +669,6 @@ data:
       },
       "abandonedCapturePolicy": "retain",
       "jobTTLSecondsAfterFinished": 600,
-      "mcvCaptureReadinessTimeoutSeconds": 600,
       "reconcileIntervalSeconds": 300
     }
   localModel: |-
@@ -1057,37 +1059,6 @@ webhooks:
     - CREATE
     resources:
     - pods
-  sideEffects: None
----
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingWebhookConfiguration
-metadata:
-  annotations:
-    cert-manager.io/inject-ca-from: localmodelcache/localmodel-serving-cert
-  creationTimestamp: null
-  labels:
-    app.kubernetes.io/component: localmodel
-    app.kubernetes.io/name: localmodelcache
-  name: kernelcachecapture.local.cache.ai
-webhooks:
-- admissionReviewVersions:
-  - v1
-  clientConfig:
-    service:
-      name: localmodel-webhook-server-service
-      namespace: localmodelcache
-      path: /validate-kernelcachecapture-status
-  failurePolicy: Fail
-  name: kernelcachecapture-status-validator.webhook.local.cache.ai
-  rules:
-  - apiGroups:
-    - local.cache.ai
-    apiVersions:
-    - v1alpha1
-    operations:
-    - UPDATE
-    resources:
-    - kernelcachecaptures/status
   sideEffects: None
 ---
 apiVersion: admissionregistration.k8s.io/v1

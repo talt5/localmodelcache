@@ -33,9 +33,8 @@ import (
 )
 
 // habanaRecipeCacheSizeMB returns the cache size limit to stamp into OCI labels.
-// It reads EnvHabanaRecipeCacheSizeMB (injected by the LocalModelCache sidecar injector)
-// so the OCI label matches exactly what the predictor's PT_HPU_RECIPE_CACHE_CONFIG
-// was set to at capture time.
+// It reads EnvHabanaRecipeCacheSizeMB, when the capture container has it, so that the OCI
+// label matches what the predictor's PT_HPU_RECIPE_CACHE_CONFIG was set to at capture time.
 func habanaRecipeCacheSizeMB() int {
 	if val := os.Getenv(cacheplan.EnvHabanaRecipeCacheSizeMB); val != "" {
 		if n, err := strconv.Atoi(val); err == nil && n > 0 {
@@ -176,8 +175,8 @@ func (h *HabanaCache) Labels() map[string]string {
 	// Build the cache-root-env label from the shared cacheplan helper so the
 	// label MCV stamps here is byte-identical to the env cacheplan derives on the
 	// consume side (PT_HPU_RECIPE_CACHE_CONFIG=<dir>,false,<size>).
-	// The size is read from EnvHabanaRecipeCacheSizeMB, injected by the LocalModelCache
-	// sidecar injector so it matches whatever was set in the predictor container.
+	// The size is read from EnvHabanaRecipeCacheSizeMB, which the capture container can set
+	// to whatever was set in the predictor container.
 	sizeMB := habanaRecipeCacheSizeMB()
 	rootEnv, err := cacheplan.RootEnvLabel(constants.Habana, habanaCacheRootPath, sizeMB)
 	if err != nil {

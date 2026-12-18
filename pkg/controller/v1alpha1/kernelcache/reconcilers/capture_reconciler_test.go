@@ -245,7 +245,7 @@ func TestSuccessfulCaptureWithMissingProducerFailsWithoutArtifact(t *testing.T) 
 	require.Equal(t, kernelCacheCaptureReasonProducerGone, condition.Reason)
 }
 
-func TestReopenProducerGoneCaptureClearsStaleState(t *testing.T) {
+func TestClaimCaptureClearsTheLastSession(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	capturedSize := int64(42)
@@ -270,12 +270,15 @@ func TestReopenProducerGoneCaptureClearsStaleState(t *testing.T) {
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(capture).WithStatusSubresource(capture).Build()
 
-	reopened, err := reopenCapture(t.Context(), k8sClient, k8sClient, client.ObjectKeyFromObject(capture))
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "new-pod", Namespace: "team"}, Spec: corev1.PodSpec{NodeName: "node"}}
+	reopened, err := claimCapture(t.Context(), k8sClient, k8sClient, client.ObjectKeyFromObject(capture), pod)
 	require.NoError(t, err)
 	require.NotNil(t, reopened)
-	require.Equal(t, v1alpha1.KernelCacheCapturePhasePending, reopened.Status.Phase)
-	require.Nil(t, reopened.Status.ActiveSession)
-	require.Nil(t, reopened.Status.RuntimeResult)
+	require.Equal(t, v1alpha1.KernelCacheCapturePhaseCapturing, reopened.Status.Phase)
+	require.Equal(t, "new-pod", reopened.Status.ActiveSession.PodName)
+	require.NotEqual(t, "old-session", reopened.Status.ActiveSession.ID)
+	require.Equal(t, runtimeResultCapturingState, reopened.Status.RuntimeResult[runtimeResultStateKey])
+	require.Equal(t, reopened.Status.ActiveSession.ID, reopened.Status.RuntimeResult[runtimeResultCaptureSessionIDKey])
 	require.Nil(t, reopened.Status.Artifact)
 	require.Nil(t, reopened.Status.KernelCacheRef)
 	require.Nil(t, reopened.Status.Signing)
@@ -283,7 +286,7 @@ func TestReopenProducerGoneCaptureClearsStaleState(t *testing.T) {
 	require.Nil(t, reopened.Status.CapturedCacheSizeBytes)
 	condition := meta.FindStatusCondition(reopened.Status.Conditions, kernelCacheCaptureReadyConditionType)
 	require.NotNil(t, condition)
-	require.Equal(t, kernelCacheCaptureReasonRetryingProducerGone, condition.Reason)
+	require.Equal(t, kernelCacheCaptureReasonCapturing, condition.Reason)
 }
 
 func TestKernelCacheCaptureReconcilerDoesNotCreateDefaultCapture(t *testing.T) {

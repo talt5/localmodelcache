@@ -18,6 +18,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -163,4 +164,30 @@ func TestValidateExcludedDirectories(t *testing.T) {
 	require.NoError(t, validateExcludedDirectories(nil, false))
 	require.NoError(t, validateExcludedDirectories([]string{"dummy_cache"}, true))
 	require.Error(t, validateExcludedDirectories([]string{"dummy_cache"}, false))
+}
+
+func TestChangedAfterFlag(t *testing.T) {
+	tests := []struct {
+		name         string
+		changedAfter string
+		delta        bool
+		create       bool
+		builder      string
+		want         time.Time
+		expectError  bool
+	}{
+		{name: "not set", builder: imgbuild.Buildah},
+		{name: "a time", changedAfter: "2026-12-18T01:02:03.5Z", create: true, builder: imgbuild.OCI, want: time.Date(2026, 12, 18, 1, 2, 3, 500000000, time.UTC)},
+		{name: "not a time", changedAfter: "yesterday", create: true, builder: imgbuild.OCI, expectError: true},
+		{name: "needs create", changedAfter: "2026-12-18T01:02:03Z", builder: imgbuild.OCI, expectError: true},
+		{name: "needs the OCI builder", changedAfter: "2026-12-18T01:02:03Z", create: true, builder: imgbuild.Buildah, expectError: true},
+		{name: "not with a snapshot", changedAfter: "2026-12-18T01:02:03Z", delta: true, create: true, builder: imgbuild.OCI, expectError: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			since, err := changedAfterFlag(tt.changedAfter, tt.delta, tt.create, tt.builder)
+			require.Equal(t, tt.expectError, err != nil, err)
+			require.True(t, tt.want.Equal(since), since)
+		})
+	}
 }

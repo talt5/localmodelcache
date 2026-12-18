@@ -35,12 +35,12 @@ const (
 	tritonOCIPath        = "io.triton.cache"
 )
 
-// MCVContainerName is the capture sidecar the kernel cache webhook injects. It is never the
-// runtime container.
+// MCVContainerName is the capture sidecar that the kernel cache webhook added to Pods before
+// 0.7. It is never the runtime container.
 const MCVContainerName = "mcv"
 
 // ResolveRuntimeContainerName resolves the container that owns a cache path. The requested
-// name wins; otherwise the Pod's only container other than the capture sidecar is used. Pods
+// name wins; otherwise the Pod's only container other than a capture sidecar is used. Pods
 // with several containers name theirs with the local.cache.ai/kernelcache-container
 // annotation.
 func ResolveRuntimeContainerName(containers []corev1.Container, requested string) (string, error) {

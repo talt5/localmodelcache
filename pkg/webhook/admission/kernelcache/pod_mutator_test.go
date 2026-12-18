@@ -41,7 +41,6 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
-	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
@@ -352,16 +351,12 @@ func TestPodMutatorAdmitsPodsOfADeploymentWithALongName(t *testing.T) {
 		require.Empty(t, validation.IsValidLabelValue(value), key)
 	}
 	require.Equal(t, long, workload.RecordedDeployment(pod))
-	require.True(t, hasSidecar(pod))
+	require.True(t, hasCapturePlan(pod))
 	pod.Namespace = "team"
 	identity, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
 	require.NoError(t, err)
 	require.Equal(t, long, identity.Factors[cacheidentity.WorkloadNameFactor])
 
-	var config captureconfig.CaptureConfig
-	sidecar := pod.Spec.Containers[findContainerIndex(pod.Spec.Containers, sidecarName)]
-	require.NoError(t, json.Unmarshal([]byte(containerEnvValue(sidecar, captureconfig.CaptureConfigEnv)), &config))
-	require.Equal(t, constants.KernelCacheCaptureRevisionName(long, "669889f77f", ""), config.Capture.Name)
-	_, err = name.NewTag(config.TargetImage, name.StrictValidation)
+	_, err = name.NewTag(capturePlan(t, pod).TargetImage, name.StrictValidation)
 	require.NoError(t, err)
 }

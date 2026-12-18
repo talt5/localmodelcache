@@ -73,8 +73,8 @@ const (
 	// should use that value instead and fall back to this default when unset.
 	DefaultHabanaRecipeCacheSizeMB = 8192
 
-	// EnvHabanaRecipeCacheSizeMB is the env var the LocalModelCache sidecar injector sets on
-	// the MCV capture container so that habana.Labels() stamps the same size into the
+	// EnvHabanaRecipeCacheSizeMB is the env var that the MCV capture container can have
+	// so that habana.Labels() stamps the same size into the
 	// OCI image label as was set in the predictor's PT_HPU_RECIPE_CACHE_CONFIG.
 	EnvHabanaRecipeCacheSizeMB = "HABANA_RECIPE_CACHE_SIZE_MB"
 )

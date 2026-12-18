@@ -53,7 +53,7 @@ type KernelCacheCaptureSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	TargetImage string `json:"targetImage,omitempty"`
 
-	// CachePaths overrides the cache paths passed to the capture sidecar.
+	// CachePaths overrides the cache paths that the capture reads.
 	// +optional
 	// +kubebuilder:validation:MaxItems=64
 	// +listType=atomic
@@ -85,7 +85,7 @@ type KernelCacheCaptureStatus struct {
 	// +optional
 	ActiveSession *KernelCacheCaptureSession `json:"activeSession,omitempty"`
 
-	// RuntimeResult contains the raw key-value result reported by the capture sidecar.
+	// RuntimeResult contains the raw key-value result of the capture container.
 	// +optional
 	RuntimeResult map[string]string `json:"runtimeResult,omitempty"`
 
@@ -126,8 +126,8 @@ type KernelCacheCaptureStatus struct {
 // +k8s:openapi-gen=true
 type KernelCacheCaptureSession struct {
 	// ID uniquely identifies the capture session for a producer Pod.
-	// The sidecar includes this value in its status reports so the controller can
-	// reject stale reports from another capture session.
+	// The controller names the capture container after it, and ignores the
+	// results of other sessions.
 	ID      string `json:"id"`
 	PodName string `json:"podName"`
 	// NodeName is the node assigned to the producer Pod.

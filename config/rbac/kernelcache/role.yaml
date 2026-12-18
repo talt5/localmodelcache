@@ -23,6 +23,12 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - pods/ephemeralcontainers
+  verbs:
+  - update
+- apiGroups:
+  - ""
+  resources:
   - secrets
   verbs:
   - create
@@ -156,8 +162,5 @@ rules:
   resources:
   - roles
   verbs:
-  - create
   - delete
   - get
-  - patch
-  - update
