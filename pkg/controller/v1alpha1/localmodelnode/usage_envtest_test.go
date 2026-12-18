@@ -197,11 +197,13 @@ var _ = Describe("Model usage on the node", func() {
 		)), "the time the last Pod stopped is kept while the model is on the node")
 	})
 
-	// shortGrace makes the node agent delete the folders it found, and that nothing keeps, after a
-	// second rather than ten minutes.
+	// shortGrace makes the node agent delete the folders it found, and that nothing keeps, after two
+	// seconds rather than ten minutes. The status stores whole seconds, so a found time read back
+	// can be up to a second earlier than the pass that wrote it: with a grace of one second, the
+	// next pass, a moment later, could already delete the folder.
 	shortGrace := func() {
 		previous := foundModelGracePeriod
-		foundModelGracePeriod = time.Second
+		foundModelGracePeriod = 2 * time.Second
 		DeferCleanup(func() { foundModelGracePeriod = previous })
 	}
 	found := func(ctx SpecContext) func() []string {
