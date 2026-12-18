@@ -65,6 +65,8 @@ const (
 	ROCmBackend    = constants.BackendROCm
 	HIPBackend     = constants.BackendHIP
 	UnknownBackend = "UnknownBackend"
+	// unknownArch is the architecture of a cache that nothing names one for.
+	unknownArch = "unknown"
 
 	// torchAOTCompileDirName is the extra directory vLLM introduces above
 	// the per-model hash dir when VLLM_USE_AOT_COMPILE is enabled.
@@ -82,7 +84,9 @@ type VLLMCache struct {
 	tmpPath     string
 	count       int
 	tritonCache *TritonCache
-	allMetadata []VLLMCacheMetadata
+	// compiledKernels are the Triton kernels anywhere in the cache, whose metadata names their target.
+	compiledKernels []TritonCacheMetadata
+	allMetadata     []VLLMCacheMetadata
 }
 
 type VLLMCacheMetadata struct {
@@ -261,12 +265,16 @@ func DetectVLLMCache(cacheDir string) *VLLMCache {
 	}
 
 	if found {
-		return &VLLMCache{
+		vllmCache := &VLLMCache{
 			rootPath:    cacheDir,
 			tritonCache: tc,
 			count:       count,
 			allMetadata: metadata,
 		}
+		if kernels := DetectTritonCache(torchCompileCachePath); kernels != nil {
+			vllmCache.compiledKernels = kernels.allMetadata
+		}
+		return vllmCache
 	}
 	return nil
 }
@@ -563,7 +571,7 @@ func (v *VLLMCache) Summary() string {
 
 	if hasBinaryCache {
 		logging.Debugf("Building VLLM summary from binary cache metadata")
-		summary, err = buildBinaryCacheSummary(v.allMetadata)
+		summary, err = buildBinaryCacheSummary(v.allMetadata, v.compiledKernels)
 		if err != nil {
 			logging.WithError(err).Error("failed to build binary cache summary")
 			return ""
@@ -673,14 +681,21 @@ func detectActualGPUInfo() (backend, arch string, warpSize, ptxVersion int) {
 	return detectedBackend, gpuInfo.Arch, detectedWarpSize, gpuInfo.PTXVersion
 }
 
-// buildBinaryCacheSummary builds a summary from binary cache metadata
-func buildBinaryCacheSummary(metadata []VLLMCacheMetadata) (*Summary, error) {
+// buildBinaryCacheSummary builds a summary from binary cache metadata. The target is the GPU of the
+// system that mcv runs on or, without one, the target of the Triton kernels in the cache: a capture
+// container has no GPU, and the kernels' metadata names what they were compiled for. Without either,
+// the architecture is unknown.
+func buildBinaryCacheSummary(metadata []VLLMCacheMetadata, kernels []TritonCacheMetadata) (*Summary, error) {
 	targetMap := make(map[string]SummaryTargetInfo)
 
 	// Detect actual GPU from the system once (not per metadata entry)
 	// NOTE: We detect the actual system GPU rather than trusting VLLM_TARGET_DEVICE
 	// because caches may be copied from other systems
 	detectedBackend, detectedArch, detectedWarpSize, detectedPTX := detectActualGPUInfo()
+	var kernelTargets []SummaryTargetInfo
+	if detectedBackend == UnknownBackend {
+		kernelTargets = compiledKernelTargets(kernels)
+	}
 
 	for _, meta := range metadata {
 		if meta.CacheFormat != BinaryCacheFormat {
@@ -689,102 +704,36 @@ func buildBinaryCacheSummary(metadata []VLLMCacheMetadata) (*Summary, error) {
 
 		for i := range meta.BinaryCacheEntries {
 			binaryCache := &meta.BinaryCacheEntries[i]
+			targets := kernelTargets
+			if len(targets) == 0 {
+				targets = []SummaryTargetInfo{binaryCacheTarget(binaryCache, detectedBackend, detectedArch, detectedWarpSize, detectedPTX)}
+			}
 
-			// Use detected GPU info from actual system
-			backend := detectedBackend
-			arch := detectedArch
-			warpSize := detectedWarpSize
-			ptxVersion := detectedPTX
-
-			// Extract toolkit versions from cache environment for reference
-			cudaVersion := ""
-			rocmVersion := ""
-
-			// Handle special cases where no GPU is detected
-			if backend == UnknownBackend {
-				logging.Warn("Could not detect GPU on system, using cache metadata as fallback")
-				// Fallback to cache metadata if GPU detection failed
-				backend = binaryCache.TargetDevice
-				if backend == "" {
-					backend = CUDABackend // Default if not specified
-				}
-
-				// Also try to extract arch from cache metadata environment
-				if archEnv, ok := binaryCache.Env["VLLM_PAGED_ATTN_ARCH"]; ok {
-					if archStr, ok := archEnv.(string); ok && archStr != "" {
-						arch = archStr
-						logging.Debugf("Using arch from cache env VLLM_PAGED_ATTN_ARCH: %s", arch)
-					}
-				}
-
-				// If arch is still unknown, set a default based on backend
-				if arch == UnknownBackend || arch == "" {
-					switch backend {
-					case CUDABackend:
-						arch = "75" // Default to sm_75 (Turing/T4) for CUDA
-						logging.Debugf("Using default CUDA arch: %s", arch)
-					case ROCmBackend, HIPBackend:
-						arch = "gfx908" // Default to gfx908 (MI100) for AMD
-						logging.Debugf("Using default ROCm arch: %s", arch)
-					default:
-						arch = "unknown"
-					}
-				}
-
-				// Set default warp sizes
-				switch backend {
-				case ROCmBackend, HIPBackend:
-					warpSize = 64
+			for _, target := range targets {
+				// Extract toolkit version info from environment
+				rocmVersion := ""
+				switch target.Backend {
 				case CUDABackend:
-					warpSize = 32
-				case "tpu":
-					warpSize = 128
-				case "cpu":
-					warpSize = 1
-				}
-			}
-
-			// For vLLM binary cache, CUDA uses sm_ prefix (e.g., sm_75)
-			// AMD/ROCm already has gfx prefix (e.g., gfx1151)
-			// Apply sm_ prefix AFTER fallback logic so arch is properly set
-			if backend == CUDABackend && !strings.HasPrefix(arch, "sm_") {
-				arch = "sm_" + arch
-			}
-
-			// Extract toolkit version info from environment
-			switch backend {
-			case CUDABackend:
-				if cudaVer, ok := binaryCache.Env["VLLM_MAIN_CUDA_VERSION"]; ok {
-					if ver, ok := cudaVer.(string); ok {
-						cudaVersion = ver
-						logging.Debugf("CUDA toolkit version from cache: %s", cudaVersion)
+					if cudaVer, ok := binaryCache.Env["VLLM_MAIN_CUDA_VERSION"]; ok {
+						if ver, ok := cudaVer.(string); ok {
+							target.CUDAVersion = ver
+							logging.Debugf("CUDA toolkit version from cache: %s", ver)
+						}
+					}
+				case ROCmBackend, HIPBackend:
+					if rocmVer, ok := binaryCache.Env["ROCM_VERSION"]; ok {
+						if ver, ok := rocmVer.(string); ok {
+							rocmVersion = ver
+							logging.Debugf("ROCm version from cache: %s", rocmVersion)
+						}
 					}
 				}
-			case ROCmBackend, HIPBackend:
-				if rocmVer, ok := binaryCache.Env["ROCM_VERSION"]; ok {
-					if ver, ok := rocmVer.(string); ok {
-						rocmVersion = ver
-						logging.Debugf("ROCm version from cache: %s", rocmVersion)
-					}
-				}
-			}
 
-			// Create unique key including version info for better cache matching
-			key := fmt.Sprintf("%s-%s-%d-%s-%s", backend, arch, warpSize, cudaVersion, rocmVersion)
-			if _, exists := targetMap[key]; !exists {
-				targetInfo := SummaryTargetInfo{
-					Backend:  backend,
-					Arch:     arch,
-					WarpSize: warpSize,
+				// Create unique key including version info for better cache matching
+				key := fmt.Sprintf("%s-%s-%d-%s-%s", target.Backend, target.Arch, target.WarpSize, target.CUDAVersion, rocmVersion)
+				if _, exists := targetMap[key]; !exists {
+					targetMap[key] = target
 				}
-				// Add version info if available
-				if ptxVersion > 0 {
-					targetInfo.PTXVersion = ptxVersion
-				}
-				if cudaVersion != "" {
-					targetInfo.CUDAVersion = cudaVersion
-				}
-				targetMap[key] = targetInfo
 			}
 		}
 	}
@@ -799,6 +748,72 @@ func buildBinaryCacheSummary(metadata []VLLMCacheMetadata) (*Summary, error) {
 	}
 
 	return &Summary{Targets: targets}, nil
+}
+
+// binaryCacheTarget is the target of a binary cache entry: the detected GPU or, without one, what the
+// entry's environment says. An architecture that nothing names stays unknown.
+func binaryCacheTarget(binaryCache *BinaryCacheMetadata, backend, arch string, warpSize, ptxVersion int) SummaryTargetInfo {
+	if backend == UnknownBackend {
+		logging.Warn("Could not detect a GPU on the system or Triton kernels in the cache, using cache metadata as fallback")
+		backend = binaryCache.TargetDevice
+		if backend == "" {
+			backend = CUDABackend // Default if not specified
+		}
+
+		arch = unknownArch
+		if archEnv, ok := binaryCache.Env["VLLM_PAGED_ATTN_ARCH"]; ok {
+			if archStr, ok := archEnv.(string); ok && archStr != "" {
+				arch = archStr
+				logging.Debugf("Using arch from cache env VLLM_PAGED_ATTN_ARCH: %s", arch)
+			}
+		}
+
+		// Set default warp sizes
+		switch backend {
+		case ROCmBackend, HIPBackend:
+			warpSize = 64
+		case CUDABackend:
+			warpSize = 32
+		case "tpu":
+			warpSize = 128
+		case "cpu":
+			warpSize = 1
+		}
+	}
+	return SummaryTargetInfo{Backend: backend, Arch: cudaArch(backend, arch), WarpSize: warpSize, PTXVersion: ptxVersion}
+}
+
+// compiledKernelTargets returns the targets that the Triton kernels of a cache were compiled for, as
+// their metadata names them.
+func compiledKernelTargets(kernels []TritonCacheMetadata) []SummaryTargetInfo {
+	var targets []SummaryTargetInfo
+	seen := map[SummaryTargetInfo]bool{}
+	for _, kernel := range kernels {
+		arch := ConvertArchToString(kernel.Arch)
+		if kernel.Backend == "" || arch == "" {
+			continue
+		}
+		target := SummaryTargetInfo{
+			Backend:    kernel.Backend,
+			Arch:       cudaArch(kernel.Backend, arch),
+			WarpSize:   kernel.WarpSize,
+			PTXVersion: kernel.PtxVersion,
+		}
+		if !seen[target] {
+			seen[target] = true
+			targets = append(targets, target)
+		}
+	}
+	return targets
+}
+
+// cudaArch gives a CUDA architecture the sm_ prefix of vLLM binary caches (e.g., sm_75). AMD/ROCm
+// architectures already have their gfx prefix (e.g., gfx1151), and an unknown one gets none.
+func cudaArch(backend, arch string) string {
+	if backend == CUDABackend && arch != unknownArch && !strings.HasPrefix(arch, "sm_") {
+		return "sm_" + arch
+	}
+	return arch
 }
 
 func (v *VLLMCache) Labels() map[string]string {

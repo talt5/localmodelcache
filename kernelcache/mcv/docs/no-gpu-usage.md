@@ -16,10 +16,14 @@ When `--no-gpu` is used, MCV:
 2. **Extracts GPU information from cache metadata** (stored in cache files by vLLM/Triton)
 3. **Skips preflight compatibility checks** (no hardware to compare against)
 
-The cache already contains all necessary GPU information:
+The cache holds the GPU information:
+- the target that Triton records for each compiled kernel (backend, architecture, warp size)
 - `VLLM_TARGET_DEVICE` (cuda/rocm)
-- `VLLM_PAGED_ATTN_ARCH` (sm_75, gfx1100, etc.)
+- `VLLM_PAGED_ATTN_ARCH` (sm_75, gfx1100, etc.), used when the cache has no Triton kernels
 - `VLLM_MAIN_CUDA_VERSION` / `ROCM_VERSION`
+
+When none of them names the architecture, the image's summary label says `unknown` rather than
+guessing one.
 
 ## Container Images
 
