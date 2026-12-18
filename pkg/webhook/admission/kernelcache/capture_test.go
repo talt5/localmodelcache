@@ -1,0 +1,582 @@
+/*
+Copyright 2026 The KServe Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kernelcache
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/constants"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
+	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/registryauth"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/reporter"
+)
+
+func TestBuildRuntimeIdentityFactorsIncludesSupportedRuntimeConfigFactors(t *testing.T) {
+	container := &corev1.Container{
+		Image:   "registry.example/vllm:v0.28.0",
+		Command: []string{"vllm", "--dtype", "bfloat16", "-tp", "2"},
+		Args:    []string{"--max-model-len=4096", "--enforce-eager"},
+		Env: []corev1.EnvVar{
+			{Name: "VLLM_USE_AOT_COMPILE", Value: "true"},
+			{Name: "VLLM_DISABLED_KERNELS", Value: "Marlin, ExLlama"},
+			{Name: "VLLM_CACHE_ROOT", Value: "/tmp/vllm"},
+			{Name: "VLLM_BATCH_INVARIANT", ValueFrom: &corev1.EnvVarSource{}},
+		},
+	}
+
+	identityFactors := buildRuntimeIdentityFactors(&corev1.Pod{}, container, "hf://org/model")
+	require.Equal(t, map[string]string{
+		cacheidentity.DTypeFactor:              "bfloat16",
+		cacheidentity.TensorParallelSizeFactor: "2",
+		cacheidentity.MaxModelLenFactor:        "4096",
+		cacheidentity.EnforceEagerFactor:       "true",
+		"env.VLLM_USE_AOT_COMPILE":             "true",
+		"env.VLLM_DISABLED_KERNELS":            "ExLlama,Marlin",
+	}, identityFactors.RuntimeConfigFactors)
+}
+
+// The webhook adds no container for the capture. It prepares the Pod for the one that the
+// controller adds once the runtime is ready, and writes the plan into the linker.
+func TestPrepareCapture(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		capture           *v1alpha1.KernelCacheCapture
+		registryEndpoint  string
+		wantContainerPath string
+		wantTargetImage   string
+	}{
+		{
+			name:              "uses the revision's target when there is no capture",
+			registryEndpoint:  "registry.example:5000",
+			wantContainerPath: "/cache/vllm",
+			wantTargetImage:   "registry.example:5000/test/kernel-cache-qwen:",
+		},
+		{
+			name: "uses capture overrides",
+			capture: &v1alpha1.KernelCacheCapture{
+				ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "test"},
+				Spec: v1alpha1.KernelCacheCaptureSpec{
+					SourceRef:   v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: "qwen"},
+					CachePaths:  []v1alpha1.KernelCachePath{{ContainerName: "vllm", ContainerPath: "/custom/vllm", OCIPath: "io.vllm.cache"}},
+					TargetImage: "registry.example:5000/test/custom:v1",
+				},
+			},
+			registryEndpoint:  "registry.example:5000",
+			wantContainerPath: "/custom/vllm",
+			wantTargetImage:   "registry.example:5000/test/custom:v1",
+		},
+		{
+			name: "resolves omitted capture path from runtime environment",
+			capture: &v1alpha1.KernelCacheCapture{
+				ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "test"},
+				Spec: v1alpha1.KernelCacheCaptureSpec{
+					SourceRef:  v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: "qwen"},
+					CachePaths: []v1alpha1.KernelCachePath{{ContainerName: "vllm"}},
+				},
+			},
+			registryEndpoint:  "registry.example:5000",
+			wantContainerPath: "/cache/vllm",
+			wantTargetImage:   "registry.example:5000/test/kernel-cache-qwen:",
+		},
+		{
+			name: "uses default paths when capture only sets target image",
+			capture: &v1alpha1.KernelCacheCapture{
+				ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "test"},
+				Spec: v1alpha1.KernelCacheCaptureSpec{
+					SourceRef:   v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: "qwen"},
+					TargetImage: "registry.example:5000/test/custom:v1",
+				},
+			},
+			wantContainerPath: "/cache/vllm",
+			wantTargetImage:   "registry.example:5000/test/custom:v1",
+		},
+		{
+			name: "uses default target image when capture only sets paths",
+			capture: &v1alpha1.KernelCacheCapture{
+				ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "test"},
+				Spec: v1alpha1.KernelCacheCaptureSpec{
+					SourceRef:  v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: "qwen"},
+					CachePaths: []v1alpha1.KernelCachePath{{ContainerName: "vllm", ContainerPath: "/custom/vllm", OCIPath: "io.vllm.cache"}},
+				},
+			},
+			registryEndpoint:  "registry.example:5000",
+			wantContainerPath: "/custom/vllm",
+			wantTargetImage:   "registry.example:5000/test/kernel-cache-qwen:",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			builder := fake.NewClientBuilder().WithScheme(captureTestScheme(t))
+			if tc.capture != nil {
+				builder.WithObjects(tc.capture)
+			}
+			mutator := &PodMutator{Client: builder.Build()}
+			pod := captureTestPod()
+			pod.Spec.ServiceAccountName = "runtime"
+			cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: tc.registryEndpoint}}
+			originalConfig := cfg.DeepCopy()
+			originalEnv := append([]corev1.EnvVar(nil), pod.Spec.Containers[0].Env...)
+			require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+			require.Equal(t, originalConfig, cfg)
+			require.Equal(t, originalEnv, pod.Spec.Containers[0].Env)
+			require.Equal(t, "runtime", pod.Spec.ServiceAccountName)
+			require.Len(t, pod.Spec.Containers, 1, "the Pod gets no capture container")
+			require.Empty(t, pod.Spec.EphemeralContainers)
+			require.NotContains(t, pod.Annotations, reporter.AccessSecretAnnotation)
+
+			plan := capturePlan(t, pod)
+			require.True(t, strings.HasPrefix(plan.TargetImage, tc.wantTargetImage), plan.TargetImage)
+			require.Equal(t, tc.wantContainerPath, plan.CachePaths[0].ContainerPath)
+			require.Equal(t, "io.vllm.cache", plan.CachePaths[0].OCIPath)
+			require.NotEmpty(t, plan.RuntimeInfo.ModelURIHash)
+			// The runtime writes its cache into a volume, which the capture container mounts.
+			mount := pod.Spec.Containers[0].VolumeMounts[0]
+			require.Equal(t, tc.wantContainerPath, mount.MountPath)
+			require.Equal(t, []captureconfig.Volume{{Name: mount.Name}}, plan.Volumes)
+
+			admitted := pod.DeepCopy()
+			require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+			require.Equal(t, admitted, pod, "a second run changes nothing")
+		})
+	}
+}
+
+func TestPrepareCaptureUsesReplicaSetRevisionIdentity(t *testing.T) {
+	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).Build()}
+	pod := captureTestPod()
+	pod.Namespace = "team"
+	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example:5000"}}
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+
+	require.Equal(t, "registry.example:5000/team/kernel-cache-qwen:669889f77f", capturePlan(t, pod).TargetImage)
+	for _, volume := range pod.Spec.Volumes {
+		require.NotEqual(t, "mcv-reporter-access", volume.Name)
+	}
+}
+
+// The capture container mounts the registry access, which the controller writes to a Secret of
+// the Pod. Each Pod has its own: two GPU models can capture at once.
+func TestPrepareCaptureConfiguresRegistryAccessForServiceAccountToken(t *testing.T) {
+	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).Build()}
+	cfg := &kernelcacheconfig.KernelCacheConfig{
+		MCVImage: "example/mcv:test",
+		Registry: kernelcacheconfig.KernelCacheRegistryConfig{
+			Endpoint: "registry.example:5000",
+			Auth: kernelcacheconfig.KernelCacheRegistryAuth{
+				Type:        kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken,
+				PushRoleRef: &kernelcacheconfig.KernelCacheRegistryRoleRef{Kind: "ClusterRole", Name: "registry-pusher"},
+				PullRoleRef: &kernelcacheconfig.KernelCacheRegistryRoleRef{Kind: "ClusterRole", Name: "registry-puller"},
+			},
+		},
+	}
+	secrets := make([]string, 0, 2)
+	for range 2 {
+		pod := captureTestPod()
+		require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+		secret := pod.Annotations[registryauth.AccessSecretAnnotation]
+		require.True(t, strings.HasPrefix(secret, registryauth.AccessNamePrefix), secret)
+		var registryVolume *corev1.Volume
+		for index := range pod.Spec.Volumes {
+			if pod.Spec.Volumes[index].Name == "mcv-registry-access" {
+				registryVolume = &pod.Spec.Volumes[index]
+			}
+		}
+		require.NotNil(t, registryVolume)
+		require.Equal(t, secret, registryVolume.Projected.Sources[0].Secret.Name)
+		require.True(t, *registryVolume.Projected.Sources[0].Secret.Optional, "the controller creates the Secret when the Pod captures")
+		for _, mount := range pod.Spec.Containers[0].VolumeMounts {
+			require.NotEqual(t, registryVolume.Name, mount.Name, "the runtime does not get the token")
+		}
+		secrets = append(secrets, secret)
+	}
+	require.NotEqual(t, secrets[0], secrets[1])
+}
+
+func TestPrepareCaptureSkipsPodWithoutReplicaSetRevision(t *testing.T) {
+	pod := captureTestPod()
+	delete(pod.Labels, "pod-template-hash")
+	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example:5000"}}
+	mutator := &PodMutator{Client: fake.NewClientBuilder().Build()}
+
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+	require.False(t, hasCapturePlan(pod))
+}
+
+// The capture starts when the runtime is ready. A runtime that is ready as soon as it starts has
+// compiled nothing yet. Any probe will do: the kubelet runs it.
+func TestPrepareCaptureNeedsAProbeOfTheRuntime(t *testing.T) {
+	exec := &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"true"}}}}
+	for name, test := range map[string]struct {
+		readiness, startup *corev1.Probe
+		err                string
+	}{
+		"HTTP readiness probe": {readiness: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt(8080)}}}},
+		"exec readiness probe": {readiness: exec},
+		"startup probe":        {startup: exec},
+		"no probe":             {err: `container "vllm" needs a readinessProbe`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pod := captureTestPod()
+			pod.Spec.Containers[0].ReadinessProbe, pod.Spec.Containers[0].StartupProbe = test.readiness, test.startup
+			cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example:5000"}}
+			mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).Build()}
+			err := mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil)
+			if test.err != "" {
+				require.ErrorContains(t, err, test.err)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, hasCapturePlan(pod))
+		})
+	}
+}
+
+// A cache made with a floating image fits no Pod, because no Pod can tell which image it got.
+func TestPrepareCaptureSkipsFloatingImages(t *testing.T) {
+	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).Build()}
+	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example:5000"}}
+	for _, image := range []string{"vllm/vllm-openai:latest", "vllm/vllm-openai"} {
+		pod := captureTestPod()
+		pod.Spec.Containers[0].Image = image
+		err := mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil)
+		require.ErrorContains(t, err, "names no version or digest", image)
+	}
+}
+
+func captureTestScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	return scheme
+}
+
+func captureTestPod() *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "test",
+			Labels:    map[string]string{constants.KernelCacheWorkloadLabelKey: "qwen", "pod-template-hash": "669889f77f"},
+			Annotations: map[string]string{
+				constants.KernelCacheModelURIAnnotationKey: "hf://Qwen/Qwen3-0.6B",
+			},
+		},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{
+			Name:  "vllm",
+			Image: "vllm/vllm-openai:v0.23.0",
+			Env:   []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}},
+			ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt(8080)},
+			}},
+		}}},
+	}
+}
+
+// capturePlan returns the capture plan in the Pod's linker.
+func capturePlan(t *testing.T, pod *corev1.Pod) captureconfig.Plan {
+	t.Helper()
+	plan, found, err := captureconfig.PlanOf(pod)
+	require.NoError(t, err)
+	require.True(t, found, "the Pod has no capture plan")
+	return plan
+}
+
+func hasCapturePlan(pod *corev1.Pod) bool {
+	_, found, _ := captureconfig.PlanOf(pod)
+	return found
+}
+
+func containerEnvValue(container corev1.Container, name string) string {
+	for _, env := range container.Env {
+		if env.Name == name {
+			return env.Value
+		}
+	}
+	return ""
+}
+
+func TestTerminalCaptureSkipsCaptureWithoutReadyCache(t *testing.T) {
+	capture := &v1alpha1.KernelCacheCapture{
+		ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "test"},
+		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
+			Kind: constants.KernelCacheWorkloadKind, Name: "qwen",
+		}},
+		Status: v1alpha1.KernelCacheCaptureStatus{Phase: v1alpha1.KernelCacheCapturePhaseComplete},
+	}
+	pod := captureTestPod()
+	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).WithObjects(capture).Build()}
+	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+	require.False(t, hasCapturePlan(pod))
+	require.Empty(t, pod.Spec.InitContainers)
+}
+
+func TestCaptureSkipsPodWithoutModelSource(t *testing.T) {
+	pod := captureTestPod()
+	delete(pod.Annotations, constants.KernelCacheModelURIAnnotationKey)
+	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
+	mutator := &PodMutator{Client: fake.NewClientBuilder().Build()}
+
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+	require.False(t, hasCapturePlan(pod))
+}
+
+func TestTerminalCaptureSkipsCaptureWithReadyCompatibilityCache(t *testing.T) {
+	pod := captureTestPod()
+	pod.Namespace = "team"
+	pod.Spec.Containers[0].Image = "registry.example/vllm:v0.10"
+	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	require.NoError(t, err)
+	cache := readyCache("matching", requested)
+	node := kernelCacheNode("node-a", cache, v1alpha1.KernelCacheNodePreparationStateReady)
+	capture := &v1alpha1.KernelCacheCapture{
+		ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "team"},
+		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
+			Kind: constants.KernelCacheWorkloadKind, Name: "qwen",
+		}},
+		Status: v1alpha1.KernelCacheCaptureStatus{Phase: v1alpha1.KernelCacheCapturePhaseComplete},
+	}
+	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).WithObjects(&node, &cache, capture).Build()}
+	selection, found, err := findOneSelection(t, mutator, pod, &kernelcacheconfig.KernelCacheConfig{ArtifactSecurity: kernelcacheconfig.KernelCacheArtifactSecurityConfig{Mode: "none"}})
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, kernelCacheMatchCompatibility, selection.matchType)
+
+	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+	require.False(t, hasCapturePlan(pod))
+}
+
+func TestTerminalCaptureSkipsCaptureWithReadyWorkloadCache(t *testing.T) {
+	pod := captureTestPod()
+	pod.Namespace = "team"
+	pod.Spec.Containers[0].Image = "registry.example/vllm@sha256:" + strings.Repeat("b", 64)
+	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	require.NoError(t, err)
+	cache := readyCache("matching", requested)
+	node := kernelCacheNode("node-a", cache, v1alpha1.KernelCacheNodePreparationStateReady)
+	capture := &v1alpha1.KernelCacheCapture{
+		ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "team"},
+		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
+			Kind: constants.KernelCacheWorkloadKind, Name: "qwen",
+		}},
+		Status: v1alpha1.KernelCacheCaptureStatus{Phase: v1alpha1.KernelCacheCapturePhaseComplete},
+	}
+	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).WithObjects(&node, &cache, capture).Build()}
+	selection, found, err := findOneSelection(t, mutator, pod, &kernelcacheconfig.KernelCacheConfig{ArtifactSecurity: kernelcacheconfig.KernelCacheArtifactSecurityConfig{Mode: "none"}})
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, kernelCacheMatchWorkload, selection.matchType)
+
+	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+	require.False(t, hasCapturePlan(pod))
+}
+
+func TestNonTerminalCaptureStillPreparesCapture(t *testing.T) {
+	capture := &v1alpha1.KernelCacheCapture{
+		ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "test"},
+		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
+			Kind: constants.KernelCacheWorkloadKind, Name: "qwen",
+		}},
+		Status: v1alpha1.KernelCacheCaptureStatus{Phase: v1alpha1.KernelCacheCapturePhaseCapturing},
+	}
+	pod := captureTestPod()
+	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).WithObjects(capture).Build()}
+	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+	require.True(t, hasCapturePlan(pod))
+}
+
+func TestCaptureFinished(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		phase           v1alpha1.KernelCacheCapturePhase
+		reason          string
+		conditionStatus metav1.ConditionStatus
+		generated       bool
+		hasArtifact     bool
+		wantFinished    bool
+	}{
+		{name: "complete without ready cache", phase: v1alpha1.KernelCacheCapturePhaseComplete, wantFinished: true},
+		// The next Pod captures again: the runtime of the last one may have compiled nothing yet.
+		{name: "unchanged", phase: v1alpha1.KernelCacheCapturePhaseUnchanged, generated: true},
+		{name: "unchanged user capture", phase: v1alpha1.KernelCacheCapturePhaseUnchanged, wantFinished: true},
+		{name: "failed without retry reason", phase: v1alpha1.KernelCacheCapturePhaseFailed, wantFinished: true},
+		{name: "producer gone user capture", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "ProducerGone", wantFinished: true},
+		{name: "producer gone with artifact", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "ProducerGone", generated: true, hasArtifact: true, wantFinished: true},
+		{name: "producer gone generated capture", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "ProducerGone", generated: true},
+		{name: "capture failed", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "CaptureFailed", generated: true},
+		// Kubernetes would refuse the capture container of every Pod of the revision.
+		{name: "capture refused", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "CaptureRefused", generated: true, wantFinished: true},
+		{name: "producer gone with ready condition", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "ProducerGone", conditionStatus: metav1.ConditionTrue, generated: true, wantFinished: true},
+		{name: "producer gone with unknown condition", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "ProducerGone", conditionStatus: metav1.ConditionUnknown, generated: true, wantFinished: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			capture := &v1alpha1.KernelCacheCapture{
+				Status: v1alpha1.KernelCacheCaptureStatus{Phase: test.phase},
+			}
+			if test.generated {
+				capture.Labels = map[string]string{constants.KernelCacheCaptureGeneratedLabelKey: "true"}
+			}
+			if test.hasArtifact {
+				capture.Status.Artifact = &v1alpha1.KernelCacheArtifact{}
+			}
+			if test.reason != "" {
+				conditionStatus := metav1.ConditionFalse
+				if test.conditionStatus != "" {
+					conditionStatus = test.conditionStatus
+				}
+				capture.Status.Conditions = []metav1.Condition{{
+					Type:   "Ready",
+					Status: conditionStatus,
+					Reason: test.reason,
+				}}
+			}
+			require.Equal(t, test.wantFinished, captureFinished(capture))
+		})
+	}
+	for _, phase := range []v1alpha1.KernelCacheCapturePhase{
+		"",
+		v1alpha1.KernelCacheCapturePhasePending,
+		v1alpha1.KernelCacheCapturePhaseWaitingForWorkload,
+		v1alpha1.KernelCacheCapturePhaseCapturing,
+		v1alpha1.KernelCacheCapturePhasePushing,
+	} {
+		t.Run("non-terminal-"+string(phase), func(t *testing.T) {
+			require.False(t, captureFinished(&v1alpha1.KernelCacheCapture{
+				Status: v1alpha1.KernelCacheCaptureStatus{Phase: phase},
+			}))
+		})
+	}
+}
+
+// A runtime that mounts a volume at its cache path keeps it. An ephemeral container cannot mount
+// a folder of a volume, so the plan names the folder for the controller.
+func TestCaptureMountUsesTheRuntimesMount(t *testing.T) {
+	cachePath := v1alpha1.KernelCachePath{ContainerName: "main", ContainerPath: "/cache", OCIPath: "io.vllm.cache"}
+	for name, test := range map[string]struct {
+		mount corev1.VolumeMount
+		want  captureconfig.Volume
+		err   string
+	}{
+		"volume":               {mount: corev1.VolumeMount{Name: "existing", MountPath: "/cache"}, want: captureconfig.Volume{Name: "existing"}},
+		"folder of a volume":   {mount: corev1.VolumeMount{Name: "existing", MountPath: "/cache", SubPath: "vllm"}, want: captureconfig.Volume{Name: "existing", SubPath: "vllm"}},
+		"folder by expression": {mount: corev1.VolumeMount{Name: "existing", MountPath: "/cache", SubPathExpr: "$(POD_NAME)"}, err: "subPathExpr"},
+		"read-only":            {mount: corev1.VolumeMount{Name: "existing", MountPath: "/cache", ReadOnly: true}, err: "read-only"},
+		"overlapping parent":   {mount: corev1.VolumeMount{Name: "existing", MountPath: "/"}, err: "overlaps"},
+		"mount somewhere else": {mount: corev1.VolumeMount{Name: "existing", MountPath: "/data"}, want: captureconfig.Volume{Name: "kernel-cache-runtime-0"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			podSpec := corev1.PodSpec{
+				Volumes:    []corev1.Volume{{Name: "existing", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
+				Containers: []corev1.Container{{Name: "main", VolumeMounts: []corev1.VolumeMount{test.mount}}},
+			}
+			volume, err := ensureCaptureMount(&podSpec, cachePath)
+			if test.err != "" {
+				require.ErrorContains(t, err, test.err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, test.want, volume)
+			if test.want.Name == "existing" {
+				require.Len(t, podSpec.Volumes, 1)
+				require.Len(t, podSpec.Containers[0].VolumeMounts, 1)
+			}
+		})
+	}
+}
+
+// The capture reads the mounted path, so vLLM must write there whatever HOME is.
+func TestCaptureMountPinsVLLMCacheRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		env       []corev1.EnvVar
+		cachePath v1alpha1.KernelCachePath
+		wantEnv   []corev1.EnvVar
+	}{
+		{
+			name:      "sets the default path",
+			cachePath: v1alpha1.KernelCachePath{ContainerName: "main", ContainerPath: "/var/cache/vllm", OCIPath: "io.vllm.cache"},
+			wantEnv:   []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/var/cache/vllm"}},
+		},
+		{
+			name:      "keeps the runtime's own value",
+			env:       []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}},
+			cachePath: v1alpha1.KernelCachePath{ContainerName: "main", ContainerPath: "/cache/vllm", OCIPath: "io.vllm.cache"},
+			wantEnv:   []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}},
+		},
+		{
+			name:      "leaves a Triton cache alone",
+			cachePath: v1alpha1.KernelCachePath{ContainerName: "main", ContainerPath: "/cache/triton", OCIPath: "io.triton.cache"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			podSpec := corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Env: tc.env}}}
+			_, err := ensureCaptureMount(&podSpec, tc.cachePath)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantEnv, podSpec.Containers[0].Env)
+		})
+	}
+}
+
+func TestDefaultCachePaths(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		container    corev1.Container
+		wantVLLMPath string
+	}{
+		{
+			name: "container uses environment values",
+			container: corev1.Container{
+				Name: "vllm",
+				Env: []corev1.EnvVar{
+					{Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"},
+					{Name: "TRITON_CACHE_DIR", Value: "/cache/triton"},
+				},
+			},
+			wantVLLMPath: "/cache/vllm",
+		},
+		{
+			name: "container uses fallbacks",
+			container: corev1.Container{
+				Name: "server",
+			},
+			wantVLLMPath: "/var/cache/vllm",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths, err := defaultCachePaths(&tc.container)
+			require.NoError(t, err)
+			require.Equal(t, []v1alpha1.KernelCachePath{
+				{ContainerName: tc.container.Name, ContainerPath: tc.wantVLLMPath, OCIPath: "io.vllm.cache"},
+			}, paths)
+		})
+	}
+}

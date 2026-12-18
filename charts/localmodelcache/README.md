@@ -38,13 +38,11 @@ $ helm install localmodelcache oci://ghcr.io/talt5/charts/localmodelcache --vers
 | localmodelcache.kernelcache.artifactSecurity.mode | string | `"cert"` |  |
 | localmodelcache.kernelcache.defaultMountType | string | `"oci"` |  |
 | localmodelcache.kernelcache.defaultNodeGroup | string | `""` |  |
-| localmodelcache.kernelcache.defaultSidecarInjection | bool | `true` |  |
+| localmodelcache.kernelcache.defaultSidecarInjection | bool | `true` | Whether the Pods of a Deployment that opts into the kernel cache capture the kernels of a GPU model that has no cache yet. The Deployment's `local.cache.ai/kernelcache-sidecar-injection` annotation overrides it. The name is from the capture sidecar of earlier releases. |
 | localmodelcache.kernelcache.enabled | bool | `false` |  |
 | localmodelcache.kernelcache.jobNamespace | string | `"localmodelcache-kernelcache-jobs"` |  |
 | localmodelcache.kernelcache.jobTTLSecondsAfterFinished | int | `600` |  |
-| localmodelcache.kernelcache.mcvCaptureReadinessTimeoutSeconds | int | `600` |  |
 | localmodelcache.kernelcache.mcvImage | string | `"ghcr.io/talt5/localmodelcache-mcv"` |  |
-| localmodelcache.kernelcache.mcvResources | object | `{"limits":{"cpu":"1","memory":"1Gi"},"requests":{"cpu":"100m","memory":"256Mi"}}` | Resources of the capture sidecar. A namespace with a ResourceQuota refuses Pods whose containers set none. |
 | localmodelcache.kernelcache.mcvTag | string | `""` |  |
 | localmodelcache.kernelcache.prefetchImage | string | `"registry.access.redhat.com/ubi9/ubi-minimal:latest"` |  |
 | localmodelcache.kernelcache.prefetchTag | string | `""` |  |

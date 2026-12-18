@@ -1,8 +1,9 @@
 # Reuse vLLM's compiled kernels across restarts with the kernel cache.
 #
 # The kernelcache key of the localmodelcache-config ConfigMap must set "enabled": true and
-# a registry endpoint. The first Pods of a new ReplicaSet get a capture sidecar that packages
-# the compiled caches into an OCI image. Once a KernelCache is ready, later Pods with the same
+# a registry endpoint. Once the runtime of the first Pod of a new ReplicaSet is ready, the
+# controller adds a short-lived capture container to it that packages the compiled caches into
+# an OCI image. Once a KernelCache is ready, later Pods with the same
 # runtime image, arguments and model load it on the same GPU model and skip compilation.
 apiVersion: apps/v1
 kind: Deployment
@@ -35,8 +36,7 @@ spec:
               value: /var/cache/vllm/nv
           ports:
             - containerPort: 8000
-          # Required for capture: the capture sidecar copies the cache once this answers. It must
-          # be an httpGet probe.
+          # Required for capture: the capture starts once the runtime is ready.
           readinessProbe:
             httpGet:
               path: /health

@@ -20,11 +20,11 @@ import (
 	"context"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/podconfig"
 )
 
 const (
@@ -40,8 +40,6 @@ const (
 	linkerDecisionFileEnv   = "KERNEL_CACHE_DECISION_FILE"
 	linkerDriverRootEnv     = "KERNEL_CACHE_DRIVER_ROOT"
 	linkerTerminationLogEnv = "KERNEL_CACHE_TERMINATION_LOG"
-	// sidecarDecisionFileEnv tells the capture sidecar where the linker's decision is.
-	sidecarDecisionFileEnv = "MCV_LINKER_DECISION_FILE"
 
 	// kernelCacheLinkerScript finds the GPU model of the node and links the one cache that was
 	// made for it. Each cache path is four arguments: the cache's GPU model, its namespace and
@@ -149,11 +147,6 @@ echo "kernel-cache-linker: $decision"
 for file in "${KERNEL_CACHE_DECISION_FILE:-}" "${KERNEL_CACHE_TERMINATION_LOG:-/dev/termination-log}"; do
     [ -z "$file" ] || echo "$decision" >"$file" || true
 done`
-
-	// The linker leaves its decision in a volume that it shares with the capture sidecar.
-	linkerDecisionVolumeName = "kernel-cache-decision"
-	linkerDecisionMountPath  = "/var/run/kernel-cache-decision"
-	linkerDecisionFile       = linkerDecisionMountPath + "/decision.json"
 )
 
 // newLinker returns the init container that loads the cache of the node's GPU model. The args of
@@ -165,13 +158,8 @@ func newLinker(runtime *corev1.Container, cfg *kernelcacheconfig.KernelCacheConf
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Command:         []string{"/bin/sh", "-c"},
 		Args:            []string{kernelCacheLinkerScript, kernelCacheLinkerName},
-		// A namespace with a ResourceQuota refuses Pods with a container that sets none. The
-		// linker only creates links. It asks for no GPU, so it changes nothing for the scheduler.
-		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
-			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
-		},
-		SecurityContext: injectedSecurityContext(runtime),
+		Resources:       linkerResources(runtime),
+		SecurityContext: podconfig.InjectedSecurityContext(runtime),
 	}
 	request := gpumodel.RequestOf(runtime)
 	if request.NVIDIA {
@@ -183,6 +171,29 @@ func newLinker(runtime *corev1.Container, cfg *kernelcacheconfig.KernelCacheConf
 	return linker
 }
 
+// linkerResources are the runtime's CPU, memory and ephemeral storage, and no GPU. The requests of
+// a Pod are the larger of its init containers' and the sum of its other containers', so an init
+// container that asks for what the runtime asks for changes neither them, which the scheduler and
+// ResourceQuotas count, nor the Pod's QoS class. It passes any LimitRange that the runtime passes.
+func linkerResources(runtime *corev1.Container) corev1.ResourceRequirements {
+	resources := corev1.ResourceRequirements{}
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage} {
+		if quantity, found := runtime.Resources.Requests[name]; found {
+			if resources.Requests == nil {
+				resources.Requests = corev1.ResourceList{}
+			}
+			resources.Requests[name] = quantity.DeepCopy()
+		}
+		if quantity, found := runtime.Resources.Limits[name]; found {
+			if resources.Limits == nil {
+				resources.Limits = corev1.ResourceList{}
+			}
+			resources.Limits[name] = quantity.DeepCopy()
+		}
+	}
+	return resources
+}
+
 // ensureLinker returns the Pod's linker, and adds it before the other init containers when the
 // Pod has none.
 func ensureLinker(pod *corev1.Pod, runtime *corev1.Container, cfg *kernelcacheconfig.KernelCacheConfig) *corev1.Container {
@@ -190,27 +201,6 @@ func ensureLinker(pod *corev1.Pod, runtime *corev1.Container, cfg *kernelcacheco
 		pod.Spec.InitContainers = append([]corev1.Container{newLinker(runtime, cfg)}, pod.Spec.InitContainers...)
 	}
 	return &pod.Spec.InitContainers[findContainerIndex(pod.Spec.InitContainers, kernelCacheLinkerName)]
-}
-
-// shareDecision lets the capture sidecar read what the linker decided: it captures only on a GPU
-// model that the linker knows and has no cache for.
-func shareDecision(pod *corev1.Pod, linker, sidecar *corev1.Container) error {
-	if err := addKernelCacheVolume(&pod.Spec, corev1.Volume{
-		Name:         linkerDecisionVolumeName,
-		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
-	}); err != nil {
-		return err
-	}
-	mount := corev1.VolumeMount{Name: linkerDecisionVolumeName, MountPath: linkerDecisionMountPath}
-	if err := addKernelCacheVolumeMount(linker, mount, false); err != nil {
-		return err
-	}
-	if err := addKernelCacheVolumeMount(sidecar, mount, true); err != nil {
-		return err
-	}
-	linker.Env = append(linker.Env, corev1.EnvVar{Name: linkerDecisionFileEnv, Value: linkerDecisionFile})
-	sidecar.Env = append(sidecar.Env, corev1.EnvVar{Name: sidecarDecisionFileEnv, Value: linkerDecisionFile})
-	return nil
 }
 
 // setLinkerUser names a user for the linker of a Pod that must run as non-root when neither the
@@ -225,7 +215,7 @@ func (m *PodMutator) setLinkerUser(ctx context.Context, pod *corev1.Pod) error {
 	if err != nil {
 		return err
 	}
-	if user, nonRoot := runtimeUser(pod, runtime); user != nil || !nonRoot || m.assignsUserIDs(ctx, pod.Namespace) {
+	if user, nonRoot := podconfig.RuntimeUser(pod, runtime); user != nil || !nonRoot || m.assignsUserIDs(ctx, pod.Namespace) {
 		return nil
 	}
 	linker := &pod.Spec.InitContainers[index]

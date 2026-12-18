@@ -29,6 +29,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	logging "github.com/sirupsen/logrus"
 )
@@ -72,6 +73,10 @@ type File struct {
 type RootOptions struct {
 	Source              string
 	ExcludedDirectories []string
+	// ChangedBefore, when set, records the root as it was at that time, as far as it is still
+	// there: the files whose last change came before it, and their folders. A runtime cannot set
+	// the change time (ctime) of a file back, as it can its modification time.
+	ChangedBefore time.Time
 }
 
 // Delta contains changed cache entries and the directories required in an OCI layer.
@@ -153,6 +158,18 @@ func CaptureRoots(roots []RootOptions) (*Document, error) {
 				directories = append(directories, relative)
 				return nil
 			}
+			if !options.ChangedBefore.IsZero() {
+				info, err := entry.Info()
+				if errors.Is(err, fs.ErrNotExist) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if !changedAt(info).Before(options.ChangedBefore) {
+					return nil
+				}
+			}
 			file, err := fileState(rootFS, relative)
 			switch {
 			case errors.Is(err, fs.ErrPermission):
@@ -171,6 +188,11 @@ func CaptureRoots(roots []RootOptions) (*Document, error) {
 		closeErr := rootFS.Close()
 		if err := errors.Join(walkErr, closeErr); err != nil {
 			return nil, fmt.Errorf("walk snapshot root %s: %w", root, err)
+		}
+		if !options.ChangedBefore.IsZero() {
+			// A folder's own change time moves with every file added to it, so only its older
+			// files tell that it was there.
+			directories = parentDirectories(files)
 		}
 		sort.Strings(directories)
 		sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
@@ -511,4 +533,20 @@ func pathDepth(path string) int {
 		}
 	}
 	return depth
+}
+
+// parentDirectories returns the folders that hold the files, with their parents.
+func parentDirectories(files []File) []string {
+	seen := map[string]struct{}{}
+	directories := []string{}
+	for _, file := range files {
+		for directory := filepath.ToSlash(filepath.Dir(file.Path)); directory != "." && directory != "/"; directory = filepath.ToSlash(filepath.Dir(directory)) {
+			if _, found := seen[directory]; found {
+				break
+			}
+			seen[directory] = struct{}{}
+			directories = append(directories, directory)
+		}
+	}
+	return directories
 }

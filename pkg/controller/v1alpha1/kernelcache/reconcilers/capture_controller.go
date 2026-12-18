@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -45,7 +46,6 @@ import (
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registryauth"
-	"github.com/talt5/localmodelcache/pkg/kernelcache/reporter"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
 
@@ -75,43 +75,11 @@ func (r *KernelCacheCaptureControllerReconciler) Reconcile(ctx context.Context, 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	capturePod := &corev1.Pod{}
-	isCapturePod := false
-	gpuModel := ""
-	var deployment *appsv1.Deployment
-	var capture *v1alpha1.KernelCacheCapture
-	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: req.Name}, capturePod); err == nil {
-		if capturePod.DeletionTimestamp != nil {
-			return ctrl.Result{}, nil
-		}
-		_, found, configErr := captureConfigFromPod(capturePod)
-		if configErr != nil {
-			return ctrl.Result{}, configErr
-		}
-		if found {
-			decision, _ := gpumodel.DecisionOf(capturePod)
-			if decision == nil || !decision.Identified || decision.KernelCache != "" {
-				// The linker has not finished, and its result brings the Pod back. Or the Pod
-				// has nothing to capture: it loaded a cache, or nobody knows for which GPU model
-				// its kernels are.
-				return ctrl.Result{}, nil
-			}
-			gpuModel = decision.GPUModel
-			deployment, err = workload.ResolveDeployment(ctx, r.Reader, capturePod)
-			if apierrors.IsNotFound(err) {
-				return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
-			}
-			if err != nil {
-				return ctrl.Result{}, err
-			}
-			if deployment == nil {
-				return ctrl.Result{}, nil
-			}
-			isCapturePod = true
-		}
-	} else if !apierrors.IsNotFound(err) {
-		return ctrl.Result{}, err
+	capturePod, plan, gpuModel, deployment, result, err := r.capturePodFor(ctx, req)
+	if err != nil || result.RequeueAfter > 0 {
+		return result, err
 	}
+	isCapturePod := capturePod != nil
 	captureEnabled := cfg.Enabled
 	if captureEnabled {
 		if !isCapturePod {
@@ -127,107 +95,222 @@ func (r *KernelCacheCaptureControllerReconciler) Reconcile(ctx context.Context, 
 				return ctrl.Result{}, err
 			}
 		}
-		bindings := map[string]string{
-			reporter.TokenRequesterRole: reporter.TokenRequesterManagedLabel,
-		}
-		for name, managedLabel := range bindings {
-			binding := &rbacv1.RoleBinding{}
-			if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, binding); err != nil {
-				if apierrors.IsNotFound(err) {
-					continue
-				}
-				return ctrl.Result{}, err
-			}
-			if binding.Labels[managedLabel] == "true" {
-				if err := r.Delete(ctx, binding, client.Preconditions{UID: &binding.UID, ResourceVersion: &binding.ResourceVersion}); client.IgnoreNotFound(err) != nil {
-					return ctrl.Result{}, err
-				}
-			}
-		}
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.cleanupTokenRequesterBinding(ctx, ns)
 	}
 	if cfg.Registry.Auth.Type == kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken {
 		if err := r.ensureControllerRegistryBindings(ctx, ns, cfg.Registry); err != nil {
 			return ctrl.Result{}, err
 		}
-	} else if err := r.cleanupControllerRegistryBindings(ctx, ns); err != nil {
+	} else {
+		if err := r.cleanupControllerRegistryBindings(ctx, ns); err != nil {
+			return ctrl.Result{}, err
+		}
+		// Only registry tokens need it, since the capture container reports nothing itself.
+		if err := r.cleanupTokenRequesterBinding(ctx, ns); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if !isCapturePod {
+		return ctrl.Result{}, nil
+	}
+	return r.reconcileCapturePod(ctx, capturePod, plan, deployment, cfg, gpuModel)
+}
+
+// capturePodFor returns the Pod of a request when it is a Pod that can capture: the webhook gave
+// it a capture plan, and its linker found its GPU model and loaded no cache.
+func (r *KernelCacheCaptureControllerReconciler) capturePodFor(ctx context.Context, req ctrl.Request) (*corev1.Pod, captureconfig.Plan, string, *appsv1.Deployment, ctrl.Result, error) {
+	pod := &corev1.Pod{}
+	if err := r.Reader.Get(ctx, req.NamespacedName, pod); err != nil {
+		return nil, captureconfig.Plan{}, "", nil, ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		return nil, captureconfig.Plan{}, "", nil, ctrl.Result{}, nil
+	}
+	plan, found, err := captureconfig.PlanOf(pod)
+	if err != nil || !found {
+		return nil, captureconfig.Plan{}, "", nil, ctrl.Result{}, err
+	}
+	decision, _ := gpumodel.DecisionOf(pod)
+	if decision == nil || !decision.Identified || decision.KernelCache != "" {
+		// The linker has not finished, and its result brings the Pod back. Or the Pod has
+		// nothing to capture: it loaded a cache, or nobody knows for which GPU model its kernels
+		// are.
+		return nil, captureconfig.Plan{}, "", nil, ctrl.Result{}, nil
+	}
+	deployment, err := workload.ResolveDeployment(ctx, r.Reader, pod)
+	if apierrors.IsNotFound(err) {
+		return nil, captureconfig.Plan{}, "", nil, ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	}
+	if err != nil || deployment == nil {
+		return nil, captureconfig.Plan{}, "", nil, ctrl.Result{}, err
+	}
+	return pod, plan, decision.GPUModel, deployment, ctrl.Result{}, nil
+}
+
+// reconcileCapturePod lets a Pod capture the kernels of its GPU model. The first Pod whose runtime
+// is ready claims the capture. The controller then adds the capture container to it and records
+// its result. Another Pod takes over when that capture fails.
+func (r *KernelCacheCaptureControllerReconciler) reconcileCapturePod(
+	ctx context.Context,
+	pod *corev1.Pod,
+	plan captureconfig.Plan,
+	deployment *appsv1.Deployment,
+	cfg *kernelcacheconfig.KernelCacheConfig,
+	gpuModel string,
+) (ctrl.Result, error) {
+	captureName, err := r.ensureCaptureForPod(ctx, pod, deployment, cfg, plan, gpuModel)
+	if err != nil || captureName == "" {
 		return ctrl.Result{}, err
 	}
-	if isCapturePod {
-		captureName, err := r.ensureCaptureForPod(ctx, capturePod, deployment, cfg, gpuModel)
+	capture := &v1alpha1.KernelCacheCapture{}
+	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: captureName}, capture); err != nil {
+		return ctrl.Result{}, err
+	}
+	if session := capture.Status.ActiveSession; session != nil && session.PodName == pod.Name && !isTerminalCapture(capture) {
+		return r.followCapture(ctx, pod, plan, capture, cfg)
+	}
+	if !mayCapture(capture, pod) {
+		return ctrl.Result{}, nil
+	}
+	if !runtimeReady(pod, plan.CachePaths[0].ContainerName) {
+		// The update that makes the runtime ready brings the Pod back.
+		return ctrl.Result{}, nil
+	}
+	if session := capture.Status.ActiveSession; session != nil && !isTerminalCapture(capture) {
+		// Another Pod captures. This one takes over if that capture fails.
+		return ctrl.Result{RequeueAfter: captureCheckInterval}, nil
+	}
+	claimed, err := claimCapture(ctx, r.Client, r.Reader, client.ObjectKeyFromObject(capture), pod)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if claimed == nil {
+		return ctrl.Result{RequeueAfter: captureCheckInterval}, nil
+	}
+	return r.followCapture(ctx, pod, plan, claimed, cfg)
+}
+
+// mayCapture reports whether the Pod may capture: it has not captured yet, and the capture has no
+// result yet, or its last session failed or found nothing new in another Pod. A Pod captures once,
+// so that the Pods of a revision whose captures fail or find nothing do not take turns.
+func mayCapture(capture *v1alpha1.KernelCacheCapture, pod *corev1.Pod) bool {
+	if hasCaptureContainer(pod) {
+		return false
+	}
+	if !isTerminalCapture(capture) {
+		return true
+	}
+	return isReopenableCapture(capture) && failedCapturePod(capture) != pod.Name
+}
+
+// followCapture starts the capture container of the Pod's session, keeps its registry token
+// fresh, and records its result once it ended.
+func (r *KernelCacheCaptureControllerReconciler) followCapture(
+	ctx context.Context,
+	pod *corev1.Pod,
+	plan captureconfig.Plan,
+	capture *v1alpha1.KernelCacheCapture,
+	cfg *kernelcacheconfig.KernelCacheConfig,
+) (ctrl.Result, error) {
+	session := capture.Status.ActiveSession
+	startedAt, found := sessionStart(capture)
+	if !found {
+		// A session of an earlier release, which its sidecar reports.
+		return ctrl.Result{}, nil
+	}
+	name := captureContainerName(session.ID)
+	if !hasEphemeralContainer(pod, name) {
+		container, err := captureContainer(pod, plan, capture, session.ID, cfg)
 		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if captureName == "" {
-			return ctrl.Result{}, nil
-		}
-		capture = &v1alpha1.KernelCacheCapture{}
-		if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: captureName}, capture); err != nil {
-			return ctrl.Result{}, err
-		}
-		if isTerminalCapture(capture) {
-			if !isReopenableCapture(capture) || failedCapturePod(capture) == capturePod.Name {
-				return ctrl.Result{}, nil
-			}
-			reopened, reopenErr := reopenCapture(ctx, r.Client, r.Reader, client.ObjectKeyFromObject(capture))
-			if reopenErr != nil {
-				return ctrl.Result{}, reopenErr
-			}
-			if reopened == nil {
-				return ctrl.Result{}, nil
-			}
-			capture = reopened
-		}
-		// Reporter credentials use TokenRequest even when registry publishing
-		// authentication is disabled. Ensure the static binding exists before
-		// issuing the first reporter token.
-		if err := r.ensureTokenRequesterBinding(ctx, ns); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.ensureReporterIdentityForCapture(ctx, capture); err != nil {
-			return ctrl.Result{}, err
-		}
-		if r.Clientset == nil {
-			return ctrl.Result{}, errors.New("kernelcache reporter access requires a Kubernetes clientset")
-		}
-		_, issueErr := (&reporter.Credentials{Client: r.Clientset}).IssueForCapture(ctx, capturePod, reporter.Target{
-			CaptureName: capture.Name,
-			TargetImage: capture.Spec.TargetImage,
-		})
-		if issueErr != nil {
-			if apierrors.IsNotFound(issueErr) || apierrors.IsGone(issueErr) {
-				return ctrl.Result{}, nil
-			}
-			return ctrl.Result{RequeueAfter: 10 * time.Second}, fmt.Errorf("issue capture reporter access: %w", issueErr)
+			return ctrl.Result{}, r.recordCaptureResult(ctx, capture, plan, failedCaptureResult(fmt.Sprintf("cannot capture in Pod %s: %s", pod.Name, err)))
 		}
 		if cfg.Registry.Auth.Type == kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken {
-			if err := r.ensurePusherIdentityForCapture(ctx, capture, cfg.Registry); err != nil {
-				return ctrl.Result{}, err
-			}
-			if _, err := (&registryauth.Credentials{Client: r.Clientset}).IssueForCapture(ctx, capturePod, capture.Name, cfg.Registry); err != nil {
-				if apierrors.IsNotFound(err) || apierrors.IsGone(err) {
-					return ctrl.Result{}, nil
-				}
-				return ctrl.Result{RequeueAfter: 10 * time.Second}, fmt.Errorf("issue capture registry access: %w", err)
+			if result, err := r.issueRegistryAccess(ctx, pod, capture, cfg); err != nil || result.RequeueAfter > 0 {
+				return result, err
 			}
 		}
+		updated := pod.DeepCopy()
+		updated.Spec.EphemeralContainers = append(updated.Spec.EphemeralContainers, container)
+		if err := r.SubResource("ephemeralcontainers").Update(ctx, updated); err != nil {
+			if apierrors.IsNotFound(err) {
+				return ctrl.Result{}, nil
+			}
+			if apierrors.IsConflict(err) {
+				// The kubelet changed the Pod's status since the cache saw it, as it often does
+				// just after the Pod became ready. The update carries the version that was read,
+				// so it never adds a container to a Pod that the cache does not show.
+				return ctrl.Result{RequeueAfter: conflictRetryInterval}, nil
+			}
+			if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
+				// The platform refuses the container, such as by its security policy, and would
+				// refuse it in every Pod of the revision.
+				result := failedCaptureResult(fmt.Sprintf("Kubernetes refused the capture container in Pod %s: %s", pod.Name, err))
+				result[runtimeResultReasonKey] = kernelcacheutil.KernelCacheCaptureReasonRefused
+				return ctrl.Result{}, r.recordCaptureResult(ctx, capture, plan, result)
+			}
+			return ctrl.Result{}, err
+		}
+		ctrl.LoggerFrom(ctx).Info("Started the kernel cache capture", "pod", pod.Name, "capture", capture.Name, "container", name)
+		return ctrl.Result{RequeueAfter: captureCheckInterval}, nil
 	}
-	if isCapturePod {
-		return ctrl.Result{RequeueAfter: time.Minute}, nil
+	if result, done := captureContainerResult(pod, session.ID, startedAt, time.Now()); done {
+		return ctrl.Result{}, r.recordCaptureResult(ctx, capture, plan, result)
+	}
+	if cfg.Registry.Auth.Type == kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken {
+		if result, err := r.issueRegistryAccess(ctx, pod, capture, cfg); err != nil || result.RequeueAfter > 0 {
+			return result, err
+		}
+	}
+	return ctrl.Result{RequeueAfter: captureCheckInterval}, nil
+}
+
+// issueRegistryAccess creates or renews the Secret that gives the Pod's capture container its
+// registry token. The kubelet updates the Pod's registry access volume from it.
+func (r *KernelCacheCaptureControllerReconciler) issueRegistryAccess(ctx context.Context, pod *corev1.Pod, capture *v1alpha1.KernelCacheCapture, cfg *kernelcacheconfig.KernelCacheConfig) (ctrl.Result, error) {
+	if r.Clientset == nil {
+		return ctrl.Result{}, errors.New("kernelcache registry access requires a Kubernetes clientset")
+	}
+	if err := r.ensureTokenRequesterBinding(ctx, pod.Namespace); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.ensurePusherIdentityForCapture(ctx, capture, cfg.Registry); err != nil {
+		return ctrl.Result{}, err
+	}
+	if _, err := (&registryauth.Credentials{Client: r.Clientset}).IssueForCapture(ctx, pod, capture.Name, cfg.Registry); err != nil {
+		if apierrors.IsNotFound(err) || apierrors.IsGone(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, fmt.Errorf("issue capture registry access: %w", err)
 	}
 	return ctrl.Result{}, nil
 }
 
+// recordCaptureResult records the result of the capture's session. The capture reconciler
+// completes the capture from it.
+func (r *KernelCacheCaptureControllerReconciler) recordCaptureResult(ctx context.Context, capture *v1alpha1.KernelCacheCapture, plan captureconfig.Plan, result map[string]string) error {
+	session := *capture.Status.ActiveSession
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &v1alpha1.KernelCacheCapture{}
+		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(capture), current); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		active := current.Status.ActiveSession
+		if active == nil || active.ID != session.ID || isTerminalCapture(current) ||
+			current.Status.RuntimeResult[runtimeResultStateKey] != runtimeResultCapturingState {
+			return nil
+		}
+		status, err := captureResultStatus(result, plan, active, current.Status.RuntimeResult[runtimeResultStartedAtKey])
+		if err != nil {
+			return err
+		}
+		current.Status.RuntimeResult = status
+		return r.Status().Update(ctx, current)
+	})
+}
+
 // ensureCaptureForPod returns the name of the capture for the Pod's revision and GPU model, and
 // creates it when there is none. It returns no name when the Pod cannot capture.
-func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context.Context, pod *corev1.Pod, deployment *appsv1.Deployment, cfg *kernelcacheconfig.KernelCacheConfig, gpuModel string) (string, error) {
-	captureConfig, found, err := captureConfigFromPod(pod)
-	if err != nil {
-		return "", err
-	}
-	if !found || captureConfig.Capture.Name == "" {
-		return "", nil
-	}
+func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context.Context, pod *corev1.Pod, deployment *appsv1.Deployment, cfg *kernelcacheconfig.KernelCacheConfig, plan captureconfig.Plan, gpuModel string) (string, error) {
 	if deployment == nil {
 		return "", errors.New("capture Pod has no resolved Deployment")
 	}
@@ -253,10 +336,6 @@ func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context
 	// not need and should not hold.
 	blockOwnerDeletion := false
 	ownerRef.BlockOwnerDeletion = &blockOwnerDeletion
-	// The webhook did not know the GPU model.
-	if captureConfig.Capture.Name != constants.KernelCacheCaptureRevisionName(deployment.Name, revisionID, "") {
-		return "", errors.New("capture Pod capture name does not match resolved workload revision")
-	}
 	name := constants.KernelCacheCaptureRevisionName(deployment.Name, revisionID, gpuModel)
 	if name == "" {
 		return "", nil
@@ -275,7 +354,7 @@ func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context
 	if !apierrors.IsNotFound(getErr) {
 		return "", getErr
 	}
-	cachePaths := append([]v1alpha1.KernelCachePath(nil), captureConfig.CachePaths...)
+	cachePaths := append([]v1alpha1.KernelCachePath(nil), plan.CachePaths...)
 	for index := range cachePaths {
 		ociPath, resolveErr := kernelcacheutil.ResolveOCIPath(cachePaths[index].OCIPath)
 		if resolveErr != nil {
@@ -296,7 +375,7 @@ func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context
 		Spec: v1alpha1.KernelCacheCaptureSpec{
 			SourceRef:   v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: deployment.Name},
 			GPUModel:    gpuModel,
-			TargetImage: constants.KernelCacheGPUTargetImage(captureConfig.TargetImage, gpuModel),
+			TargetImage: constants.KernelCacheGPUTargetImage(plan.TargetImage, gpuModel),
 			CachePaths:  cachePaths,
 		},
 	}
@@ -349,28 +428,6 @@ func (r *KernelCacheCaptureControllerReconciler) existingCaptureFits(ctx context
 	return false, nil
 }
 
-func captureConfigFromPod(pod *corev1.Pod) (captureconfig.CaptureConfig, bool, error) {
-	for _, container := range pod.Spec.Containers {
-		if container.Name != "mcv" {
-			continue
-		}
-		envs := make(map[string]string, len(container.Env))
-		for _, env := range container.Env {
-			envs[env.Name] = env.Value
-		}
-		value := envs[captureconfig.CaptureConfigEnv]
-		if value == "" {
-			return captureconfig.CaptureConfig{}, false, nil
-		}
-		config, err := captureconfig.ParseCaptureConfig(value)
-		if err != nil {
-			return captureconfig.CaptureConfig{}, true, err
-		}
-		return config, true, nil
-	}
-	return captureconfig.CaptureConfig{}, false, nil
-}
-
 func captureSourceMatches(capture *v1alpha1.KernelCacheCapture, deployment *appsv1.Deployment) bool {
 	if capture == nil || deployment == nil {
 		return false
@@ -389,61 +446,6 @@ func captureOwnerMatches(capture *v1alpha1.KernelCacheCapture, expected *metav1.
 	return owner != nil && owner.UID == expected.UID && owner.Kind == expected.Kind && owner.APIVersion == expected.APIVersion && owner.Name == expected.Name
 }
 
-func (r *KernelCacheCaptureControllerReconciler) ensureReporterIdentityForCapture(ctx context.Context, capture *v1alpha1.KernelCacheCapture) error {
-	namespace := capture.Namespace
-	serviceAccountName := reporter.ServiceAccountName(capture.Name)
-	owner := captureOwnerReference(capture)
-	if err := r.ensureManagedServiceAccountWithOwner(ctx, namespace, serviceAccountName, reporter.ManagedLabel, owner); err != nil {
-		return err
-	}
-	roleName := reporter.RoleName(capture.Name)
-	desiredRole := &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{Name: roleName, Namespace: namespace, Labels: map[string]string{reporter.ManagedLabel: "true"}, OwnerReferences: []metav1.OwnerReference{*owner}},
-		Rules: []rbacv1.PolicyRule{
-			{APIGroups: []string{"local.cache.ai"}, Resources: []string{"kernelcachecaptures"}, ResourceNames: []string{capture.Name}, Verbs: []string{"get"}},
-			{APIGroups: []string{"local.cache.ai"}, Resources: []string{"kernelcachecaptures/status"}, ResourceNames: []string{capture.Name}, Verbs: []string{"get", "update"}},
-		},
-	}
-	currentRole := &rbacv1.Role{}
-	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(desiredRole), currentRole); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return err
-		}
-		if err := r.Create(ctx, desiredRole); err != nil {
-			if !apierrors.IsAlreadyExists(err) {
-				return err
-			}
-			if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(desiredRole), currentRole); err != nil {
-				return err
-			}
-		} else {
-			currentRole = nil
-		}
-	}
-	if currentRole != nil && currentRole.Labels[reporter.ManagedLabel] != "true" {
-		return fmt.Errorf("reserved Role %s/%s already exists and is not managed by kernelcache", namespace, roleName)
-	}
-	if currentRole != nil {
-		currentOwner := metav1.GetControllerOf(currentRole)
-		if currentOwner == nil || currentOwner.UID != owner.UID {
-			return fmt.Errorf("reserved Role %s/%s has a different owner", namespace, roleName)
-		}
-		if !reflect.DeepEqual(currentRole.Rules, desiredRole.Rules) {
-			base := currentRole.DeepCopy()
-			currentRole.Rules = desiredRole.Rules
-			if err := r.Patch(ctx, currentRole, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
-				return err
-			}
-		}
-	}
-	binding := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: reporter.RoleBindingName(capture.Name), Namespace: namespace, Labels: map[string]string{reporter.ManagedLabel: "true"}, OwnerReferences: []metav1.OwnerReference{*owner}},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: roleName},
-		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: serviceAccountName, Namespace: namespace}},
-	}
-	return r.ensureRoleBinding(ctx, binding, reporter.ManagedLabel)
-}
-
 func captureOwnerReference(capture *v1alpha1.KernelCacheCapture) *metav1.OwnerReference {
 	owner := metav1.NewControllerRef(capture, v1alpha1.SchemeGroupVersion.WithKind("KernelCacheCapture"))
 	blockOwnerDeletion := false
@@ -453,11 +455,24 @@ func captureOwnerReference(capture *v1alpha1.KernelCacheCapture) *metav1.OwnerRe
 
 func (r *KernelCacheCaptureControllerReconciler) ensureTokenRequesterBinding(ctx context.Context, namespace string) error {
 	binding := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: reporter.TokenRequesterRole, Namespace: namespace},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: reporter.TokenRequesterRole},
+		ObjectMeta: metav1.ObjectMeta{Name: registryauth.TokenRequesterRole, Namespace: namespace},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: registryauth.TokenRequesterRole},
 		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: r.OperatorServiceAccount, Namespace: r.OperatorNamespace}},
 	}
-	return r.ensureRoleBinding(ctx, binding, reporter.TokenRequesterManagedLabel)
+	return r.ensureRoleBinding(ctx, binding, registryauth.TokenRequesterManagedLabel)
+}
+
+// cleanupTokenRequesterBinding deletes the binding that lets the controller request tokens in a
+// namespace that needs none.
+func (r *KernelCacheCaptureControllerReconciler) cleanupTokenRequesterBinding(ctx context.Context, namespace string) error {
+	binding := &rbacv1.RoleBinding{}
+	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: registryauth.TokenRequesterRole}, binding); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if binding.Labels[registryauth.TokenRequesterManagedLabel] != "true" {
+		return nil
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, binding, client.Preconditions{UID: &binding.UID, ResourceVersion: &binding.ResourceVersion}))
 }
 
 func (r *KernelCacheCaptureControllerReconciler) ensureManagedServiceAccountWithOwner(ctx context.Context, namespace, name, label string, owner *metav1.OwnerReference) error {
@@ -548,7 +563,7 @@ func kernelCacheDeployment(obj client.Object) bool {
 	return ok && deployment.Spec.Template.Annotations[constants.KernelCacheSupportedAnnotationKey] == "true"
 }
 
-// captureEnabled reports whether the Pods of an opted-in Deployment get the capture sidecar.
+// captureEnabled reports whether the Pods of an opted-in Deployment may capture.
 func captureEnabled(deployment *appsv1.Deployment, cfg *kernelcacheconfig.KernelCacheConfig) bool {
 	if deployment.GetDeletionTimestamp() != nil || !kernelCacheDeployment(deployment) {
 		return false
@@ -580,16 +595,17 @@ func (r *KernelCacheCaptureControllerReconciler) SetupWithManager(mgr ctrl.Manag
 	if r.Reader == nil {
 		r.Reader = mgr.GetAPIReader()
 	}
-	// Capture identities are bootstrapped once the linker of an MCV Pod has found its GPU model.
-	// Later Pod updates must not recreate identities after terminal capture cleanup.
+	// A Pod that can capture comes back when its linker finished, its runtime became ready, and
+	// its capture container started or ended.
 	capturePodEvents := predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool {
 			pod, ok := e.Object.(*corev1.Pod)
-			return ok && isMCVCapturePod(pod)
+			return ok && isCapturePod(pod)
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			pod, ok := e.ObjectNew.(*corev1.Pod)
-			return ok && isMCVCapturePod(pod) && linkerFinished(e)
+			old, oldOK := e.ObjectOld.(*corev1.Pod)
+			return ok && oldOK && isCapturePod(pod) && !reflect.DeepEqual(old.Status, pod.Status)
 		},
 		DeleteFunc:  func(event.DeleteEvent) bool { return false },
 		GenericFunc: func(event.GenericEvent) bool { return false },
@@ -599,7 +615,7 @@ func (r *KernelCacheCaptureControllerReconciler) SetupWithManager(mgr ctrl.Manag
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.captureConfigRequests), builder.WithPredicates(predicate.NewPredicateFuncs(isLocalModelConfigMap))).
 		Watches(&rbacv1.RoleBinding{}, handler.EnqueueRequestsFromMapFunc(r.tokenRequesterBindingRequests), builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 			switch obj.GetName() {
-			case reporter.TokenRequesterRole,
+			case registryauth.TokenRequesterRole,
 				registryauth.ControllerPushRoleBindingName,
 				registryauth.ControllerPullRoleBindingName:
 				return true
@@ -609,7 +625,7 @@ func (r *KernelCacheCaptureControllerReconciler) SetupWithManager(mgr ctrl.Manag
 		}))).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 			pod, ok := obj.(*corev1.Pod)
-			if !ok || !isMCVCapturePod(pod) {
+			if !ok || !isCapturePod(pod) {
 				return nil
 			}
 			return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(obj)}}
@@ -644,17 +660,13 @@ func (r *KernelCacheCaptureControllerReconciler) tokenRequesterBindingRequests(c
 	return requests
 }
 
-func hasMCVContainer(pod *corev1.Pod) bool {
-	for _, container := range pod.Spec.Containers {
-		if container.Name == "mcv" {
-			return true
-		}
+// isCapturePod reports whether the webhook gave the Pod a capture plan.
+func isCapturePod(pod *corev1.Pod) bool {
+	if pod == nil || pod.Labels[constants.KernelCacheWorkloadLabelKey] == "" {
+		return false
 	}
-	return false
-}
-
-func isMCVCapturePod(pod *corev1.Pod) bool {
-	return pod != nil && pod.Labels[constants.KernelCacheWorkloadLabelKey] != "" && hasMCVContainer(pod)
+	_, found, _ := captureconfig.PlanOf(pod)
+	return found
 }
 
 func (r *KernelCacheCaptureControllerReconciler) captureConfigRequests(ctx context.Context, obj client.Object) []reconcile.Request {

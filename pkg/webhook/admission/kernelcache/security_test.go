@@ -34,6 +34,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/podconfig"
 )
 
 // The injected containers pass the restricted Pod Security Standard, and run as the runtime's
@@ -43,7 +44,7 @@ func TestInjectedSecurityContext(t *testing.T) {
 		AllowPrivilegeEscalation: ptr.To(false),
 		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 	}
-	require.Equal(t, restricted, injectedSecurityContext(&corev1.Container{}))
+	require.Equal(t, restricted, podconfig.InjectedSecurityContext(&corev1.Container{}))
 
 	runtime := &corev1.Container{SecurityContext: &corev1.SecurityContext{
 		RunAsUser:      ptr.To[int64](1000),
@@ -52,7 +53,7 @@ func TestInjectedSecurityContext(t *testing.T) {
 		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 		Privileged:     ptr.To(true),
 	}}
-	got := injectedSecurityContext(runtime)
+	got := podconfig.InjectedSecurityContext(runtime)
 	require.Equal(t, ptr.To[int64](1000), got.RunAsUser)
 	require.Equal(t, ptr.To[int64](2000), got.RunAsGroup)
 	require.Equal(t, ptr.To(true), got.RunAsNonRoot)
@@ -72,72 +73,6 @@ func TestAssignsUserIDsOnOpenShift(t *testing.T) {
 	require.True(t, mutator.assignsUserIDs(context.Background(), "openshift"))
 	require.False(t, mutator.assignsUserIDs(context.Background(), "kubernetes"))
 	require.True(t, mutator.assignsUserIDs(context.Background(), "unknown"), "without the namespace, the webhook leaves the user to the platform")
-}
-
-// The sidecar reads what the runtime writes, which a runtime that runs as root keeps to itself.
-func TestSidecarRunsAsTheRuntimeUser(t *testing.T) {
-	tests := []struct {
-		name          string
-		namespace     map[string]string
-		podUser       *int64
-		containerUser *int64
-		want          *int64
-	}{
-		{name: "root runtime", want: ptr.To[int64](0)},
-		// The Pod's user applies to the sidecar as well.
-		{name: "Pod user", podUser: ptr.To[int64](1000)},
-		{name: "runtime container user", containerUser: ptr.To[int64](1000), want: ptr.To[int64](1000)},
-		{name: "OpenShift assigns the user", namespace: map[string]string{openShiftUIDRangeAnnotation: "1000660000/10000"}},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			mutator := &PodMutator{Client: securityTestClient(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test", Annotations: test.namespace}})}
-			pod := securityTestPod("vllm/vllm-openai:v0.23.0")
-			pod.Spec.SecurityContext = &corev1.PodSecurityContext{RunAsUser: test.podUser}
-			pod.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{RunAsUser: test.containerUser}
-			require.NoError(t, mutator.injectMCVSidecar(context.Background(), pod, securityTestConfig(), podGPUs{}, nil))
-			require.Len(t, pod.Spec.Containers, 2)
-			sidecar := pod.Spec.Containers[1].SecurityContext
-			require.Equal(t, test.want, sidecar.RunAsUser)
-			require.Equal(t, ptr.To(false), sidecar.AllowPrivilegeEscalation)
-		})
-	}
-}
-
-// A cache made with a floating image fits no Pod, because no Pod can tell which image it got.
-func TestSidecarSkipsFloatingImages(t *testing.T) {
-	mutator := &PodMutator{Client: securityTestClient(t)}
-	for _, image := range []string{"vllm/vllm-openai:latest", "vllm/vllm-openai"} {
-		err := mutator.injectMCVSidecar(context.Background(), securityTestPod(image), securityTestConfig(), podGPUs{}, nil)
-		require.ErrorContains(t, err, "names no version or digest", image)
-	}
-}
-
-func TestReadinessProbeConfigCarriesProbeSettings(t *testing.T) {
-	container := &corev1.Container{
-		Name: "vllm",
-		ReadinessProbe: &corev1.Probe{
-			ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
-				Path:        "/health",
-				Port:        intstr.FromInt(8000),
-				HTTPHeaders: []corev1.HTTPHeader{{Name: "Authorization", Value: "Bearer key"}},
-			}},
-			TimeoutSeconds: 10,
-			PeriodSeconds:  5,
-		},
-		StartupProbe: &corev1.Probe{PeriodSeconds: 10, FailureThreshold: 90},
-	}
-	config, err := readinessProbeConfig(container, 600)
-	require.NoError(t, err)
-	require.Equal(t, int64(10), config.ProbeTimeoutSeconds)
-	require.Equal(t, int64(905), config.MCVCaptureReadinessTimeoutSeconds, "the startup probe's budget and one period")
-	require.Len(t, config.HTTPHeaders, 1)
-	require.Equal(t, "Bearer key", config.HTTPHeaders[0].Value)
-
-	container.StartupProbe = nil
-	config, err = readinessProbeConfig(container, 600)
-	require.NoError(t, err)
-	require.Equal(t, int64(600), config.MCVCaptureReadinessTimeoutSeconds)
 }
 
 // The linker would replace the content of the Pod's own volume with links into the cache.

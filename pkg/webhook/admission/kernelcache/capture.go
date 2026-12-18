@@ -1,0 +1,320 @@
+/*
+Copyright 2026 The KServe Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kernelcache
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/uuid"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/constants"
+	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
+	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/podconfig"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/registryauth"
+)
+
+// prepareCapture readies a Pod that can land on a GPU model which has no kernel cache yet. Its
+// cache path becomes a volume that a capture container can read, and the linker carries the
+// capture plan. The controller adds the capture container once the runtime is ready, so the Pod
+// gets no container that could hold up its start. mounted are the models of the caches that the
+// Pod already has. On a node whose cache the linker loads, nothing is captured.
+func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig, gpus podGPUs, mounted []string) error {
+	if _, prepared, err := captureconfig.PlanOf(pod); prepared || err != nil {
+		return err
+	}
+	workload, err := workloadRefForPod(pod)
+	if err != nil {
+		return err
+	}
+	revisionID := pod.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
+	if workload.Kind != constants.KernelCacheWorkloadKind || revisionID == "" {
+		return nil
+	}
+	if constants.KernelCacheCaptureRevisionName(workload.Name, revisionID, "") == "" {
+		return nil
+	}
+	updatedConfig := cfg.DeepCopy()
+	reader := m.reader()
+	modelURI, known, err := resolveWorkloadModelSource(ctx, reader, pod, workload)
+	if err != nil {
+		return err
+	}
+	if !known {
+		return nil
+	}
+	capture, needed, err := captureNeeded(ctx, reader, pod.Namespace, workload, revisionID, gpus, mounted)
+	if err != nil {
+		return err
+	}
+	if !needed {
+		return nil
+	}
+	if capture != nil {
+		if len(capture.Spec.CachePaths) > 0 {
+			updatedConfig.CachePaths = append([]v1alpha1.KernelCachePath(nil), capture.Spec.CachePaths...)
+		}
+		if capture.Spec.TargetImage != "" && capture.Spec.GPUModel == "" {
+			updatedConfig.TargetImage = capture.Spec.TargetImage
+		}
+	}
+	for index := range updatedConfig.CachePaths {
+		containerName, err := resolveRuntimeContainerName(pod, updatedConfig.CachePaths[index].ContainerName)
+		if err != nil {
+			return err
+		}
+		updatedConfig.CachePaths[index].ContainerName = containerName
+		containerIndex := findContainerIndex(pod.Spec.Containers, containerName)
+		containerPath, err := kernelcacheutil.ResolveContainerPath(
+			&pod.Spec.Containers[containerIndex],
+			updatedConfig.CachePaths[index].ContainerPath,
+		)
+		if err != nil {
+			return err
+		}
+		updatedConfig.CachePaths[index].ContainerPath = containerPath
+		ociPath, err := kernelcacheutil.ResolveOCIPath(updatedConfig.CachePaths[index].OCIPath)
+		if err != nil {
+			return err
+		}
+		updatedConfig.CachePaths[index].OCIPath = ociPath
+	}
+	var containerName string
+	if len(updatedConfig.CachePaths) > 0 {
+		containerName = updatedConfig.CachePaths[0].ContainerName
+	} else if containerName, err = resolveRuntimeContainerName(pod, ""); err != nil {
+		return err
+	}
+	containerIndex := findContainerIndex(pod.Spec.Containers, containerName)
+	if containerIndex < 0 {
+		return nil
+	}
+	container := &pod.Spec.Containers[containerIndex]
+	if !cacheidentity.IsVersionedRuntimeImage(container.Image) {
+		return fmt.Errorf("image %q names no version or digest, so no Pod could tell that a cache fits it; use a version tag or a digest", container.Image)
+	}
+	if container.ReadinessProbe == nil && container.StartupProbe == nil {
+		return fmt.Errorf("container %q needs a readinessProbe: the capture starts once the runtime is ready, after it compiled its kernels", container.Name)
+	}
+	if len(updatedConfig.CachePaths) == 0 {
+		if updatedConfig.CachePaths, err = defaultCachePaths(container); err != nil {
+			return err
+		}
+	}
+	if updatedConfig.TargetImage == "" {
+		if updatedConfig.Registry.Endpoint == "" {
+			return errors.New("kernelcache.registry.endpoint is required when no KernelCacheCapture target is configured")
+		}
+		updatedConfig.TargetImage = constants.KernelCacheTargetImage(updatedConfig.Registry.Endpoint, pod.Namespace, workload.Name, revisionID)
+	}
+	plan := captureconfig.Plan{
+		Version:     captureconfig.PlanVersion,
+		TargetImage: updatedConfig.TargetImage,
+		CachePaths:  updatedConfig.CachePaths,
+		RuntimeInfo: runtimeInfoConfig(pod, container, modelURI),
+	}
+	mutatedPod := pod.DeepCopy()
+	for _, cachePath := range updatedConfig.CachePaths {
+		volume, err := ensureCaptureMount(&mutatedPod.Spec, cachePath)
+		if err != nil {
+			return err
+		}
+		plan.Volumes = append(plan.Volumes, volume)
+	}
+	// The capture container that the controller adds mounts the registry access, which the
+	// controller writes to a Secret owned by the Pod, and which the kubelet keeps up to date.
+	secretName := ""
+	if updatedConfig.Registry.Auth.Type == kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken {
+		secretName = registryauth.AccessNamePrefix + string(uuid.NewUUID())
+	}
+	if err := podconfig.ApplyCaptureRegistry(&mutatedPod.Spec, &corev1.Container{}, updatedConfig.Registry, secretName); err != nil {
+		return err
+	}
+	if secretName != "" {
+		if mutatedPod.Annotations == nil {
+			mutatedPod.Annotations = map[string]string{}
+		}
+		mutatedPod.Annotations[registryauth.AccessSecretAnnotation] = secretName
+	}
+	value, err := captureconfig.MarshalPlan(plan)
+	if err != nil {
+		return err
+	}
+	linker := ensureLinker(mutatedPod, &mutatedPod.Spec.Containers[containerIndex], cfg)
+	linker.Env = append(linker.Env, corev1.EnvVar{Name: captureconfig.PlanEnv, Value: value})
+	*pod = *mutatedPod
+	return nil
+}
+
+// captureFinished reports whether a capture needs no other Pod: it is complete, or failed for a
+// reason that another Pod would hit as well. After an Unchanged capture the next Pod tries again.
+func captureFinished(capture *v1alpha1.KernelCacheCapture) bool {
+	if capture == nil {
+		return false
+	}
+	switch capture.Status.Phase {
+	case v1alpha1.KernelCacheCapturePhaseComplete:
+		return true
+	case v1alpha1.KernelCacheCapturePhaseUnchanged:
+		return capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] != "true"
+	case v1alpha1.KernelCacheCapturePhaseFailed:
+		if capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] != "true" {
+			return true
+		}
+		if capture.Status.Artifact != nil || capture.Status.KernelCacheRef != nil {
+			return true
+		}
+		condition := meta.FindStatusCondition(capture.Status.Conditions, kernelcacheutil.KernelCacheCaptureReadyConditionType)
+		return condition == nil || condition.Status != metav1.ConditionFalse || !kernelcacheutil.CaptureCanRetry(condition.Reason)
+	default:
+		return false
+	}
+}
+
+// captureNeeded reports whether the Pod can land on a GPU model that has neither a cache nor a
+// finished capture, and returns that model's capture if it exists already.
+func captureNeeded(
+	ctx context.Context,
+	reader client.Reader,
+	namespace string,
+	workload workloadRef,
+	revisionID string,
+	gpus podGPUs,
+	mounted []string,
+) (*v1alpha1.KernelCacheCapture, bool, error) {
+	models := gpus.models
+	if len(models) == 0 {
+		// None of the nodes is known. A Pod that has a cache most likely lands where it fits.
+		if len(mounted) > 0 {
+			return nil, false, nil
+		}
+		if gpus.request.NVIDIA {
+			return nil, true, nil
+		}
+		models = []string{""}
+	}
+	for _, model := range models {
+		if slices.Contains(mounted, model) {
+			continue
+		}
+		capture := &v1alpha1.KernelCacheCapture{}
+		name := constants.KernelCacheCaptureRevisionName(workload.Name, revisionID, model)
+		if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, capture); err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil, true, nil
+			}
+			return nil, false, err
+		}
+		if !captureFinished(capture) {
+			return capture, true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+func runtimeInfoConfig(pod *corev1.Pod, container *corev1.Container, modelURI string) captureconfig.RuntimeInfo {
+	runtime := buildRuntimeIdentityFactors(pod, container, modelURI)
+	return captureconfig.RuntimeInfo{
+		CommandHash:     runtime.CommandHash,
+		ArgsHash:        runtime.ArgsHash,
+		ModelURIHash:    runtime.ModelURIHash,
+		RuntimeArgsHash: runtime.RuntimeArgsHash,
+		RuntimeEnvHash:  runtime.RuntimeEnvHash,
+	}
+}
+
+// defaultCachePaths returns the default cache path for the runtime container.
+// Triton cache discovery is not inferred; it must be configured explicitly.
+func defaultCachePaths(container *corev1.Container) ([]v1alpha1.KernelCachePath, error) {
+	containerPath, err := kernelcacheutil.ResolveContainerPath(container, "")
+	if err != nil {
+		return nil, err
+	}
+	ociPath, err := kernelcacheutil.ResolveOCIPath("")
+	if err != nil {
+		return nil, err
+	}
+	return []v1alpha1.KernelCachePath{{
+		ContainerName: container.Name,
+		ContainerPath: containerPath,
+		OCIPath:       ociPath,
+	}}, nil
+}
+
+// ensureCaptureMount makes the cache path a writable volume of the runtime container, an emptyDir
+// unless the runtime mounts one there itself, and returns that volume and its folder.
+func ensureCaptureMount(podSpec *corev1.PodSpec, cachePath v1alpha1.KernelCachePath) (captureconfig.Volume, error) {
+	if err := validateCachePath(cachePath); err != nil {
+		return captureconfig.Volume{}, err
+	}
+	containerIndex := findContainerIndex(podSpec.Containers, cachePath.ContainerName)
+	if containerIndex < 0 {
+		return captureconfig.Volume{}, fmt.Errorf("cache container %q was not found", cachePath.ContainerName)
+	}
+	container := &podSpec.Containers[containerIndex]
+	kernelcacheutil.PinVLLMCacheRoot(container, cachePath.OCIPath, cachePath.ContainerPath)
+	for _, existing := range container.VolumeMounts {
+		if existing.MountPath == cachePath.ContainerPath {
+			if existing.ReadOnly {
+				return captureconfig.Volume{}, fmt.Errorf("capture path %q is read-only", existing.MountPath)
+			}
+			if existing.SubPathExpr != "" {
+				return captureconfig.Volume{}, fmt.Errorf("capture path %q mounts a folder of its volume by subPathExpr, which the capture container cannot follow; use subPath", existing.MountPath)
+			}
+			return captureconfig.Volume{Name: existing.Name, SubPath: existing.SubPath}, nil
+		}
+		if strings.HasPrefix(cachePath.ContainerPath, strings.TrimSuffix(existing.MountPath, "/")+"/") {
+			return captureconfig.Volume{}, fmt.Errorf("capture path %q overlaps mount %q; configure an exact cache mount", cachePath.ContainerPath, existing.MountPath)
+		}
+	}
+	volume := corev1.Volume{
+		Name:         fmt.Sprintf("%s-%d", kernelCacheTargetVolumeName, nextVolumeIndex(podSpec, kernelCacheTargetVolumeName)),
+		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+	}
+	podSpec.Volumes = append(podSpec.Volumes, volume)
+	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: volume.Name, MountPath: cachePath.ContainerPath})
+	return captureconfig.Volume{Name: volume.Name}, nil
+}
+
+func validateCachePath(cachePath v1alpha1.KernelCachePath) error {
+	if !path.IsAbs(cachePath.ContainerPath) || path.Clean(cachePath.ContainerPath) == "/" || strings.ContainsAny(cachePath.ContainerPath, "$\x00") {
+		return fmt.Errorf("invalid cache containerPath %q", cachePath.ContainerPath)
+	}
+	cleanOCIPath := path.Clean(cachePath.OCIPath)
+	if cachePath.OCIPath == "" || path.IsAbs(cachePath.OCIPath) || cleanOCIPath == "." || cleanOCIPath == ".." || strings.HasPrefix(cleanOCIPath, "../") || strings.ContainsRune(cachePath.OCIPath, '\x00') {
+		return fmt.Errorf("invalid cache ociPath %q", cachePath.OCIPath)
+	}
+	return nil
+}
+
+func findContainerIndex(containers []corev1.Container, name string) int {
+	return slices.IndexFunc(containers, func(c corev1.Container) bool { return c.Name == name })
+}

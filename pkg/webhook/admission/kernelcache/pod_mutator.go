@@ -124,7 +124,7 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		warnings = append(warnings, "kernel cache mount skipped: "+err.Error())
 	}
 	if err == nil && sidecarInjection {
-		if err := m.injectMCVSidecar(ctx, pod, kernelCacheConfig, gpus, mounted); err != nil {
+		if err := m.prepareCapture(ctx, pod, kernelCacheConfig, gpus, mounted); err != nil {
 			logger.Error(err, "Kernel cache capture skipped", "pod", pod.GenerateName, "namespace", req.Namespace)
 			warnings = append(warnings, "kernel cache capture skipped: "+err.Error())
 		}

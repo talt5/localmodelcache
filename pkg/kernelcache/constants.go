@@ -19,15 +19,20 @@ package kernelcache
 const (
 	KernelCacheCaptureReadyConditionType = "Ready"
 	KernelCacheCaptureReasonProducerGone = "ProducerGone"
-	// KernelCacheCaptureReasonFailed marks a capture that its sidecar could not complete, such
-	// as when the workload was not ready in time or the registry did not take the image.
+	// KernelCacheCaptureReasonFailed marks a capture that its capture container could not
+	// complete, such as when its image could not be pulled or the registry did not take the
+	// image.
 	KernelCacheCaptureReasonFailed = "CaptureFailed"
 	// KernelCacheCaptureReasonNoKernels marks a capture of a runtime that wrote nothing that a
 	// kernel cache holds. Capturing it again would find nothing either.
 	KernelCacheCaptureReasonNoKernels = "NoKernels"
-	RegistryInsecureEnv               = "MCV_REGISTRY_INSECURE"
-	RuntimeResultSourcePodNameKey     = "sourcePodName"
-	RuntimeResultCaptureSessionIDKey  = "captureSessionID"
+	// KernelCacheCaptureReasonRefused marks a capture whose capture container Kubernetes refused,
+	// such as by a policy against ephemeral containers. It would refuse the capture container of
+	// every Pod of the revision alike.
+	KernelCacheCaptureReasonRefused  = "CaptureRefused"
+	RegistryInsecureEnv              = "MCV_REGISTRY_INSECURE"
+	RuntimeResultSourcePodNameKey    = "sourcePodName"
+	RuntimeResultCaptureSessionIDKey = "captureSessionID"
 )
 
 // CaptureCanRetry reports whether the next Pod of a revision captures again after the

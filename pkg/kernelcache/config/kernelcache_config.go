@@ -23,7 +23,6 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
@@ -41,7 +40,6 @@ const (
 	DefaultKernelCacheJobTTLSeconds                     int32 = 600
 	DefaultKernelCacheRuntimeImagePrefetchJobTTLSeconds int32 = 86400
 	DefaultKernelCacheReconcileIntervalSeconds          int64 = 300
-	DefaultKernelCacheMCVCaptureReadinessTimeoutSeconds int64 = 600
 	// DefaultKernelCacheRegistryTokenTTLSeconds is the default lifetime of a
 	// registry ServiceAccount token issued for KernelCache access.
 	DefaultKernelCacheRegistryTokenTTLSeconds   int64 = 600
@@ -71,16 +69,13 @@ type KernelCacheRuntimeImagePrefetchConfig struct {
 // KernelCacheConfig contains the shared KernelCache configuration loaded from
 // the kernelcache entry of the localmodelcache-config ConfigMap.
 type KernelCacheConfig struct {
-	Enabled                           bool   `json:"enabled"`
-	DefaultSidecarInjection           bool   `json:"defaultSidecarInjection"`
-	DefaultMountType                  string `json:"defaultMountType,omitempty"`
-	DefaultNodeGroup                  string `json:"defaultNodeGroup,omitempty"`
-	JobNamespace                      string `json:"jobNamespace"`
-	MCVImage                          string `json:"mcvImage,omitempty"`
-	MCVCaptureReadinessTimeoutSeconds int64  `json:"mcvCaptureReadinessTimeoutSeconds,omitempty"`
-	// MCVResources are the resources of the capture sidecar. A namespace with a ResourceQuota
-	// refuses Pods whose containers set none, so the sidecar always has them.
-	MCVResources               *corev1.ResourceRequirements          `json:"mcvResources,omitempty"`
+	Enabled                 bool   `json:"enabled"`
+	DefaultSidecarInjection bool   `json:"defaultSidecarInjection"`
+	DefaultMountType        string `json:"defaultMountType,omitempty"`
+	DefaultNodeGroup        string `json:"defaultNodeGroup,omitempty"`
+	JobNamespace            string `json:"jobNamespace"`
+	// MCVImage is the image of the capture container.
+	MCVImage                   string                                `json:"mcvImage,omitempty"`
 	PrefetchImage              string                                `json:"prefetchImage,omitempty"`
 	RuntimeImagePrefetch       KernelCacheRuntimeImagePrefetchConfig `json:"runtimeImagePrefetch,omitempty"`
 	JobTTLSecondsAfterFinished *int32                                `json:"jobTTLSecondsAfterFinished,omitempty"`
@@ -95,19 +90,6 @@ type KernelCacheConfig struct {
 	CachePaths []v1alpha1.KernelCachePath `json:"-"`
 	// TargetImage is resolved for each Pod and is not read from the ConfigMap.
 	TargetImage string `json:"-"`
-	// ReadinessEnv is resolved for each Pod and is not read from the ConfigMap.
-	// +listType=atomic
-	ReadinessEnv []corev1.EnvVar `json:"-"`
-	// ReporterSecretName is the per-capture reporter Secret mounted into MCV.
-	ReporterSecretName string `json:"-"`
-	// CredentialSecretName is the per-capture registry Secret mounted into MCV.
-	CredentialSecretName string `json:"-"`
-	// CaptureName identifies the KernelCacheCapture associated with the Pod.
-	CaptureName string `json:"-"`
-	// CaptureNamespace is the namespace of the associated KernelCacheCapture.
-	CaptureNamespace string `json:"-"`
-	// CaptureSessionID identifies the active capture session for the Pod.
-	CaptureSessionID string `json:"-"`
 }
 
 // KernelCacheRegistryConfig defines the registry endpoint, trust bundle, and
@@ -246,7 +228,6 @@ func (c *KernelCacheArtifactSecurityConfig) ToSecurityConfig() kernelcachetypes.
 func (c *KernelCacheConfig) DeepCopy() *KernelCacheConfig {
 	out := *c
 	out.CachePaths = append([]v1alpha1.KernelCachePath(nil), c.CachePaths...)
-	out.ReadinessEnv = (&corev1.Container{Env: c.ReadinessEnv}).DeepCopy().Env
 	if c.JobTTLSecondsAfterFinished != nil {
 		value := *c.JobTTLSecondsAfterFinished
 		out.JobTTLSecondsAfterFinished = &value
@@ -258,9 +239,6 @@ func (c *KernelCacheConfig) DeepCopy() *KernelCacheConfig {
 	if c.ReconcileIntervalSeconds != nil {
 		value := *c.ReconcileIntervalSeconds
 		out.ReconcileIntervalSeconds = &value
-	}
-	if c.MCVResources != nil {
-		out.MCVResources = c.MCVResources.DeepCopy()
 	}
 	if c.Registry.CAConfigMapRef != nil {
 		value := *c.Registry.CAConfigMapRef
@@ -277,22 +255,6 @@ func (c *KernelCacheConfig) DeepCopy() *KernelCacheConfig {
 	return &out
 }
 
-// DefaultMCVResources are the capture sidecar's resources when mcvResources is not set.
-func DefaultMCVResources() corev1.ResourceRequirements {
-	return corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("256Mi")},
-		Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-	}
-}
-
-// MCVResourceRequirements returns the capture sidecar's resources.
-func (c *KernelCacheConfig) MCVResourceRequirements() corev1.ResourceRequirements {
-	if c.MCVResources == nil {
-		return DefaultMCVResources()
-	}
-	return *c.MCVResources.DeepCopy()
-}
-
 func defaultTrustBundle() string {
 	return constants.SystemNamespace + "/" + DefaultKernelCacheArtifactTrustBundle
 }
@@ -303,12 +265,11 @@ func NewKernelCacheConfig(configMap *corev1.ConfigMap) (*KernelCacheConfig, erro
 	runtimeImagePrefetchJobTTLSeconds := DefaultKernelCacheRuntimeImagePrefetchJobTTLSeconds
 	reconcileIntervalSeconds := DefaultKernelCacheReconcileIntervalSeconds
 	kernelCacheConfig := &KernelCacheConfig{
-		DefaultSidecarInjection:           true,
-		DefaultMountType:                  DefaultKernelCacheMountType,
-		JobNamespace:                      DefaultKernelCacheJobNamespace,
-		MCVImage:                          DefaultKernelCacheMCVImage,
-		MCVCaptureReadinessTimeoutSeconds: DefaultKernelCacheMCVCaptureReadinessTimeoutSeconds,
-		PrefetchImage:                     DefaultKernelCachePrefetchImage,
+		DefaultSidecarInjection: true,
+		DefaultMountType:        DefaultKernelCacheMountType,
+		JobNamespace:            DefaultKernelCacheJobNamespace,
+		MCVImage:                DefaultKernelCacheMCVImage,
+		PrefetchImage:           DefaultKernelCachePrefetchImage,
 		RuntimeImagePrefetch: KernelCacheRuntimeImagePrefetchConfig{
 			JobTTLSecondsAfterFinished: &runtimeImagePrefetchJobTTLSeconds,
 		},
@@ -366,9 +327,6 @@ func NewKernelCacheConfig(configMap *corev1.ConfigMap) (*KernelCacheConfig, erro
 	}
 	if kernelCacheConfig.DefaultMountType != "" && kernelCacheConfig.DefaultMountType != "oci" {
 		return nil, fmt.Errorf("kernelcache.defaultMountType must be oci, got %q", kernelCacheConfig.DefaultMountType)
-	}
-	if kernelCacheConfig.MCVCaptureReadinessTimeoutSeconds <= 0 {
-		return nil, errors.New("kernelcache.mcvCaptureReadinessTimeoutSeconds must be greater than zero")
 	}
 	if kernelCacheConfig.Registry.Auth.Type == KernelCacheRegistryAuthTypeServiceAccountToken &&
 		kernelCacheConfig.Registry.Auth.TokenTTLSeconds == 0 {

@@ -13,9 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Runs one release of a runtime through the kernel cache the way the capture sidecar and a
-# later Pod do: a cold start compiles into an empty cache, mcv packs what it compiled into an
-# image and pushes it to a local registry, mcv extracts it into a new directory, and a warm
+# Runs one release of a runtime through the kernel cache the way the capture container and a
+# later Pod do: a cold start compiles into an empty cache, mcv packs what changed in it after the
+# start into an image and pushes it to a local registry, mcv extracts it into a new directory, and a warm
 # start reads it. It fails when any step fails or the warm start does not use the cache.
 #
 #   run-runtime-test.sh RUNTIME VERSION
@@ -137,9 +137,8 @@ note "$RUNTIME $VERSION on $DEVICE ($IMAGE)"
 
 log "pull $IMAGE"; docker pull -q "$IMAGE"; endlog
 
-log "mcv snapshot of the empty cache"
-$MCV --snapshot --dir "$WORK/cold" --snapshot-file "$WORK/snapshot.json" || fail "mcv --snapshot failed"
-endlog
+# The capture container packs what changed after the init containers of the Pod ended.
+STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 log "cold start"
 start "$WORK/cold" "$WORK/cold.log"
@@ -152,7 +151,7 @@ fi
 
 log "mcv create and push $TARGET"
 $MCV --create --builder oci --image "$TARGET" --dir "$WORK/cold" --result "$WORK/create-result.json" \
-  --delta-from-snapshot --snapshot-file "$WORK/snapshot.json" "${MCV_GPU_FLAGS[@]}" \
+  --changed-after "$STARTED" "${MCV_GPU_FLAGS[@]}" \
   || fail "mcv --create found no cache it could pack, or could not push it (exit $?)"
 cat "$WORK/create-result.json"; echo
 endlog

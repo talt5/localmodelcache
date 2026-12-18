@@ -25,8 +25,7 @@ import (
 // LinkerContainerName is the init container that loads the kernel cache of the node's GPU model.
 const LinkerContainerName = "kernel-cache-linker"
 
-// Decision is what the linker found and did on the node. It is the linker's termination message,
-// and the capture sidecar reads it from a file.
+// Decision is what the linker found and did on the node. It is the linker's termination message.
 type Decision struct {
 	// GPUModel is the model of the GPU, empty on a node without an NVIDIA GPU.
 	GPUModel string `json:"gpuModel"`

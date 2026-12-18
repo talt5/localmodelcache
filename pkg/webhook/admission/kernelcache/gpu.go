@@ -29,7 +29,7 @@ import (
 )
 
 // podGPUs is what is known about the GPU of a Pod before the scheduler picks a node. It only saves
-// the Pod volumes and a sidecar that it cannot need: the linker decides on the node.
+// the Pod volumes and a capture that it cannot need: the linker decides on the node.
 type podGPUs struct {
 	request gpumodel.Request
 	// models are the GPU models of the kernel cache nodes that the Pod can land on, and the empty

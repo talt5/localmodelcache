@@ -5,7 +5,7 @@ MCV supports two image creation paths:
 - Docker or Buildah creates a local image using the available container tool.
 - The OCI builder packages the cache in-process and pushes it directly to a registry.
 
-The OCI builder is the path used by the KernelCache capture sidecar.
+The OCI builder is the path used by the KernelCache capture container.
 
 ## Create an OCI image
 
@@ -59,6 +59,22 @@ MCV creates a full image when a directory-only layer cannot represent the change
 - a legacy snapshot without file state
 
 If there are no changes after applying exclusions, the command returns an `Unchanged` result and does not push an image.
+
+## Create an image from changes after a time
+
+```bash
+mcv --create \
+  --builder oci \
+  --image quay.io/example/kernel-cache:capture-1 \
+  --dir /path/to/cache \
+  --changed-after 2026-12-18T10:00:00Z \
+  --result /tmp/mcv/result.json
+```
+
+Instead of a saved snapshot, MCV takes as the baseline the cache as it was at that time: the files
+and directories whose change time (`ctime`) is earlier. It then creates the image as it does from a
+snapshot. The capture container passes the time when the Pod's init containers ended, so it needs no
+snapshot taken before the runtime starts. A process cannot set `ctime` back, unlike `mtime`.
 
 ## Result file
 

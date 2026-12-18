@@ -32,9 +32,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
-	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
-	"github.com/talt5/localmodelcache/pkg/kernelcache/reporter"
 )
 
 const (
@@ -140,10 +138,6 @@ func offeredModels(t *testing.T, pod *corev1.Pod) []string {
 	return models
 }
 
-func hasSidecar(pod *corev1.Pod) bool {
-	return findContainerIndex(pod.Spec.Containers, sidecarName) >= 0
-}
-
 // The scheduler picks the node after the webhook ran, so a Pod gets the cache of each GPU model
 // that it can land on.
 func TestPodGetsACacheForEachGPUModel(t *testing.T) {
@@ -157,7 +151,7 @@ func TestPodGetsACacheForEachGPUModel(t *testing.T) {
 	pod := cluster.admit(t)
 	require.ElementsMatch(t, []string{teslaT4, nvidiaL4}, offeredModels(t, pod))
 	require.ElementsMatch(t, []string{"team/t4", "team/l4"}, constants.KernelCacheUsageRefs(pod.Annotations))
-	require.False(t, hasSidecar(pod), "every GPU model has a cache")
+	require.False(t, hasCapturePlan(pod), "every GPU model has a cache")
 
 	// Each cache is in a volume of its own, and they share the folder that the runtime reads.
 	linker := pod.Spec.InitContainers[0]
@@ -291,35 +285,16 @@ func TestSidecarForGPUModelsWithoutACache(t *testing.T) {
 				cluster.capture(t, model, v1alpha1.KernelCacheCapturePhaseCapturing)
 			}
 			pod := cluster.admit(t)
-			require.Equal(t, test.want, hasSidecar(pod))
+			require.Equal(t, test.want, hasCapturePlan(pod))
+			require.Len(t, pod.Spec.Containers, 1, "the Pod gets no capture container")
 			if !test.want {
-				require.NotContains(t, pod.Annotations, reporter.AccessSecretAnnotation)
 				return
 			}
-			// The sidecar learns the GPU model from the linker, and the controller sets the names.
-			linker, sidecar := pod.Spec.InitContainers[0], pod.Spec.Containers[1]
-			require.Equal(t, kernelCacheLinkerName, linker.Name)
-			require.Equal(t, linkerDecisionFile, containerEnvValue(linker, linkerDecisionFileEnv))
-			require.Equal(t, linkerDecisionFile, containerEnvValue(sidecar, sidecarDecisionFileEnv))
-			for _, container := range []corev1.Container{linker, sidecar} {
-				require.True(t, slices.ContainsFunc(container.VolumeMounts, func(mount corev1.VolumeMount) bool {
-					return mount.Name == linkerDecisionVolumeName && mount.MountPath == linkerDecisionMountPath
-				}), container.Name)
-			}
-			var config captureconfig.CaptureConfig
-			require.NoError(t, json.Unmarshal([]byte(containerEnvValue(sidecar, captureconfig.CaptureConfigEnv)), &config))
-			require.Equal(t, "vllm-kcc-669889f77f", config.Capture.Name)
-			require.Equal(t, constants.KernelCacheTargetImage("registry.example:5000", "team", "vllm", "669889f77f"), config.TargetImage)
+			// The linker finds the GPU model, and the controller names the capture of that model.
+			require.Equal(t, kernelCacheLinkerName, pod.Spec.InitContainers[0].Name)
+			require.Equal(t, constants.KernelCacheTargetImage("registry.example:5000", "team", "vllm", "669889f77f"), capturePlan(t, pod).TargetImage)
 		})
 	}
-}
-
-// Each Pod has an access Secret of its own: two GPU models can capture at once.
-func TestCapturePodsDoNotShareAccess(t *testing.T) {
-	cluster := newGPUCluster(t)
-	first, second := cluster.admit(t), cluster.admit(t)
-	require.NotEmpty(t, first.Annotations[reporter.AccessSecretAnnotation])
-	require.NotEqual(t, first.Annotations[reporter.AccessSecretAnnotation], second.Annotations[reporter.AccessSecretAnnotation])
 }
 
 // The API server calls the webhook again when a later one changed the Pod.
@@ -328,7 +303,7 @@ func TestPodMutatorRunsOnce(t *testing.T) {
 	cluster.addNode(t, "t4", "nvidia.com/gpu", []string{teslaT4}, cluster.cache(t, "t4", teslaT4))
 	cluster.addNode(t, "l4", "nvidia.com/gpu", []string{nvidiaL4})
 	cluster.pod = cluster.admit(t)
-	require.True(t, hasSidecar(cluster.pod))
+	require.True(t, hasCapturePlan(cluster.pod))
 	require.Equal(t, cluster.pod, cluster.admit(t))
 }
 
@@ -340,7 +315,7 @@ func TestLinkerWithoutSidecarInjection(t *testing.T) {
 	cluster.addNode(t, "l4", "nvidia.com/gpu", []string{nvidiaL4})
 	pod := cluster.admit(t)
 	require.Equal(t, []string{teslaT4}, offeredModels(t, pod))
-	require.False(t, hasSidecar(pod))
+	require.False(t, hasCapturePlan(pod))
 }
 
 // The linker's image runs as root, which a Pod that must run as non-root refuses, also when the
@@ -350,6 +325,6 @@ func TestLinkerOfANonRootPodHasAUser(t *testing.T) {
 	require.NoError(t, cluster.mutator.Client.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team"}}))
 	cluster.pod.Spec.SecurityContext = &corev1.PodSecurityContext{RunAsNonRoot: new(true)}
 	pod := cluster.admit(t)
-	require.True(t, hasSidecar(pod))
+	require.True(t, hasCapturePlan(pod))
 	require.Equal(t, new(kernelCacheLinkerUser), pod.Spec.InitContainers[0].SecurityContext.RunAsUser)
 }

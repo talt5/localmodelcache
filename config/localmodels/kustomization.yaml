@@ -39,11 +39,6 @@ replacements:
   - fieldPaths:
     - webhooks.*.clientConfig.service.namespace
     select:
-      kind: ValidatingWebhookConfiguration
-      name: kernelcachecapture.local.cache.ai
-  - fieldPaths:
-    - webhooks.*.clientConfig.service.namespace
-    select:
       kind: MutatingWebhookConfiguration
       name: kernelcache.local.cache.ai
   - fieldPaths:
@@ -54,14 +49,6 @@ replacements:
     select:
       kind: ValidatingWebhookConfiguration
       name: localmodelcache.local.cache.ai
-  - fieldPaths:
-    - metadata.annotations.[cert-manager.io/inject-ca-from]
-    options:
-      delimiter: '/'
-      index: 0
-    select:
-      kind: ValidatingWebhookConfiguration
-      name: kernelcachecapture.local.cache.ai
   - fieldPaths:
     - metadata.annotations.[cert-manager.io/inject-ca-from]
     options:
@@ -92,11 +79,6 @@ replacements:
     select:
       kind: ValidatingWebhookConfiguration
       name: localmodelcache.local.cache.ai
-  - fieldPaths:
-    - webhooks.*.clientConfig.service.name
-    select:
-      kind: ValidatingWebhookConfiguration
-      name: kernelcachecapture.local.cache.ai
   - fieldPaths:
     - webhooks.*.clientConfig.service.name
     select:

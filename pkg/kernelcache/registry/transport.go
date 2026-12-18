@@ -78,7 +78,7 @@ func NewTransport(ctx context.Context, reader client.Reader, namespace string, c
 }
 
 // registryCAConfigMap reads the ConfigMap with the CA of the registry from the workload namespace,
-// whose capture sidecars mount it. It reads the controller's own when there is none: a namespace
+// whose capture containers mount it. It reads the controller's own when there is none: a namespace
 // that is being deleted loses its ConfigMaps before the images of its caches are deleted.
 func registryCAConfigMap(ctx context.Context, reader client.Reader, namespace, name string) (*corev1.ConfigMap, error) {
 	configMap := &corev1.ConfigMap{}

@@ -95,9 +95,11 @@ func (c *Credentials) IssueForCapture(ctx context.Context, pod *corev1.Pod, capt
 		if !ownedByPod(current, live) || current.UID != secret.UID || current.DeletionTimestamp != nil {
 			return errors.New("registry access Secret does not belong to this capture Pod")
 		}
+		// The kubelet copies a renewed token into the capture container's volume only after a
+		// minute or so: renew while half of its life is left.
 		var existing RegistryCredential
 		if json.Unmarshal(current.Data[AccessKey], &existing) == nil &&
-			existing.Token != "" && existing.Registry == cfg.Endpoint && existing.ExpiresAt.After(time.Now().Add(time.Minute)) {
+			existing.Token != "" && existing.Registry == cfg.Endpoint && existing.ExpiresAt.After(time.Now().Add(tokenTTL(cfg)/2)) {
 			updated = current
 			return nil
 		}
@@ -121,6 +123,15 @@ func (c *Credentials) IssueForCapture(ctx context.Context, pod *corev1.Pod, capt
 		return err
 	})
 	return updated, err
+}
+
+// tokenTTL returns the lifetime of the tokens that the controller requests.
+func tokenTTL(cfg kernelcacheconfig.KernelCacheRegistryConfig) time.Duration {
+	ttl := cfg.Auth.TokenTTLSeconds
+	if ttl == 0 {
+		ttl = kernelcacheconfig.DefaultKernelCacheRegistryTokenTTLSeconds
+	}
+	return time.Duration(ttl) * time.Second
 }
 
 // Revoke deletes the bound object; clearing data alone does not revoke a token.

@@ -126,6 +126,62 @@ func TestSecretBoundAccessLifecycle(t *testing.T) {
 	require.NoError(t, Revoke(ctx, controllerClient, pod))
 }
 
+// The kubelet copies a renewed token into the capture container's volume only after a minute or
+// so, and the controller looks every minute. A token is renewed while half of its life is left, so
+// that the container never reads an expired one.
+func TestRegistryAccessIsRenewedAtHalfItsLife(t *testing.T) {
+	for name, test := range map[string]struct {
+		left  time.Duration
+		renew bool
+	}{
+		"more than half left": {left: 6 * time.Minute},
+		"less than half left": {left: 4 * time.Minute, renew: true},
+		"expired":             {left: -time.Minute, renew: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+				Name: "runtime", Namespace: "team", UID: types.UID("pod-uid"),
+				Annotations: map[string]string{AccessSecretAnnotation: "mcv-registry-test"},
+			}}
+			data, err := json.Marshal(RegistryCredential{
+				Registry: "registry.example:5000", Username: "user", Token: "old-token", ExpiresAt: metav1.NewTime(time.Now().Add(test.left)),
+			})
+			require.NoError(t, err)
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "mcv-registry-test", Namespace: "team", UID: types.UID("secret-uid"),
+					Labels: map[string]string{ManagedLabel: "true"}, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(pod, corev1.SchemeGroupVersion.WithKind("Pod"))},
+				},
+				Data: map[string][]byte{AccessKey: data},
+			}
+			client := fake.NewSimpleClientset(pod, secret)
+			client.PrependReactor("create", "serviceaccounts", func(clienttesting.Action) (bool, runtime.Object, error) {
+				return true, &authenticationv1.TokenRequest{Status: authenticationv1.TokenRequestStatus{
+					Token: "new-token", ExpirationTimestamp: metav1.NewTime(time.Now().Add(10 * time.Minute)),
+				}}, nil
+			})
+			cfg := kernelcacheconfig.KernelCacheRegistryConfig{
+				Endpoint: "registry.example:5000",
+				Auth: kernelcacheconfig.KernelCacheRegistryAuth{
+					Type:            kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken,
+					TokenTTLSeconds: 600,
+					PushRoleRef:     &kernelcacheconfig.KernelCacheRegistryRoleRef{Kind: "ClusterRole", Name: "registry-pusher"},
+					PullRoleRef:     &kernelcacheconfig.KernelCacheRegistryRoleRef{Kind: "ClusterRole", Name: "registry-puller"},
+				},
+			}
+			result, err := (&Credentials{Client: client}).IssueForCapture(context.Background(), pod, "model-kcc-revision", cfg)
+			require.NoError(t, err)
+			var credential RegistryCredential
+			require.NoError(t, json.Unmarshal(result.Data[AccessKey], &credential))
+			want := "old-token"
+			if test.renew {
+				want = "new-token"
+			}
+			require.Equal(t, want, credential.Token)
+		})
+	}
+}
+
 func TestNoAuthDoesNotAccessKubernetes(t *testing.T) {
 	client := fake.NewSimpleClientset()
 	manager := &Credentials{Client: client}

@@ -27,8 +27,8 @@ localmodelcache:
 On OpenShift, every namespace has the ConfigMap `openshift-service-ca.crt`. For another registry with
 a CA of its own, create the ConfigMap that `caConfigMapRef` names in:
 
-- each namespace whose Deployments use the kernel cache, since the capture sidecar mounts it. Without
-  it, the capture fails with `CaptureFailed`;
+- each namespace whose Deployments use the kernel cache, since the capture container mounts it.
+  Without it, the capture fails with `CaptureFailed`;
 - the controller's namespace. The controller uses it when a namespace has none, for example to delete
   the cache images of a namespace that is being deleted.
 
@@ -61,14 +61,11 @@ A Deployment opts in with annotations on its Pod template:
 
 A full example is [docs/samples/vllm-kernel-cache.yaml](samples/vllm-kernel-cache.yaml).
 
-> **Capture needs an HTTP readiness probe.** The runtime container must have a `readinessProbe`
-> with `httpGet`, such as vLLM's `/health` on port 8000. The capture sidecar calls that URL and
-> copies the cache only once the runtime answers, after it has compiled its kernels. An `exec` or
-> `tcpSocket` probe is not enough. Without an HTTP probe, the Pod starts without capture, with the
-> admission warning
-> `kernel cache capture skipped: container "vllm" requires an HTTP readinessProbe for MCV capture`.
-> The sidecar waits for the runtime up to `mcvCaptureReadinessTimeoutSeconds`, ten minutes by
-> default, or longer when the container's startup probe allows more.
+> **Capture needs a readiness probe.** The runtime container must have a `readinessProbe` or a
+> `startupProbe`, such as vLLM's `/health` on port 8000, of any kind. The capture starts once the
+> runtime is ready, after it has compiled its kernels. Without a probe, the Pod starts without
+> capture, with the admission warning
+> `kernel cache capture skipped: container "vllm" needs a readinessProbe: ...`.
 
 The cache is the runtime container's `VLLM_CACHE_ROOT`, or `/var/cache/vllm` when it sets none.
 In that case the webhook sets `VLLM_CACHE_ROOT` to `/var/cache/vllm`, so vLLM writes there
@@ -135,9 +132,59 @@ ones load its cache, and the caches of the other models stay for when the Deploy
 | A MIG slice, requested as `nvidia.com/gpu` | No cache loads and none is captured, because the request does not name the profile. |
 | A `KernelCache` that you create | Set `spec.artifact.gpuModel` to the name that `nvidia-smi --query-gpu=name --format=csv,noheader` prints. Without it, the cache does not load on NVIDIA GPUs. |
 
-In a cluster with several GPU models, a Pod pulls the cache image of each model it can land on, and
-keeps an idle capture sidecar until each of them has a cache. A Pod whose `nodeSelector`, required node
-affinity or MIG request leaves one model gets that model's cache only.
+In a cluster with several GPU models, a Pod pulls the cache image of each model it can land on. A Pod
+whose `nodeSelector`, required node affinity or MIG request leaves one model gets that model's cache
+only.
+
+## Capture
+
+The first Pod of a revision on a GPU model without a cache captures it. Once its runtime container is
+ready, the controller adds the
+[ephemeral container](https://kubernetes.io/docs/concepts/workloads/pods/ephemeral-containers/)
+`kernel-cache-capture-<session>` to the Pod. It reads the runtime's cache path, packs the files that
+changed after the Pod's init containers ended into an image, pushes it, and exits. The controller
+then signs the image and creates the `KernelCache`. The Pod keeps serving throughout, and its
+readiness never depends on the capture.
+
+```console
+$ kubectl get kernelcachecaptures
+NAME                                           PHASE      GPU                                            IMAGE
+qwen-kcc-77885694c9-rtx-pro-4500-blac-856688   Complete   NVIDIA RTX PRO 4500 Blackwell Server Edition   registry.example/perf/kernel-cache-qwen@sha256:b237…
+$ kubectl get pod qwen-77885694c9-nws4r -o jsonpath='{.status.ephemeralContainerStatuses[0].state.terminated.message}'
+{"state":"Succeeded","imageReference":"registry.example/perf/kernel-cache-qwen@sha256:b237…","cacheSizeBytes":32734248,"completedAt":"2026-12-18T03:57:09.252057549Z"}
+```
+
+The capture container stays in the Pod's spec after it ended, as every ephemeral container does, and
+uses nothing then. It has no resources of its own: it uses what the runtime leaves of the Pod's CPU
+and memory, and counts against no `ResourceQuota` or `LimitRange`. It runs at the lowest CPU
+priority, and when the Pod runs out of memory the kernel ends it before the runtime.
+
+With vLLM 0.35 serving Qwen3-4B on an NVIDIA RTX PRO 4500 at 6 requests per second, the capture of
+its 32 MB cache took about a second. In the worst case, captures repeated for five minutes used about
+one core next to vLLM's one. The median and 99th percentile of the time to first token and of the
+time per output token were then at most 6% slower, also with the Pod at a limit of two CPUs.
+
+| Result | What happens |
+| --- | --- |
+| `Complete` | Later Pods on that GPU model load the cache. |
+| `Unchanged`: the runtime wrote nothing new | The next Pod of the revision captures again. |
+| `Failed` with `CaptureFailed` | The next Pod of the revision captures again. |
+| `Failed` with `NoKernels`: nothing a cache can hold | The next Pods do not capture again. See [Settings of the runtime](#settings-of-the-runtime). |
+| `Failed` with `CaptureRefused`: Kubernetes refused the capture container | The next Pods do not capture again, since they would be refused alike. |
+
+Each Pod captures once: the next Pod is another replica that has not captured, or a new one.
+
+A capture fails with `CaptureFailed` when the registry does not take the image (after three tries),
+when the capture container does not start within five minutes, for example because its image cannot
+be pulled, when it runs out of the Pod's memory, or when it does not finish within an hour. The
+`Ready` condition of the `KernelCacheCapture` has the reason. An ephemeral container cannot be
+removed, so the kubelet keeps trying to pull an image it could not pull until the Pod ends. The Pod
+keeps serving, and only its events show the tries.
+
+The controller needs `update` on `pods/ephemeralcontainers` in the namespaces of the workloads, which
+the chart grants. A policy that refuses ephemeral containers, as some do against `kubectl debug`,
+fails the capture with `CaptureRefused`. Allow the controller's ServiceAccount, then delete the
+`KernelCacheCapture`, and the next Pod captures.
 
 ## Signatures
 
@@ -164,38 +211,31 @@ include:
 - an invalid `local.cache.ai/kernelcache-supported` or `local.cache.ai/kernelcache-sidecar-injection`
   value;
 - an image without a version tag or digest, for capture;
-- a runtime container without an HTTP readiness probe, for capture;
+- a runtime container without a readiness or startup probe, for capture;
 - a cache whose registry does not answer. The node would have to reach the registry before the Pod
   starts, even when it has the image.
 
 While the controller is down, Pods start without the kernel cache and without a warning.
 
-The capture sidecar requests `mcvResources` of the `kernelcache` settings, by default 100m CPU and
-256Mi of memory with limits of 1 CPU and 1Gi, so that namespaces with a `ResourceQuota` accept it.
+The init container `kernel-cache-linker` has the requests and limits of CPU, memory and ephemeral
+storage of the runtime container, so that whatever admits the runtime, such as a `LimitRange`, a
+`ResourceQuota` or the queue of a scheduler, admits it too, and the Pod keeps its QoS class.
 
-The injected containers drop all capabilities and do not allow privilege escalation, so namespaces
+The linker and the capture container drop all capabilities and do not allow privilege escalation, so namespaces
 that enforce the `restricted` Pod Security Standard accept them. They run as the runtime's user:
 the user that the Pod or the runtime container sets, the namespace's UID on OpenShift, and
 otherwise root, unless the Pod requires a non-root user. A runtime that runs as root writes some
 files with mode `0600`, as vLLM 0.34 and later do with their compiled models. The capture leaves
-out the files and directories that it still cannot read, and the sidecar logs `Skipping cache file`.
+out the files and directories that it still cannot read, and its log says `Skipping cache file`.
 
 The capture also leaves out symbolic links, sockets and other special files, names that start with
 `.wh.`, and the models that Hugging Face downloads when `HF_HOME` is under the cache path. A file
-that the runtime writes to gets a minute to settle before it is left out. The sidecar logs `Left out
-of the cache image` with the names.
+that the runtime writes to gets a minute to settle before it is left out. The capture container's log
+names them after `Left out of the cache image`.
 
 If the runtime's image has a non-root user of its own, set `runAsUser` to its UID, except on
-OpenShift. The webhook cannot see the image's user, and a sidecar with another UID captures a cache
-without the compiled model.
-
-A capture that fails, because the registry did not take the image or the runtime was not ready
-within `mcvCaptureReadinessTimeoutSeconds` or its startup probe's time, is captured again by the
-next Pod of the revision. The sidecar retries the push three times first. The `Ready` condition of the
-`KernelCacheCapture` has the last error.
-
-A runtime that compiles nothing into the cache path fails its capture with `NoKernels`, and the
-next Pods do not capture again. See [Settings of the runtime](#settings-of-the-runtime).
+OpenShift. The webhook cannot see the image's user, and a capture container with another UID captures
+a cache without the compiled model.
 
 For a test registry without TLS, set `registry.insecure: true`. The container runtime of the
 nodes must allow the registry as well.
