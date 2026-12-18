@@ -166,13 +166,19 @@ otherwise root, unless the Pod requires a non-root user. A runtime that runs as 
 files with mode `0600`, as vLLM 0.34 and later do with their compiled models. The capture leaves
 out the files and directories that it still cannot read, and the sidecar logs `Skipping cache file`.
 
+The capture also leaves out symbolic links, sockets and other special files, names that start with
+`.wh.`, and the models that Hugging Face downloads when `HF_HOME` is under the cache path. A file
+that the runtime writes to gets a minute to settle before it is left out. The sidecar logs `Left out
+of the cache image` with the names.
+
 If the runtime's image has a non-root user of its own, set `runAsUser` to its UID, except on
 OpenShift. The webhook cannot see the image's user, and a sidecar with another UID captures a cache
 without the compiled model.
 
 A capture that fails, because the registry did not take the image or the runtime was not ready
 within `mcvCaptureReadinessTimeoutSeconds` or its startup probe's time, is captured again by the
-next Pod of the revision. The sidecar retries the push three times first.
+next Pod of the revision. The sidecar retries the push three times first. The `Ready` condition of the
+`KernelCacheCapture` has the last error.
 
 A runtime that compiles nothing into the cache path fails its capture with `NoKernels`, and the
 next Pods do not capture again. vLLM's CPU build keeps Inductor's cache in

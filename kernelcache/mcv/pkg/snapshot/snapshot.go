@@ -131,7 +131,7 @@ func CaptureRoots(roots []RootOptions) (*Document, error) {
 		files := make([]File, 0)
 		walkErr := fs.WalkDir(rootFS.FS(), ".", func(relative string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
-				return skipUnreadableDirectory(relative, entry, walkErr)
+				return SkipDirectory(relative, entry, walkErr)
 			}
 			if relative == "." {
 				return nil
@@ -143,27 +143,29 @@ func CaptureRoots(roots []RootOptions) (*Document, error) {
 				}
 				return nil
 			}
+			if LeftOut(entry) != "" {
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			if entry.IsDir() {
 				directories = append(directories, relative)
 				return nil
 			}
-			if !entry.Type().IsRegular() {
-				return nil
-			}
-			digest, err := fileDigest(rootFS, filepath.FromSlash(relative))
-			if errors.Is(err, fs.ErrPermission) {
+			file, err := fileState(rootFS, relative)
+			switch {
+			case errors.Is(err, fs.ErrPermission):
 				// A runtime that runs as another user can write files only it can read.
 				logging.Warnf("Skipping cache file the capture cannot read: %s", relative)
 				return nil
-			}
-			if err != nil {
+			case errors.Is(err, fs.ErrNotExist):
+				// The runtime deleted it since its directory was listed.
+				return nil
+			case err != nil:
 				return err
 			}
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
-			files = append(files, File{Path: relative, Size: info.Size(), Digest: digest})
+			files = append(files, file)
 			return nil
 		})
 		closeErr := rootFS.Close()
@@ -262,42 +264,27 @@ func Compare(before, after *Document) ([]Delta, error) {
 	return deltas, nil
 }
 
-// skipUnreadableDirectory leaves out a directory that the capture cannot read, and fails the
-// walk for any other error. A runtime can keep a directory to itself: the CUDA driver makes its
-// JIT cache private to the user that the runtime runs as.
-func skipUnreadableDirectory(relative string, entry fs.DirEntry, walkErr error) error {
-	if relative != "." && entry != nil && entry.IsDir() && errors.Is(walkErr, fs.ErrPermission) {
-		logging.Warnf("Skipping cache directory the capture cannot read: %s", filepath.ToSlash(relative))
-		return filepath.SkipDir
-	}
-	return walkErr
-}
-
-func fileDigest(root *os.Root, path string) (string, error) {
-	file, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+// fileState identifies the content of a file by what it read. A file that the runtime writes to
+// meanwhile, such as a log, differs from its state in the next snapshot, as any changed file does.
+func fileState(root *os.Root, relative string) (File, error) {
+	file, err := root.OpenFile(filepath.FromSlash(relative), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return "", err
+		return File{}, err
 	}
 	defer file.Close()
-	before, err := file.Stat()
+	info, err := file.Stat()
 	if err != nil {
-		return "", err
+		return File{}, err
 	}
-	if !before.Mode().IsRegular() {
-		return "", fmt.Errorf("snapshot file is not regular: %s", path)
+	if !info.Mode().IsRegular() {
+		return File{}, fmt.Errorf("snapshot file is not regular: %s", relative)
 	}
 	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return "", err
-	}
-	after, err := file.Stat()
+	size, err := io.Copy(hash, io.LimitReader(file, info.Size()))
 	if err != nil {
-		return "", err
+		return File{}, err
 	}
-	if before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
-		return "", fmt.Errorf("snapshot file changed during hashing: %s", path)
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	return File{Path: relative, Size: size, Digest: hex.EncodeToString(hash.Sum(nil))}, nil
 }
 
 func fileParentDirectories(files []string) ([]string, bool) {

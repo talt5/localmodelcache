@@ -1,3 +1,4 @@
+import contextlib
 import http.client
 import http.server
 import importlib.util
@@ -365,13 +366,119 @@ class CaptureEntrypointTest(unittest.TestCase):
 
     def test_unchanged_message_says_when_the_runtime_wrote_nothing(self):
         with tempfile.TemporaryDirectory() as directory:
-            self.assertIn(
-                "wrote nothing", capture_entrypoint.unchanged_message(directory)
-            )
+            message = capture_entrypoint.unchanged_message(directory, "/tmp/vllm")
+            self.assertIn("wrote nothing under /tmp/vllm", message)
             os.mkdir(os.path.join(directory, "torch_compile_cache"))
-            self.assertIn(
-                "added no kernels", capture_entrypoint.unchanged_message(directory)
+            message = capture_entrypoint.unchanged_message(directory, "/tmp/vllm")
+            self.assertIn("added no kernels under /tmp/vllm", message)
+
+    def test_messages_name_the_cache_path_of_the_runtime(self):
+        path = capture_entrypoint.runtime_cache_path
+        self.assertEqual("/tmp/vllm", path(GROUPED_CAPTURE_CONFIG))
+        for cache_paths in ([], [{}], ["/tmp/vllm"], None):
+            config = {"cacheDir": "/workspace/cache/0", "cachePaths": cache_paths}
+            self.assertEqual("/workspace/cache/0", path(config))
+
+    @contextlib.contextmanager
+    def capture_of(self, *runs):
+        """Run the program on a ready workload, with the given behaviours of mcv --create."""
+        reports = []
+        with tempfile.TemporaryDirectory() as directory:
+            result_path = os.path.join(directory, "result.json")
+            creates = iter(runs)
+
+            def mcv(command):
+                self.assertEqual(result_path, command[command.index("--result") + 1])
+                self.assertFalse(os.path.exists(result_path), "an earlier result is left")
+                if "--create" in command:
+                    next(creates)(result_path)
+
+            with (
+                mock.patch.dict(os.environ, grouped_environment()),
+                mock.patch.object(capture_entrypoint, "RESULT_PATH", result_path),
+                mock.patch.object(capture_entrypoint, "CREATE_RETRY_DELAY_SECONDS", 0),
+                mock.patch.object(capture_entrypoint, "run_command", side_effect=mcv),
+                mock.patch.object(capture_entrypoint, "install_signal_handlers"),
+                mock.patch.object(
+                    capture_entrypoint, "wait_for_json_access", return_value={"token": "t"}
+                ),
+                mock.patch.object(capture_entrypoint, "wait_for_readiness"),
+                mock.patch.object(capture_entrypoint, "wait_for_shutdown"),
+                mock.patch.object(capture_entrypoint, "report", side_effect=reports.append),
+            ):
+                capture_entrypoint.main()
+            self.assertIsNone(next(creates, None), "mcv did not run as often as expected")
+        self.assertEqual(
+            ["WaitingForWorkload", "Capturing"], [report["state"] for report in reports[:-1]]
+        )
+        yield reports[-1]
+
+    @staticmethod
+    def mcv_fails(returncode, message=None):
+        def run(result_path):
+            if message is not None:
+                with open(result_path, "w", encoding="utf-8") as file:
+                    json.dump({"state": "Failed", "message": message}, file)
+            raise subprocess.CalledProcessError(returncode, ["/mcv"])
+
+        return run
+
+    @staticmethod
+    def mcv_creates(**result):
+        def run(result_path):
+            with open(result_path, "w", encoding="utf-8") as file:
+                json.dump({"state": "Succeeded", "imageReference": "a@sha256:b", **result}, file)
+
+        return run
+
+    def test_failed_capture_reports_what_mcv_says(self):
+        unauthorized = "push OCI image registry.example/cache: 401 Unauthorized"
+        with self.capture_of(
+            self.mcv_fails(1, "first"), self.mcv_fails(1, "second"), self.mcv_fails(1, unauthorized)
+        ) as report:
+            self.assertEqual("Failed", report["state"])
+            self.assertEqual("CaptureFailed", report["reason"])
+            self.assertIn(unauthorized, report["message"])
+            self.assertIn("the next Pod of the revision captures again", report["message"])
+
+    def test_failed_capture_never_reports_an_earlier_attempt(self):
+        with self.capture_of(
+            self.mcv_fails(1, "first"), self.mcv_fails(1, "second"), self.mcv_fails(-signal.SIGKILL)
+        ) as report:
+            self.assertIn("ran out of memory", report["message"])
+            self.assertNotIn("second", report["message"])
+        with self.capture_of(
+            self.mcv_fails(1, "first"), self.mcv_fails(1, "second"), self.mcv_fails(3)
+        ) as report:
+            self.assertIn("mcv exit code 3", report["message"])
+            self.assertNotIn("second", report["message"])
+        with self.capture_of(*[self.mcv_fails(-signal.SIGSEGV)] * 3) as report:
+            self.assertIn("signal 11", report["message"])
+
+    def test_capture_without_kernels_names_the_files_and_the_path(self):
+        with self.capture_of(
+            self.mcv_fails(
+                capture_entrypoint.MCV_EXIT_NO_KERNELS,
+                "no compiled kernels found: no vLLM, Triton or Habana cache among modelinfos",
             )
+        ) as report:
+            self.assertEqual("NoKernels", report["reason"])
+            self.assertIn("/tmp/vllm", report["message"])
+            self.assertIn("among modelinfos", report["message"])
+
+    def test_successful_capture_reports_what_the_image_leaves_out(self):
+        with self.capture_of(self.mcv_creates()) as report:
+            self.assertEqual("Succeeded", report["state"])
+            self.assertNotIn("message", report)
+        with self.capture_of(self.mcv_creates(message="leaves out runtime.log")) as report:
+            self.assertEqual("leaves out runtime.log", report["message"])
+        with self.capture_of(self.mcv_creates(message="x" * 5000)) as report:
+            self.assertEqual(1024, len(report["message"]))
+
+    def test_unchanged_capture_names_the_path_of_the_runtime(self):
+        with self.capture_of(self.mcv_creates(state="Unchanged")) as report:
+            self.assertEqual("Unchanged", report["state"])
+            self.assertIn("/tmp/vllm", report["message"])
 
     def test_readiness_retries_when_the_runtime_drops_the_connection(self):
         responses = [
@@ -412,23 +519,27 @@ class CaptureEntrypointTest(unittest.TestCase):
         wait.assert_called_once_with(capture_entrypoint.SNAPSHOT_RETRY_DELAY_SECONDS)
 
     def test_snapshot_fails_after_retry_limit(self):
-        failure = mock.Mock()
-        failure.poll.return_value = 4
-        with (
-            mock.patch.object(
-                capture_entrypoint.subprocess,
-                "Popen",
-                return_value=failure,
-            ) as run,
-            mock.patch.object(
-                capture_entrypoint.shutdown_event, "wait", return_value=False
-            ) as wait,
-        ):
-            with self.assertRaisesRegex(
-                RuntimeError,
-                f"after {capture_entrypoint.SNAPSHOT_RETRY_ATTEMPTS} attempts",
+        with tempfile.TemporaryDirectory() as directory:
+            result_path = os.path.join(directory, "result.json")
+            with (
+                mock.patch.object(capture_entrypoint, "RESULT_PATH", result_path),
+                mock.patch.object(
+                    capture_entrypoint,
+                    "run_command",
+                    side_effect=lambda _: self.mcv_fails(4, "read kernel.bin: input/output error")(
+                        result_path
+                    ),
+                ) as run,
+                mock.patch.object(
+                    capture_entrypoint.shutdown_event, "wait", return_value=False
+                ) as wait,
             ):
-                capture_entrypoint.create_snapshot("/workspace/cache/0")
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    f"after {capture_entrypoint.SNAPSHOT_RETRY_ATTEMPTS} attempts: "
+                    "read kernel.bin: input/output error",
+                ):
+                    capture_entrypoint.create_snapshot("/workspace/cache/0")
 
         self.assertEqual(capture_entrypoint.SNAPSHOT_RETRY_ATTEMPTS, run.call_count)
         self.assertEqual(

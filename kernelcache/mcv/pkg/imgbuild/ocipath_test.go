@@ -17,7 +17,6 @@ limitations under the License.
 package imgbuild
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -68,7 +67,7 @@ func TestOCISnapshotSkipsUnreadableDirectories(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(source, "nv"), 0o700) }) // #nosec G302 -- lets the test remove its directory
 
 	destination := filepath.Join(t.TempDir(), "snapshot")
-	require.NoError(t, snapshotOCICache(context.Background(), source, destination))
+	require.NoError(t, copyCache(source, destination))
 	require.FileExists(t, filepath.Join(destination, "torch_compile_cache", "hash", "kernel.bin"))
 	require.NoFileExists(t, filepath.Join(destination, "nv", "ComputeCache", "index"))
 }

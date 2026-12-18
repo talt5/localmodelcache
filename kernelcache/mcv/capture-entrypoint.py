@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run one capture after the runtime is ready and report its result."""
 
+import contextlib
 import http.client
 import json
 import logging
@@ -35,6 +36,8 @@ CREATE_RETRY_ATTEMPTS = 3
 CREATE_RETRY_DELAY_SECONDS = 15
 # mcv --create found files, but no cache that it can pack.
 MCV_EXIT_NO_KERNELS = 5
+# The most that a message in the status of the KernelCacheCapture holds.
+MAX_MESSAGE_LENGTH = 1024
 
 
 def env_seconds(name, default):
@@ -281,6 +284,27 @@ def run_command(command):
             terminate_process(process)
 
 
+def run_mcv(*arguments):
+    """Run mcv, which writes its result or why it failed to RESULT_PATH."""
+    # An earlier attempt can have left its own.
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(RESULT_PATH)
+    run_command(["/mcv", *arguments, "--result", RESULT_PATH])
+
+
+def mcv_failure(error):
+    """Say why mcv failed: in its own words, unless it ended before it could write them."""
+    if error.returncode == -signal.SIGKILL:
+        return "mcv was killed, most likely because the capture container ran out of memory"
+    if error.returncode < 0:
+        return f"mcv was ended by signal {-error.returncode}"
+    message = None
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        with open(RESULT_PATH, encoding="utf-8") as file:
+            message = json.load(file).get("message")
+    return message or f"mcv exit code {error.returncode}"
+
+
 def wait_for_json_access(path, description, timeout=None):
     if not path:
         raise_if_shutdown()
@@ -522,6 +546,8 @@ def capture_result():
     result["sourcePodName"] = os.environ.get("MCV_SOURCE_POD_NAME", "")
     result["captureSessionID"] = config["capture"]["sessionID"]
     result.setdefault("capturedAt", timestamp())
+    if "message" in result:
+        result["message"] = result["message"][:MAX_MESSAGE_LENGTH]
     return result
 
 
@@ -533,7 +559,7 @@ def failure_result(reason, message):
     return {
         "state": "Failed",
         "reason": reason,
-        "message": message[:1024],
+        "message": message[:MAX_MESSAGE_LENGTH],
         "completedAt": timestamp(),
         "sourcePodName": os.environ.get("MCV_SOURCE_POD_NAME", ""),
         "captureSessionID": config["capture"].get("sessionID", ""),
@@ -551,8 +577,7 @@ def wait_for_registry_access():
 
 
 def create_image(config, cache_dir, target_image):
-    command = [
-        "/mcv",
+    arguments = [
         "--create",
         "--builder",
         "oci",
@@ -560,8 +585,6 @@ def create_image(config, cache_dir, target_image):
         target_image,
         "--dir",
         cache_dir,
-        "--result",
-        RESULT_PATH,
         "--delta-from-snapshot",
         "--snapshot-file",
         SNAPSHOT_PATH,
@@ -569,26 +592,33 @@ def create_image(config, cache_dir, target_image):
     # Pods look for the cache where the capture says it is, whatever the runtime compiled.
     cache_paths = config.get("cachePaths") or [{}]
     if isinstance(cache_paths[0], dict) and cache_paths[0].get("ociPath"):
-        command += ["--oci-path", cache_paths[0]["ociPath"]]
+        arguments += ["--oci-path", cache_paths[0]["ociPath"]]
     for attempt in range(1, CREATE_RETRY_ATTEMPTS + 1):
         try:
-            run_command(command)
+            run_mcv(*arguments)
             return
         except subprocess.CalledProcessError as error:
-            # A registry that is down for a moment, or a file that is still being written.
+            # A registry can be down for a moment.
             if error.returncode == MCV_EXIT_NO_KERNELS or attempt == CREATE_RETRY_ATTEMPTS:
                 raise
             logger.warning(
-                "OCI cache image creation failed with exit code %s; retrying (%s/%s)",
-                error.returncode,
+                "OCI cache image creation failed; retrying (%s/%s): %s",
                 attempt,
                 CREATE_RETRY_ATTEMPTS,
+                mcv_failure(error),
             )
             if shutdown_event.wait(CREATE_RETRY_DELAY_SECONDS * attempt):
                 raise ShutdownRequested()
 
 
-def unchanged_message(cache_dir):
+def runtime_cache_path(config):
+    """Return the cache path in the runtime's container, which users know, unlike the sidecar's."""
+    cache_paths = config.get("cachePaths") or [{}]
+    path = cache_paths[0].get("containerPath") if isinstance(cache_paths[0], dict) else None
+    return path or config.get("cacheDir", "")
+
+
+def unchanged_message(cache_dir, runtime_path):
     try:
         with os.scandir(cache_dir) as entries:
             empty = next(entries, None) is None
@@ -596,38 +626,29 @@ def unchanged_message(cache_dir):
         empty = False
     if empty:
         return (
-            f"the runtime wrote nothing under {cache_dir}; check that it keeps its "
+            f"the runtime wrote nothing under {runtime_path}; check that it keeps its "
             "compile caches there, for example with VLLM_CACHE_ROOT or TRITON_CACHE_DIR"
         )
-    return f"the runtime added no kernels under {cache_dir} after the Pod started"
+    return f"the runtime added no kernels under {runtime_path} after the Pod started"
 
 
 def create_snapshot(cache_dir):
     logger.info("Creating baseline cache directory snapshot")
-    command = [
-        "/mcv",
-        "--snapshot",
-        "--dir",
-        cache_dir,
-        "--snapshot-file",
-        SNAPSHOT_PATH,
-    ]
     for attempt in range(1, SNAPSHOT_RETRY_ATTEMPTS + 1):
         try:
-            run_command(command)
+            run_mcv("--snapshot", "--dir", cache_dir, "--snapshot-file", SNAPSHOT_PATH)
             logger.info("Baseline cache directory snapshot created")
             return
         except subprocess.CalledProcessError as error:
             if attempt == SNAPSHOT_RETRY_ATTEMPTS:
                 raise RuntimeError(
-                    f"MCV cache snapshot failed after {attempt} attempts "
-                    f"with exit code {error.returncode}"
+                    f"MCV cache snapshot failed after {attempt} attempts: {mcv_failure(error)}"
                 ) from error
             logger.warning(
-                "MCV cache snapshot failed with exit code %s; retrying (%s/%s)",
-                error.returncode,
+                "MCV cache snapshot failed; retrying (%s/%s): %s",
                 attempt,
                 SNAPSHOT_RETRY_ATTEMPTS,
+                mcv_failure(error),
             )
             if shutdown_event.wait(SNAPSHOT_RETRY_DELAY_SECONDS):
                 raise ShutdownRequested()
@@ -636,9 +657,10 @@ def create_snapshot(cache_dir):
 def main():
     logger.info("KernelCache capture sidecar started")
     install_signal_handlers()
-    cache_dir = ""
+    runtime_path = ""
     try:
         config = capture_config()
+        runtime_path = runtime_cache_path(config)
         cache_dir = config.get("cacheDir", "")
         if not cache_dir:
             raise RuntimeError("MCV_CAPTURE_CONFIG cacheDir is required for capture")
@@ -676,7 +698,7 @@ def main():
         create_image(config, cache_dir, target_image)
         result = capture_result()
         if result.get("state") == "Unchanged":
-            result.setdefault("message", unchanged_message(cache_dir))
+            result.setdefault("message", unchanged_message(cache_dir, runtime_path))
             logger.info("No new cache directories found; OCI image creation skipped")
         else:
             logger.info("OCI cache image creation completed")
@@ -692,24 +714,17 @@ def main():
         )
     except subprocess.CalledProcessError as error:
         if error.returncode == MCV_EXIT_NO_KERNELS:
-            message = (
-                f"the runtime wrote files under {cache_dir}, but no vLLM, Triton or Habana "
-                "kernel cache; the capture sidecar's log lists them"
-            )
+            message = f"nothing to capture under {runtime_path}: {mcv_failure(error)}"
             logger.error("KernelCache capture found no kernels: %s", message)
             report(failure_result("NoKernels", message))
         else:
-            logger.error(
-                "OCI cache image creation failed with exit code %s", error.returncode
+            message = (
+                f"creating or pushing the cache image failed {CREATE_RETRY_ATTEMPTS} times, "
+                "and the next Pod of the revision captures again; the last failure: "
+                f"{mcv_failure(error)}"
             )
-            report(
-                failure_result(
-                    "CaptureFailed",
-                    f"creating or pushing the cache image failed {CREATE_RETRY_ATTEMPTS} "
-                    f"times (mcv exit code {error.returncode}); the next Pod of the "
-                    "revision captures again",
-                )
-            )
+            logger.error("KernelCache capture failed: %s", message)
+            report(failure_result("CaptureFailed", message))
     except ReadinessTimeout as error:
         logger.error("KernelCache readiness wait failed: %s", error)
         report(failure_result("CaptureFailed", str(error)))
