@@ -236,18 +236,20 @@ Pod and on the `KernelCache`, and lists the Pod in `status.ignoredBy`, which kee
 `IGNORED` column says how long ago the last one was found:
 
 ```console
-$ kubectl get kernelcaches
-NAME                         STATE   GPU                                            CPU   MOUNTTYPE   PODS-USING   IGNORED   AGE
-qwen-kc-77885694c9-rtx-pro   Ready   NVIDIA RTX PRO 6000 Blackwell Server Edition         oci         1            4m        2h
-$ kubectl get kernelcache qwen-kc-77885694c9-rtx-pro -o jsonpath='{.status.ignoredBy[0].message}'
-the runtime compiled again: torch_compile_cache/812060ef78, torch_compile_cache/torch_aot_compile/…
+$ kubectl get kernelcache qwen-bf16
+NAME        STATE   GPU                                            CPU   MOUNTTYPE   PODS-USING   IGNORED   AGE
+qwen-bf16   Ready   NVIDIA RTX PRO 4500 Blackwell Server Edition         oci         1            17s       2m31s
+$ kubectl get kernelcache qwen-bf16 -o jsonpath='{.status.ignoredBy[0].message}'
+the runtime compiled again: torch_compile_cache/ad15f024cb, torch_compile_cache/torch_aot_compile/7905b1ec…
 ```
 
 Nothing is replaced, since the cause can be a difference between the nodes, such as another driver.
 To capture again, delete the `KernelCache` and its `KernelCacheCapture`; the next Pod on that GPU
 model captures.
 
-The check knows the folders of vLLM, and reports nothing for other runtimes. Like the capture
+The check knows the folders of vLLM, and reports nothing for other runtimes. Nor does it report a
+runtime that compiles again into the folders of the cache: vLLM 0.35 does on CPUs, where it cannot
+load the model that it compiled ahead of time, with or without a kernel cache. Like the capture
 container, it has no resources of its own. A policy that refuses ephemeral containers leaves Pods
 unchecked, and they run as before.
 
@@ -264,8 +266,8 @@ model or configuration gets `state: Error` with the reason `TargetMismatch`, and
 it:
 
 ```console
-$ kubectl get kernelcache qwen-on-l4 -o jsonpath='{.status.verification.message}'
-the image was captured for GPU model "NVIDIA L4", not "Tesla T4"
+$ kubectl get kernelcache qwen-on-6000 -o jsonpath='{.status.verification.message}'
+the image was captured for GPU model "NVIDIA RTX PRO 4500 Blackwell Server Edition", not "NVIDIA RTX PRO 6000 Blackwell Server Edition"
 ```
 
 With `kernelcache.artifactSecurity.mode: none` nothing is signed or checked, and a `KernelCache`
