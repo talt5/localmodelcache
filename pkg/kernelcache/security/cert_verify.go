@@ -17,10 +17,13 @@ limitations under the License.
 package security
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +32,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/sigstore/cosign/v3/pkg/cosign"
 	ociremote "github.com/sigstore/cosign/v3/pkg/oci/remote"
+	"github.com/sigstore/sigstore/pkg/cryptoutils"
 
 	"github.com/talt5/localmodelcache/pkg/kernelcache/types"
 )
@@ -75,7 +79,38 @@ func newCertVerifier(ctx context.Context, cfg types.CertConfig, src SecretSource
 	if !pool.AppendCertsFromPEM(caPEM) {
 		return nil, fmt.Errorf("trust bundle %q: no valid CA certificate found", cfg.TrustBundle)
 	}
+	for _, ca := range signerCACertificates(loadCtx, src, cfg, caPEM) {
+		pool.AddCert(ca)
+	}
 	return &certVerifier{caPool: pool, subjectPattern: subjectPattern}, nil
+}
+
+// signerCACertificates returns the CA certificates that the signing Secret came with, if the trust
+// bundle holds a certificate of the same CA, that is, of the same name. cert-manager renews the
+// certificate of the CA, often with a new key, months before the old one expires. The signer stays
+// in use until its own renewal, and until then only the old certificate vouches for what it signs.
+func signerCACertificates(ctx context.Context, src SecretSource, cfg types.CertConfig, trustBundle []byte) []*x509.Certificate {
+	if cfg.SigningSecret == "" {
+		return nil
+	}
+	trusted, err := cryptoutils.UnmarshalCertificatesFromPEM(trustBundle)
+	if err != nil {
+		return nil
+	}
+	// Whoever only verifies has no signing Secret. The trust bundle is enough for them.
+	signer, err := src.GetSecret(ctx, cfg.SigningSecret)
+	if err != nil {
+		return nil
+	}
+	issuers, err := cryptoutils.UnmarshalCertificatesFromPEM(signer[cmp.Or(cfg.SigningChainKey, defaultSigningChainKey)])
+	if err != nil {
+		return nil
+	}
+	return slices.DeleteFunc(issuers, func(issuer *x509.Certificate) bool {
+		return !issuer.IsCA || !slices.ContainsFunc(trusted, func(ca *x509.Certificate) bool {
+			return len(ca.Subject.Names) > 0 && bytes.Equal(ca.RawSubject, issuer.RawSubject)
+		})
+	})
 }
 
 // requireDataKey returns a non-empty value for key in secret/configmap data,
@@ -172,16 +207,14 @@ func (v *certVerifier) Verify(ctx context.Context, req types.VerifyRequest) (typ
 		RegistryClientOpts: []ociremote.Option{ociremote.WithRemoteOptions(remoteClientOpts...)},
 	}
 
-	// The image exists (digest resolved), so a cosign error here means the
-	// signature is missing or does not verify: a completed, failed check.
 	sigs, _, err := cosign.VerifyImageSignatures(ctx, digestRef, co)
 	if err != nil {
-		// A cosign error here means the signature check itself failed (missing or
-		// invalid signature), not an operational failure - so it is reported as
-		// Verified=false with a nil error, per the Verifier contract.
+		if !isFailedCheck(err) {
+			return res, fmt.Errorf("read the signatures of image %q: %w", req.ImageRef, err)
+		}
 		res.Verified = false
 		res.Reason = err.Error()
-		return res, nil //nolint:nilerr // failed check, not an operational error
+		return res, nil
 	}
 	if len(sigs) == 0 {
 		res.Verified = false
@@ -191,4 +224,12 @@ func (v *certVerifier) Verify(ctx context.Context, req types.VerifyRequest) (typ
 
 	res.Verified = true
 	return res, nil
+}
+
+// isFailedCheck tells a signature that is missing or does not verify, which is the result of a
+// completed check, from a registry that did not give out the signatures.
+func isFailedCheck(err error) bool {
+	var missing *cosign.ErrNoSignaturesFound
+	var mismatch *cosign.ErrNoMatchingSignatures
+	return errors.As(err, &missing) || errors.As(err, &mismatch)
 }

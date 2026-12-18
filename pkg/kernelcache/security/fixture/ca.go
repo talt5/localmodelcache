@@ -82,6 +82,21 @@ func NewCA(tb testing.TB, opts ...CAOption) *TestCA {
 	return &TestCA{Cert: cert, Key: key, CertPEM: pemBlock("CERTIFICATE", der)}
 }
 
+// Renew returns the CA with a new certificate that is valid from now on, for the same key, as
+// cert-manager renews a CA whose private key it keeps.
+func (ca *TestCA) Renew(tb testing.TB) *TestCA {
+	tb.Helper()
+	tmpl := *ca.Cert
+	tmpl.SerialNumber = big.NewInt(4)
+	tmpl.NotBefore = time.Now().Add(-time.Minute)
+	tmpl.NotAfter = time.Now().Add(48 * time.Hour)
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &ca.Key.PublicKey, ca.Key)
+	require.NoError(tb, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(tb, err)
+	return &TestCA{Cert: cert, Key: ca.Key, CertPEM: pemBlock("CERTIFICATE", der)}
+}
+
 // IssueIntermediate issues an intermediate CA from the test CA.
 func (ca *TestCA) IssueIntermediate(tb testing.TB) *TestCA {
 	tb.Helper()

@@ -50,7 +50,8 @@ type CertConfig struct {
 
 	// SigningSecret references the Secret ("namespace/name") holding the signing
 	// material: the private key, leaf certificate, and CA chain. Required for
-	// signing; unused by verification.
+	// signing. Verification trusts its CA as well if the trust bundle holds
+	// another certificate of the same CA, which cert-manager has renewed.
 	SigningSecret string `json:"signingSecret,omitempty"`
 
 	// SigningKeyKey, SigningCertKey, and SigningChainKey override the data keys

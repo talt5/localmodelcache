@@ -18,10 +18,10 @@ package reconcilers
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -37,115 +37,96 @@ import (
 	kernelcachetypes "github.com/talt5/localmodelcache/pkg/kernelcache/types"
 )
 
+// reconcileArtifactVerification checks the signature of the cache image and records the result. A
+// cache that passed stays verified: its image is named by digest and cannot change, so a later
+// check could only fail for a reason that says nothing about it, such as a signing certificate
+// that expired since, a renewed CA or a registry that is down.
 func (r *KernelCacheReconciler) reconcileArtifactVerification(
 	ctx context.Context,
 	kernelCache *v1alpha1.KernelCache,
 	config *kernelcacheconfig.KernelCacheConfig,
-) (bool, error) {
-	mode := config.ArtifactSecurity.Mode
-	if verification := kernelCache.Status.Verification; verification != nil && verification.Mode == mode &&
-		verification.State == v1alpha1.KernelCacheArtifactSecurityStateSkipped {
-		return mode == "none", nil
+) (v1alpha1.KernelCacheVerificationStatus, error) {
+	if previous := kernelCache.Status.Verification; previous != nil && previous.Mode == artifactSecurityMode(config) && verificationPassed(*previous) {
+		return *previous, nil
+	}
+	verification := r.verifyArtifact(ctx, kernelCache, config)
+	return verification, r.updateVerificationStatus(ctx, kernelCache, verification)
+}
+
+func verificationPassed(verification v1alpha1.KernelCacheVerificationStatus) bool {
+	return verification.Verified || verification.State == v1alpha1.KernelCacheArtifactSecurityStateSkipped
+}
+
+// verificationRetryAfter is when to check a cache again that did not pass.
+func verificationRetryAfter(verification v1alpha1.KernelCacheVerificationStatus) time.Duration {
+	switch verification.Reason {
+	case reasonVerifierUnavailable, reasonRegistryUnavailable:
+		return verificationRetryDelay
+	default:
+		return failedVerificationRetryDelay
+	}
+}
+
+// verifyArtifact checks the signature of the cache image with the configured CA and identity.
+func (r *KernelCacheReconciler) verifyArtifact(
+	ctx context.Context,
+	kernelCache *v1alpha1.KernelCache,
+	config *kernelcacheconfig.KernelCacheConfig,
+) v1alpha1.KernelCacheVerificationStatus {
+	mode := artifactSecurityMode(config)
+	if mode == artifactSecurityModeNone {
+		return v1alpha1.KernelCacheVerificationStatus{
+			Mode:    mode,
+			State:   v1alpha1.KernelCacheArtifactSecurityStateSkipped,
+			Reason:  "VerificationNotConfigured",
+			Message: "artifact verification is not configured",
+		}
+	}
+	failed := func(reason, message string) v1alpha1.KernelCacheVerificationStatus {
+		return v1alpha1.KernelCacheVerificationStatus{
+			Mode: mode, State: v1alpha1.KernelCacheArtifactSecurityStateFailed, Reason: reason, Message: message,
+		}
 	}
 
 	reader := r.Reader
 	if reader == nil {
 		reader = r.Client
 	}
-	verifier, err := kernelcachesecurity.NewVerifier(ctx, config.ArtifactSecurity.ToSecurityConfig(), kernelcachesecurity.NewKubernetesSecretSource(reader))
+	verifier, err := kernelcachesecurity.NewVerifier(ctx, artifactSecurityConfig(config), kernelcachesecurity.NewKubernetesSecretSource(reader))
 	if err != nil {
-		statusErr := r.updateVerificationStatus(ctx, kernelCache, v1alpha1.KernelCacheVerificationStatus{
-			Mode:    mode,
-			State:   v1alpha1.KernelCacheArtifactSecurityStateFailed,
-			Reason:  "VerifierUnavailable",
-			Message: err.Error(),
-		})
-		if statusErr != nil {
-			return false, errors.Join(statusErr, err)
-		}
-		return false, err
+		return failed(reasonVerifierUnavailable, err.Error())
 	}
-
-	request := kernelcachetypes.VerifyRequest{
-		ImageRef: kernelCache.Spec.Artifact.ImageReference,
+	image := kernelCache.Spec.Artifact.ImageReference
+	registryAccess, err := registry.NewControllerRegistryAccess(ctx, reader, kernelCache.Namespace, config.Registry, image)
+	if err != nil {
+		return failed(reasonRegistryUnavailable, err.Error())
+	}
+	result, err := verifier.Verify(ctx, kernelcachetypes.VerifyRequest{
+		ImageRef: image,
 		RegistrySettings: kernelcachetypes.RegistrySettings{
-			RegistryInsecure: config.Registry.Insecure,
-		},
-	}
-	if config.ArtifactSecurity.Mode == string(kernelcachetypes.ModeCert) {
-		registryAccess, registryAccessErr := registry.NewControllerRegistryAccess(ctx, reader, kernelCache.Namespace, config.Registry, request.ImageRef)
-		if registryAccessErr != nil {
-			statusErr := r.updateVerificationStatus(ctx, kernelCache, v1alpha1.KernelCacheVerificationStatus{
-				Mode:    mode,
-				State:   v1alpha1.KernelCacheArtifactSecurityStateFailed,
-				Reason:  "RegistryUnavailable",
-				Message: registryAccessErr.Error(),
-			})
-			if statusErr != nil {
-				return false, errors.Join(statusErr, registryAccessErr)
-			}
-			return false, registryAccessErr
-		}
-		request.RegistrySettings = kernelcachetypes.RegistrySettings{
 			RegistryTransport:     registryAccess.Transport,
 			RegistryAuthenticator: registryAccess.Authenticator,
 			RegistryInsecure:      registryAccess.Insecure,
-		}
-	}
-	result, err := verifier.Verify(ctx, request)
+		},
+	})
 	if err != nil {
-		statusErr := r.updateVerificationStatus(ctx, kernelCache, v1alpha1.KernelCacheVerificationStatus{
-			Mode:    mode,
-			State:   v1alpha1.KernelCacheArtifactSecurityStateFailed,
-			Reason:  "VerificationError",
-			Message: err.Error(),
-		})
-		if statusErr != nil {
-			return false, errors.Join(statusErr, err)
-		}
-		return false, err
+		return failed(reasonRegistryUnavailable, err.Error())
 	}
-
-	if result.Mode == kernelcachetypes.ModeDisabled {
-		return true, r.updateVerificationStatus(ctx, kernelCache, v1alpha1.KernelCacheVerificationStatus{
-			Mode:    "none",
-			State:   v1alpha1.KernelCacheArtifactSecurityStateSkipped,
-			Reason:  "VerificationNotConfigured",
-			Message: "artifact verification is not configured",
-		})
-	}
-	parts := strings.SplitN(kernelCache.Spec.Artifact.ImageReference, "@", 2)
-	if len(parts) != 2 || result.Digest != parts[1] {
-		return false, r.updateVerificationStatus(ctx, kernelCache, v1alpha1.KernelCacheVerificationStatus{
-			Mode:    string(result.Mode),
-			State:   v1alpha1.KernelCacheArtifactSecurityStateFailed,
-			Reason:  "VerifiedDigestMismatch",
-			Message: fmt.Sprintf("verifier returned digest %q for artifact %q", result.Digest, kernelCache.Spec.Artifact.ImageReference),
-		})
+	if _, digest, _ := strings.Cut(image, "@"); result.Digest != digest {
+		return failed("VerifiedDigestMismatch", fmt.Sprintf("verifier returned digest %q for artifact %q", result.Digest, image))
 	}
 	if !result.Verified {
-		return false, r.updateVerificationStatus(ctx, kernelCache, v1alpha1.KernelCacheVerificationStatus{
-			Mode:    string(result.Mode),
-			State:   v1alpha1.KernelCacheArtifactSecurityStateFailed,
-			Reason:  "VerificationFailed",
-			Message: result.Reason,
-		})
+		return failed(reasonVerificationFailed, result.Reason)
 	}
-
 	now := metav1.Now()
-	verifiedAt := &now
-	if previous := kernelCache.Status.Verification; previous != nil && previous.Mode == string(result.Mode) &&
-		previous.State == v1alpha1.KernelCacheArtifactSecurityStateSucceeded && previous.VerifiedAt != nil {
-		verifiedAt = previous.VerifiedAt.DeepCopy()
-	}
-	return true, r.updateVerificationStatus(ctx, kernelCache, v1alpha1.KernelCacheVerificationStatus{
-		Mode:       string(result.Mode),
+	return v1alpha1.KernelCacheVerificationStatus{
+		Mode:       mode,
 		State:      v1alpha1.KernelCacheArtifactSecurityStateSucceeded,
 		Verified:   true,
 		Reason:     "VerificationSucceeded",
 		Message:    "artifact verification completed",
-		VerifiedAt: verifiedAt,
-	})
+		VerifiedAt: &now,
+	}
 }
 
 func (r *KernelCacheReconciler) updateVerificationStatus(
