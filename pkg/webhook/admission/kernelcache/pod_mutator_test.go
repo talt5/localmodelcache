@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/stretchr/testify/require"
 	admissionv1 "k8s.io/api/admission/v1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -39,7 +41,10 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
 
 // podMutatorFixture is a vLLM Deployment, its ReplicaSet and a Pod about to be created from it.
@@ -328,4 +333,35 @@ func TestPodMutatorAdmitsPodsWhenItCannotDecide(t *testing.T) {
 		require.Contains(t, response.Warnings[0], "timeout")
 		require.Equal(t, "vllm", patchedLabel(response))
 	})
+}
+
+// A Deployment's name can be longer than a label's value. The API server refused its Pods.
+func TestPodMutatorAdmitsPodsOfADeploymentWithALongName(t *testing.T) {
+	cluster := newGPUCluster(t)
+	long := strings.Repeat("a", 60) + "." + strings.Repeat("b", 192)
+	deployment := cluster.deployment.DeepCopy()
+	deployment.ResourceVersion, deployment.Name = "", long
+	require.NoError(t, cluster.mutator.Client.Create(t.Context(), deployment))
+	replicaSet := &appsv1.ReplicaSet{}
+	require.NoError(t, cluster.mutator.Client.Get(t.Context(), client.ObjectKeyFromObject(cluster.replicaSet), replicaSet))
+	replicaSet.OwnerReferences[0].Name = long
+	require.NoError(t, cluster.mutator.Client.Update(t.Context(), replicaSet))
+
+	pod := cluster.admit(t)
+	for key, value := range pod.Labels {
+		require.Empty(t, validation.IsValidLabelValue(value), key)
+	}
+	require.Equal(t, long, workload.RecordedDeployment(pod))
+	require.True(t, hasSidecar(pod))
+	pod.Namespace = "team"
+	identity, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	require.NoError(t, err)
+	require.Equal(t, long, identity.Factors[cacheidentity.WorkloadNameFactor])
+
+	var config captureconfig.CaptureConfig
+	sidecar := pod.Spec.Containers[findContainerIndex(pod.Spec.Containers, sidecarName)]
+	require.NoError(t, json.Unmarshal([]byte(containerEnvValue(sidecar, captureconfig.CaptureConfigEnv)), &config))
+	require.Equal(t, constants.KernelCacheCaptureRevisionName(long, "669889f77f", ""), config.Capture.Name)
+	_, err = name.NewTag(config.TargetImage, name.StrictValidation)
+	require.NoError(t, err)
 }

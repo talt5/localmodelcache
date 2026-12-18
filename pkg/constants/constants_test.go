@@ -20,7 +20,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestKernelCacheCaptureRevisionName(t *testing.T) {
@@ -39,6 +41,21 @@ func TestKernelCacheCaptureRevisionName(t *testing.T) {
 
 func TestKernelCacheTargetImage(t *testing.T) {
 	assert.Equal(t, "registry.example:5000/test/kernel-cache-qwen:capture-id", KernelCacheTargetImage("registry.example:5000/", "test", "qwen", "capture-id"))
+	name63 := strings.Repeat("q", 63)
+	assert.Equal(t, "registry.example:5000/test/kernel-cache-"+name63+":capture-id", KernelCacheTargetImage("registry.example:5000", "test", name63, "capture-id"))
+}
+
+// Clients refuse a registry and repository of more than 255 characters, and a Deployment's name
+// alone can have 253.
+func TestKernelCacheTargetImageOfALongName(t *testing.T) {
+	long := strings.Repeat("a", 60) + "." + strings.Repeat("b", 192)
+	image := KernelCacheTargetImage("image-registry.openshift-image-registry.svc:5000", strings.Repeat("n", 63), long, "capture-id")
+	tag, err := name.NewTag(image, name.StrictValidation)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(tag.Repository.Name()), 255)
+	assert.Contains(t, image, "/kernel-cache-aaaaaaaa")
+	assert.Equal(t, image, KernelCacheTargetImage("image-registry.openshift-image-registry.svc:5000", strings.Repeat("n", 63), long, "capture-id"))
+	assert.NotEqual(t, image, KernelCacheTargetImage("image-registry.openshift-image-registry.svc:5000", strings.Repeat("n", 63), long[:252]+"c", "capture-id"))
 }
 
 func TestKernelCacheGPUTargetImage(t *testing.T) {

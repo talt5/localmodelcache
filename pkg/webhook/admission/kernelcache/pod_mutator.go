@@ -98,10 +98,7 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 		// Another webhook changed the Pod, and the API server calls this one again.
 		return admission.ValidationResponse(true, "")
 	}
-	if pod.Labels == nil {
-		pod.Labels = map[string]string{}
-	}
-	pod.Labels[constants.KernelCacheWorkloadLabelKey] = deployment.Name
+	workload.RecordDeployment(pod, deployment.Name)
 
 	sidecarInjection := kernelCacheConfig.DefaultSidecarInjection
 	if value := pod.Annotations[constants.KernelCacheSidecarInjectionAnnotationKey]; strings.TrimSpace(value) != "" {

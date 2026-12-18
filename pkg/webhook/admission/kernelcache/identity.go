@@ -25,6 +25,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
 
 type workloadRef struct {
@@ -34,7 +35,7 @@ type workloadRef struct {
 
 // identityForPod builds the KernelCache identity from the Pod workload, runtime container, and model URI.
 func identityForPod(pod *corev1.Pod, modelURI string) (v1alpha1.KernelCacheIdentity, error) {
-	workload, err := workloadRefForPod(pod)
+	source, err := workloadRefForPod(pod)
 	if err != nil {
 		return v1alpha1.KernelCacheIdentity{}, err
 	}
@@ -46,15 +47,14 @@ func identityForPod(pod *corev1.Pod, modelURI string) (v1alpha1.KernelCacheIdent
 
 	identityFactors := buildRuntimeIdentityFactors(pod, container, modelURI)
 	identityFactors.Namespace = pod.Namespace
-	identityFactors.WorkloadKind = workload.Kind
-	identityFactors.WorkloadName = workload.Name
+	identityFactors.WorkloadKind = source.Kind
+	identityFactors.WorkloadName = source.Name
 	return cacheidentity.Build(identityFactors)
 }
 
-// workloadRefForPod reads the Deployment that the webhook resolved for the Pod and recorded in
-// the kernelcache-workload label.
+// workloadRefForPod reads the Deployment that the webhook resolved for the Pod and recorded on it.
 func workloadRefForPod(pod *corev1.Pod) (workloadRef, error) {
-	if name := pod.Labels[constants.KernelCacheWorkloadLabelKey]; name != "" {
+	if name := workload.RecordedDeployment(pod); name != "" {
 		return workloadRef{Kind: constants.KernelCacheWorkloadKind, Name: name}, nil
 	}
 	return workloadRef{}, errors.New("workload identity label is required")
