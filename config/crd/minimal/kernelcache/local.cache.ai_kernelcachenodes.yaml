@@ -19,6 +19,10 @@ spec:
     - jsonPath: .status.gpuModels
       name: GPU
       type: string
+    - jsonPath: .status.cpuModels
+      name: CPU
+      priority: 1
+      type: string
     - jsonPath: .status.counts.cachesReady
       name: Ready
       type: integer

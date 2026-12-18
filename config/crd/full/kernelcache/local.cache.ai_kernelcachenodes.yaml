@@ -20,6 +20,10 @@ spec:
     - jsonPath: .status.gpuModels
       name: GPU
       type: string
+    - jsonPath: .status.cpuModels
+      name: CPU
+      priority: 1
+      type: string
     - jsonPath: .status.counts.cachesReady
       name: Ready
       type: integer
@@ -102,6 +106,11 @@ spec:
                 - cachesReady
                 - totalPodsUsing
                 type: object
+              cpuModels:
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               gpuModels:
                 items:
                   type: string

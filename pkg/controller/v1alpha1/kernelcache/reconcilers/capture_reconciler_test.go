@@ -171,6 +171,22 @@ func TestCompleteCaptureStatusIncludesPodRuntimeConfigFactors(t *testing.T) {
 	status = v1alpha1.KernelCacheCaptureStatus{}
 	require.ErrorContains(t, reconciler.completeCaptureStatus(t.Context(), &status, capture), "NVIDIA L4")
 	require.Nil(t, status.Artifact)
+
+	// A cache made without a GPU names its CPU, and only a Pod on that CPU completes its capture.
+	capture.Spec.GPUModel = ""
+	capture.Spec.CPUModel = "AMD EPYC 7R32"
+	pod.Status = linkerStatus(gpumodel.Decision{CPUModel: "AMD EPYC 7R32", Identified: true})
+	require.NoError(t, client.Status().Update(t.Context(), pod))
+	status = v1alpha1.KernelCacheCaptureStatus{}
+	require.NoError(t, reconciler.completeCaptureStatus(t.Context(), &status, capture))
+	require.Equal(t, "AMD EPYC 7R32", status.Artifact.CPUModel)
+	require.Empty(t, status.Artifact.GPUModel)
+
+	pod.Status = linkerStatus(gpumodel.Decision{CPUModel: "Intel(R) Xeon(R) Platinum 8488C", Identified: true})
+	require.NoError(t, client.Status().Update(t.Context(), pod))
+	status = v1alpha1.KernelCacheCaptureStatus{}
+	require.ErrorContains(t, reconciler.completeCaptureStatus(t.Context(), &status, capture), "the CPU Intel(R) Xeon(R) Platinum 8488C")
+	require.Nil(t, status.Artifact)
 }
 
 func TestGeneratedCapturePodRequiresRevisionLabel(t *testing.T) {

@@ -26,6 +26,7 @@ import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 // +kubebuilder:resource:shortName=kcc
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=".status.phase"
 // +kubebuilder:printcolumn:name="GPU",type=string,JSONPath=".spec.gpuModel"
+// +kubebuilder:printcolumn:name="CPU",type=string,JSONPath=".spec.cpuModel"
 // +kubebuilder:printcolumn:name="Image",type=string,JSONPath=".status.artifact.imageReference"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 type KernelCacheCapture struct {
@@ -47,6 +48,12 @@ type KernelCacheCaptureSpec struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=128
 	GPUModel string `json:"gpuModel,omitempty"`
+
+	// CPUModel is the model of the CPU to capture on, as /proc/cpuinfo names it, for a capture on
+	// nodes without an NVIDIA GPU. Each CPU model has a capture of its own there.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	CPUModel string `json:"cpuModel,omitempty"`
 
 	// TargetImage is the capture destination. If empty, the capture integration generates one.
 	// +optional

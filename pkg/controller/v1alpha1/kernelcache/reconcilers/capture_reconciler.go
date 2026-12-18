@@ -722,8 +722,9 @@ func (r *KernelCacheCaptureReconciler) completeCaptureStatus(ctx context.Context
 		}
 		return errCaptureProducerGone
 	}
-	if decision, _ := gpumodel.DecisionOf(capturePod); decision != nil && decision.GPUModel != capture.Spec.GPUModel {
-		return fmt.Errorf("the capture is for GPU model %q, and its Pod ran on %q", capture.Spec.GPUModel, decision.GPUModel)
+	target := gpumodel.TargetOf(capture.Spec.GPUModel, capture.Spec.CPUModel)
+	if decision, _ := gpumodel.DecisionOf(capturePod); decision != nil && decision.Target() != target {
+		return fmt.Errorf("the capture is for %s, and its Pod ran on %s", target, decision.Target())
 	}
 	for index := range cachePaths {
 		requested := cachePaths[index].ContainerName
@@ -775,6 +776,7 @@ func (r *KernelCacheCaptureReconciler) completeCaptureStatus(ctx context.Context
 		CachePaths:     cachePaths,
 		Identity:       cacheIdentity,
 		GPUModel:       capture.Spec.GPUModel,
+		CPUModel:       gpumodel.TargetOf(capture.Spec.GPUModel, capture.Spec.CPUModel).CPUModel,
 	}
 	if !reflect.DeepEqual(status.Artifact, artifact) {
 		status.KernelCacheRef = nil

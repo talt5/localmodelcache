@@ -37,17 +37,18 @@ import (
 	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/podconfig"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registryauth"
 )
 
-// prepareCapture readies a Pod that can land on a GPU model which has no kernel cache yet. Its
+// prepareCapture readies a Pod that can land on a GPU or CPU model which has no kernel cache yet. Its
 // cache path becomes a volume that a capture container can read, and the linker carries the
 // capture plan. The controller adds the capture container once the runtime is ready, so the Pod
-// gets no container that could hold up its start. mounted are the models of the caches that the
-// Pod already has. On a node whose cache the linker loads, nothing is captured.
-func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig, gpus podGPUs, mounted []string) error {
+// gets no container that could hold up its start. mounted are what the caches that the Pod
+// already has are for. On a node whose cache the linker loads, nothing is captured.
+func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig, gpus podGPUs, mounted []gpumodel.Target) error {
 	if _, prepared, err := captureconfig.PlanOf(pod); prepared || err != nil {
 		return err
 	}
@@ -82,7 +83,7 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 		if len(capture.Spec.CachePaths) > 0 {
 			updatedConfig.CachePaths = append([]v1alpha1.KernelCachePath(nil), capture.Spec.CachePaths...)
 		}
-		if capture.Spec.TargetImage != "" && capture.Spec.GPUModel == "" {
+		if capture.Spec.TargetImage != "" && gpumodel.TargetOf(capture.Spec.GPUModel, capture.Spec.CPUModel).Name() == "" {
 			updatedConfig.TargetImage = capture.Spec.TargetImage
 		}
 	}
@@ -199,8 +200,8 @@ func captureFinished(capture *v1alpha1.KernelCacheCapture) bool {
 	}
 }
 
-// captureNeeded reports whether the Pod can land on a GPU model that has neither a cache nor a
-// finished capture, and returns that model's capture if it exists already.
+// captureNeeded reports whether the Pod can land on a GPU or CPU model that has neither a cache nor
+// a finished capture, and returns that model's capture if it exists already.
 func captureNeeded(
 	ctx context.Context,
 	reader client.Reader,
@@ -208,7 +209,7 @@ func captureNeeded(
 	workload workloadRef,
 	revisionID string,
 	gpus podGPUs,
-	mounted []string,
+	mounted []gpumodel.Target,
 ) (*v1alpha1.KernelCacheCapture, bool, error) {
 	models := gpus.models
 	if len(models) == 0 {
@@ -219,14 +220,14 @@ func captureNeeded(
 		if gpus.request.NVIDIA {
 			return nil, true, nil
 		}
-		models = []string{""}
+		models = []gpumodel.Target{{}}
 	}
 	for _, model := range models {
 		if slices.Contains(mounted, model) {
 			continue
 		}
 		capture := &v1alpha1.KernelCacheCapture{}
-		name := constants.KernelCacheCaptureRevisionName(workload.Name, revisionID, model)
+		name := constants.KernelCacheCaptureRevisionName(workload.Name, revisionID, model.Name())
 		if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, capture); err != nil {
 			if apierrors.IsNotFound(err) {
 				return nil, true, nil

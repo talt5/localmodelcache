@@ -18,14 +18,34 @@ package kernelcachenode
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/talt5/localmodelcache/pkg/kernelcache/cpumodel"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 )
+
+// defaultCPUInfo is the cpuinfo of an agent that names none.
+var defaultCPUInfo = cpumodel.CPUInfo
+
+// cpuModels returns the models of the node's CPUs, which caches made without a GPU are for.
+func (r *KernelCacheNodeReconciler) cpuModels() ([]string, error) {
+	path := r.CPUInfo
+	if path == "" {
+		path = defaultCPUInfo
+	}
+	models, err := cpumodel.Detect(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Without the file no cache made without a GPU loads on the node.
+		return nil, nil
+	}
+	return models, err
+}
 
 func (r *KernelCacheNodeReconciler) gpuModels() ([]string, error) {
 	root := r.DriverRoot

@@ -56,7 +56,9 @@ import (
 )
 
 const (
-	teslaT4  = "Tesla T4"
+	teslaT4 = "Tesla T4"
+	// testCPU is the CPU of the nodes without an NVIDIA GPU in the tests.
+	testCPU  = "AMD EPYC 7R32"
 	nvidiaL4 = "NVIDIA L4"
 	// testTargetImage is where the webhook sends the captures of the test revision.
 	testTargetImage = "registry.example/team/cache:session"

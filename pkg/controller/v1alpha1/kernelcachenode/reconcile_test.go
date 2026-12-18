@@ -142,7 +142,7 @@ func TestReconcileRetriesStatusConflict(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: cacheName, Namespace: cacheNamespace},
 		Spec: v1alpha1.KernelCacheSpec{
 			NodeGroupRef: &corev1.LocalObjectReference{Name: nodeGroup.Name},
-			Artifact:     v1alpha1.KernelCacheArtifact{ImageReference: imageReference},
+			Artifact:     v1alpha1.KernelCacheArtifact{ImageReference: imageReference, CPUModel: testCPU},
 		},
 	}
 	kernelCacheNode := &v1alpha1.KernelCacheNode{
@@ -241,7 +241,7 @@ func TestReconcileKeepsReadyCacheAfterJobDeletion(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: cacheName, Namespace: cacheNamespace},
 		Spec: v1alpha1.KernelCacheSpec{
 			NodeGroupRef: &corev1.LocalObjectReference{Name: nodeGroup.Name},
-			Artifact:     v1alpha1.KernelCacheArtifact{ImageReference: imageReference},
+			Artifact:     v1alpha1.KernelCacheArtifact{ImageReference: imageReference, CPUModel: testCPU},
 		},
 	}
 	kernelCacheNode := &v1alpha1.KernelCacheNode{
@@ -318,7 +318,7 @@ func TestReconcileValidatesNewCacheStatusFromNodeImage(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: cacheName, Namespace: cacheNamespace},
 		Spec: v1alpha1.KernelCacheSpec{
 			NodeGroupRef: &corev1.LocalObjectReference{Name: nodeGroup.Name},
-			Artifact:     v1alpha1.KernelCacheArtifact{ImageReference: imageReference},
+			Artifact:     v1alpha1.KernelCacheArtifact{ImageReference: imageReference, CPUModel: testCPU},
 		},
 	}
 	kernelCacheNode := &v1alpha1.KernelCacheNode{ObjectMeta: metav1.ObjectMeta{Name: nodeName}}

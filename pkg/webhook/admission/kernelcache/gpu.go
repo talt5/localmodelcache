@@ -25,6 +25,7 @@ import (
 	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/cpumodel"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 )
 
@@ -32,22 +33,22 @@ import (
 // the Pod volumes and a capture that it cannot need: the linker decides on the node.
 type podGPUs struct {
 	request gpumodel.Request
-	// models are the GPU models of the kernel cache nodes that the Pod can land on, and the empty
-	// string for nodes without an NVIDIA GPU. It is empty when none of these nodes is known.
-	models []string
+	// models are the GPU models of the kernel cache nodes that the Pod can land on, and the CPU
+	// models of those without an NVIDIA GPU. It is empty when none of these nodes is known.
+	models []gpumodel.Target
 }
 
-// canGet reports whether the Pod can land on a GPU of the model.
-func (g podGPUs) canGet(model string) bool {
-	if gpumodel.Profile(model) != g.request.MIGProfile {
+// canGet reports whether the Pod can land on a node where a cache made for the target loads.
+func (g podGPUs) canGet(target gpumodel.Target) bool {
+	if gpumodel.Profile(target.GPUModel) != g.request.MIGProfile {
 		return false
 	}
-	return len(g.models) == 0 || slices.Contains(g.models, model)
+	return len(g.models) == 0 || slices.Contains(g.models, target)
 }
 
-// gpusOfPod finds the GPU models that the Pod can land on from the nodes that the kernel cache
-// agents report, the Pod's own node selector and affinity, and the GPUs that it requests. It
-// changes nothing about where the Pod goes.
+// gpusOfPod finds the GPU models, and the CPU models of nodes without an NVIDIA GPU, that the Pod
+// can land on from the nodes that the kernel cache agents report, the Pod's own node selector and
+// affinity, and the GPUs that it requests. It changes nothing about where the Pod goes.
 func (m *PodMutator) gpusOfPod(ctx context.Context, pod *corev1.Pod, runtime *corev1.Container) (podGPUs, error) {
 	gpus := podGPUs{request: gpumodel.RequestOf(runtime)}
 	kernelCacheNodes := &v1alpha1.KernelCacheNodeList{}
@@ -71,6 +72,13 @@ func (m *PodMutator) gpusOfPod(ctx context.Context, pod *corev1.Pod, runtime *co
 		if !known || (model == "" && gpus.request.NVIDIA) {
 			continue
 		}
+		target := gpumodel.Target{GPUModel: gpumodel.WithProfile(model, gpus.request.MIGProfile)}
+		if model == "" {
+			// No cache loads on a node whose CPU model is unknown, and none is captured there.
+			if target.CPUModel, known = cpumodel.OfNode(kernelCacheNode.Status.CPUModels); !known {
+				continue
+			}
+		}
 		if node := nodesByName[kernelCacheNode.Name]; node != nil {
 			if fits, err := affinity.Match(node); err == nil && !fits {
 				continue
@@ -79,10 +87,13 @@ func (m *PodMutator) gpusOfPod(ctx context.Context, pod *corev1.Pod, runtime *co
 				continue
 			}
 		}
-		gpus.models = append(gpus.models, gpumodel.WithProfile(model, gpus.request.MIGProfile))
+		if !slices.Contains(gpus.models, target) {
+			gpus.models = append(gpus.models, target)
+		}
 	}
-	slices.Sort(gpus.models)
-	gpus.models = slices.Compact(gpus.models)
+	slices.SortFunc(gpus.models, func(a, b gpumodel.Target) int {
+		return strings.Compare(a.GPUModel+"\x00"+a.CPUModel, b.GPUModel+"\x00"+b.CPUModel)
+	})
 	return gpus, nil
 }
 

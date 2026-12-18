@@ -69,6 +69,8 @@ type KernelCacheNodeReconciler struct {
 	// DriverRoot is where the NVIDIA driver describes the node's GPUs, by default
 	// gpumodel.DriverRoot.
 	DriverRoot string
+	// CPUInfo is where the kernel describes the node's CPUs, by default cpumodel.CPUInfo.
+	CPUInfo string
 }
 
 // Main reconciliation loop.

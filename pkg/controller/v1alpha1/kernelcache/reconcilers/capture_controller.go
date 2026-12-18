@@ -75,7 +75,7 @@ func (r *KernelCacheCaptureControllerReconciler) Reconcile(ctx context.Context, 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	capturePod, plan, gpuModel, deployment, result, err := r.capturePodFor(ctx, req)
+	capturePod, plan, target, deployment, result, err := r.capturePodFor(ctx, req)
 	if err != nil || result.RequeueAfter > 0 {
 		return result, err
 	}
@@ -113,41 +113,42 @@ func (r *KernelCacheCaptureControllerReconciler) Reconcile(ctx context.Context, 
 	if !isCapturePod {
 		return ctrl.Result{}, nil
 	}
-	return r.reconcileCapturePod(ctx, capturePod, plan, deployment, cfg, gpuModel)
+	return r.reconcileCapturePod(ctx, capturePod, plan, deployment, cfg, target)
 }
 
 // capturePodFor returns the Pod of a request when it is a Pod that can capture: the webhook gave
-// it a capture plan, and its linker found its GPU model and loaded no cache.
-func (r *KernelCacheCaptureControllerReconciler) capturePodFor(ctx context.Context, req ctrl.Request) (*corev1.Pod, captureconfig.Plan, string, *appsv1.Deployment, ctrl.Result, error) {
+// it a capture plan, and its linker found its GPU model, or on a node without an NVIDIA GPU its CPU
+// model, and loaded no cache.
+func (r *KernelCacheCaptureControllerReconciler) capturePodFor(ctx context.Context, req ctrl.Request) (*corev1.Pod, captureconfig.Plan, gpumodel.Target, *appsv1.Deployment, ctrl.Result, error) {
 	pod := &corev1.Pod{}
 	if err := r.Reader.Get(ctx, req.NamespacedName, pod); err != nil {
-		return nil, captureconfig.Plan{}, "", nil, ctrl.Result{}, client.IgnoreNotFound(err)
+		return nil, captureconfig.Plan{}, gpumodel.Target{}, nil, ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
-		return nil, captureconfig.Plan{}, "", nil, ctrl.Result{}, nil
+		return nil, captureconfig.Plan{}, gpumodel.Target{}, nil, ctrl.Result{}, nil
 	}
 	plan, found, err := captureconfig.PlanOf(pod)
 	if err != nil || !found {
-		return nil, captureconfig.Plan{}, "", nil, ctrl.Result{}, err
+		return nil, captureconfig.Plan{}, gpumodel.Target{}, nil, ctrl.Result{}, err
 	}
 	decision, _ := gpumodel.DecisionOf(pod)
 	if decision == nil || !decision.Identified || decision.KernelCache != "" {
 		// The linker has not finished, and its result brings the Pod back. Or the Pod has
-		// nothing to capture: it loaded a cache, or nobody knows for which GPU model its kernels
-		// are.
-		return nil, captureconfig.Plan{}, "", nil, ctrl.Result{}, nil
+		// nothing to capture: it loaded a cache, or nobody knows for which GPU or CPU model its
+		// kernels are.
+		return nil, captureconfig.Plan{}, gpumodel.Target{}, nil, ctrl.Result{}, nil
 	}
 	deployment, err := workload.ResolveDeployment(ctx, r.Reader, pod)
 	if apierrors.IsNotFound(err) {
-		return nil, captureconfig.Plan{}, "", nil, ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+		return nil, captureconfig.Plan{}, gpumodel.Target{}, nil, ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 	}
 	if err != nil || deployment == nil {
-		return nil, captureconfig.Plan{}, "", nil, ctrl.Result{}, err
+		return nil, captureconfig.Plan{}, gpumodel.Target{}, nil, ctrl.Result{}, err
 	}
-	return pod, plan, decision.GPUModel, deployment, ctrl.Result{}, nil
+	return pod, plan, decision.Target(), deployment, ctrl.Result{}, nil
 }
 
-// reconcileCapturePod lets a Pod capture the kernels of its GPU model. The first Pod whose runtime
+// reconcileCapturePod lets a Pod capture the kernels of its GPU or CPU model. The first Pod whose runtime
 // is ready claims the capture. The controller then adds the capture container to it and records
 // its result. Another Pod takes over when that capture fails.
 func (r *KernelCacheCaptureControllerReconciler) reconcileCapturePod(
@@ -156,9 +157,9 @@ func (r *KernelCacheCaptureControllerReconciler) reconcileCapturePod(
 	plan captureconfig.Plan,
 	deployment *appsv1.Deployment,
 	cfg *kernelcacheconfig.KernelCacheConfig,
-	gpuModel string,
+	target gpumodel.Target,
 ) (ctrl.Result, error) {
-	captureName, err := r.ensureCaptureForPod(ctx, pod, deployment, cfg, plan, gpuModel)
+	captureName, err := r.ensureCaptureForPod(ctx, pod, deployment, cfg, plan, target)
 	if err != nil || captureName == "" {
 		return ctrl.Result{}, err
 	}
@@ -310,7 +311,7 @@ func (r *KernelCacheCaptureControllerReconciler) recordCaptureResult(ctx context
 
 // ensureCaptureForPod returns the name of the capture for the Pod's revision and GPU model, and
 // creates it when there is none. It returns no name when the Pod cannot capture.
-func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context.Context, pod *corev1.Pod, deployment *appsv1.Deployment, cfg *kernelcacheconfig.KernelCacheConfig, plan captureconfig.Plan, gpuModel string) (string, error) {
+func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context.Context, pod *corev1.Pod, deployment *appsv1.Deployment, cfg *kernelcacheconfig.KernelCacheConfig, plan captureconfig.Plan, target gpumodel.Target) (string, error) {
 	if deployment == nil {
 		return "", errors.New("capture Pod has no resolved Deployment")
 	}
@@ -336,7 +337,7 @@ func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context
 	// not need and should not hold.
 	blockOwnerDeletion := false
 	ownerRef.BlockOwnerDeletion = &blockOwnerDeletion
-	name := constants.KernelCacheCaptureRevisionName(deployment.Name, revisionID, gpuModel)
+	name := constants.KernelCacheCaptureRevisionName(deployment.Name, revisionID, target.Name())
 	if name == "" {
 		return "", nil
 	}
@@ -374,8 +375,9 @@ func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context
 		},
 		Spec: v1alpha1.KernelCacheCaptureSpec{
 			SourceRef:   v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: deployment.Name},
-			GPUModel:    gpuModel,
-			TargetImage: constants.KernelCacheGPUTargetImage(plan.TargetImage, gpuModel),
+			GPUModel:    target.GPUModel,
+			CPUModel:    target.CPUModel,
+			TargetImage: constants.KernelCacheGPUTargetImage(plan.TargetImage, target.Name()),
 			CachePaths:  cachePaths,
 		},
 	}

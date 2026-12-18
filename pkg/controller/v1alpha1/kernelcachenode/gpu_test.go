@@ -105,3 +105,52 @@ func TestAgentPreparesOnlyTheCachesOfItsGPU(t *testing.T) {
 	require.Equal(t, []string{"NVIDIA L4", "Tesla T4"}, node.Status.GPUModels)
 	require.Empty(t, caches)
 }
+
+// A node without an NVIDIA GPU reports its CPU model and prepares only the caches that were made
+// on it: compiled CPU kernels crash on a CPU that lacks one of their instructions.
+func TestAgentPreparesOnlyTheCachesOfItsCPU(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, batchv1.AddToScheme(scheme))
+	const nodeName = "cpu-node-1"
+	objects := make([]client.Object, 0, 8)
+	objects = append(objects,
+		&corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: nodeName, Labels: map[string]string{"pool": "cpu"}},
+			Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
+		},
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: constants.LocalModelConfigMapName, Namespace: constants.SystemNamespace},
+			Data:       map[string]string{"kernelcache": `{"enabled": true, "defaultNodeGroup": "cpu-workers", "reconcileIntervalSeconds": 300}`},
+		},
+		&v1alpha1.KernelCacheNodeGroup{ObjectMeta: metav1.ObjectMeta{Name: "cpu-workers"}, Spec: v1alpha1.KernelCacheNodeGroupSpec{NodeSelector: map[string]string{"pool": "cpu"}}},
+		&v1alpha1.KernelCacheNode{ObjectMeta: metav1.ObjectMeta{Name: nodeName}},
+	)
+	for name, artifact := range map[string]v1alpha1.KernelCacheArtifact{
+		"epyc":    {CPUModel: "AMD EPYC 7R32"},
+		"xeon":    {CPUModel: "Intel(R) Xeon(R) Platinum 8488C"},
+		"unnamed": {},
+		"t4":      {GPUModel: "Tesla T4", CPUModel: "AMD EPYC 7R32"},
+	} {
+		objects = append(objects, &v1alpha1.KernelCache{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team"},
+			Spec:       v1alpha1.KernelCacheSpec{Artifact: artifact},
+		})
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&v1alpha1.KernelCacheNode{}).Build()
+	cpuInfo := filepath.Join(t.TempDir(), "cpuinfo")
+	require.NoError(t, os.WriteFile(cpuInfo, []byte("processor\t: 0\nmodel name\t: AMD EPYC 7R32\n\nprocessor\t: 1\nmodel name\t: AMD EPYC 7R32\n"), 0o600))
+	reconciler := &KernelCacheNodeReconciler{Client: k8sClient, NodeName: nodeName, DriverRoot: filepath.Join(t.TempDir(), "nvidia"), CPUInfo: cpuInfo}
+	_, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: nodeName}})
+	require.NoError(t, err)
+	node := &v1alpha1.KernelCacheNode{}
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKey{Name: nodeName}, node))
+	require.Empty(t, node.Status.GPUModels)
+	require.Equal(t, []string{"AMD EPYC 7R32"}, node.Status.CPUModels)
+	caches := make([]string, 0, len(node.Status.CacheStatus))
+	for name := range node.Status.CacheStatus {
+		caches = append(caches, name)
+	}
+	require.Equal(t, []string{"team/epyc"}, caches)
+}

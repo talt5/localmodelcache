@@ -39,19 +39,27 @@ const (
 	linkerMIGProfileEnv     = "KERNEL_CACHE_MIG_PROFILE"
 	linkerDecisionFileEnv   = "KERNEL_CACHE_DECISION_FILE"
 	linkerDriverRootEnv     = "KERNEL_CACHE_DRIVER_ROOT"
+	linkerCPUInfoEnv        = "KERNEL_CACHE_CPUINFO"
 	linkerTerminationLogEnv = "KERNEL_CACHE_TERMINATION_LOG"
 
-	// kernelCacheLinkerScript finds the GPU model of the node and links the one cache that was
-	// made for it. Each cache path is four arguments: the cache's GPU model, its namespace and
-	// name, the folder in its image and the folder that the runtime reads. The script reports a
-	// gpumodel.Decision, and finds the model as gpumodel.Detect does. It never fails over a cache
-	// that does not fit: the Pod starts without it.
+	// kernelCacheLinkerScript finds the GPU model of the node, or on a node without an NVIDIA GPU
+	// its CPU model, and links the one cache that was made for it. Each cache path is five
+	// arguments: the cache's GPU model and CPU model, its namespace and name, the folder in its
+	// image and the folder that the runtime reads. The script reports a gpumodel.Decision, and
+	// finds the models as gpumodel.Detect and cpumodel.Detect do. It never fails over a cache that
+	// does not fit: the Pod starts without it. It forks no process for each line of cpuinfo, which
+	// has thousands on a large node.
 	//
 	// No word may follow itself, not even "fi" on two lines: dupword, which make precommit runs with
 	// --fix, deletes one of them.
 	kernelCacheLinkerScript = `set -euf
 root="${KERNEL_CACHE_DRIVER_ROOT:-/proc/driver/nvidia}"
+cpuinfo="${KERNEL_CACHE_CPUINFO:-/proc/cpuinfo}"
 words() { echo $1; }
+squeeze() {
+    set -- $1
+    squeezed="$*"
+}
 model=""
 problem=""
 gpus=0
@@ -88,23 +96,77 @@ elif [ "$gpus" -gt 0 ]; then
     done
     [ "$sliced" -lt "$gpus" ] || problem="the Pod got a MIG slice, and its resources do not name the profile"
 fi
+cpu=""
+if [ "$gpus" -eq 0 ] && [ -z "$problem" ]; then
+    # The model name of each processor, or on arm64, whose kernel names none, its implementer
+    # and part. Compiled CPU kernels use the instructions of the CPU that compiled them.
+    name=""
+    names=0
+    part=""
+    parts=0
+    implementer=""
+    while IFS= read -r line; do
+        case "$line" in
+        "model name"*:*)
+            squeeze "${line#*:}"
+            [ "$names" -gt 0 ] && [ "$squeezed" = "$name" ] || names=$((names + 1))
+            name="$squeezed"
+            ;;
+        "CPU implementer"*:*)
+            squeeze "${line#*:}"
+            implementer="$squeezed"
+            ;;
+        "CPU part"*:*)
+            squeeze "${line#*:}"
+            squeezed="implementer $implementer part $squeezed"
+            [ "$parts" -gt 0 ] && [ "$squeezed" = "$part" ] || parts=$((parts + 1))
+            part="$squeezed"
+            ;;
+        esac
+    done <"$cpuinfo" || names=0
+    if [ "$names" -gt 0 ]; then
+        cpu="$name"
+        count="$names"
+    else
+        cpu="$part"
+        count="$parts"
+    fi
+    case "$count:$cpu" in
+    0:*) problem="the linker cannot read the CPU model in $cpuinfo" ;;
+    1: | 1:*[\"\\]*) problem="the kernel does not name the CPU" ;;
+    1:*) ;;
+    *) problem="the node has several CPU models, and nothing tells which one the Pod runs on" ;;
+    esac
+fi
 [ -z "$problem" ] || model=""
-echo "kernel-cache-linker: GPU model: ${model:-none${problem:+, $problem}}"
+[ -z "$problem" ] || cpu=""
+echo "kernel-cache-linker: GPU model: ${model:-none}"
+[ "$gpus" -gt 0 ] || echo "kernel-cache-linker: CPU model: ${cpu:-unknown}"
+[ -z "$problem" ] || echo "kernel-cache-linker: $problem"
+here="${model:-the CPU $cpu}"
 
 loaded=""
 offered=""
 missing=""
 while [ "$#" -gt 0 ]; do
     made_for="$1"
-    cache="$2"
-    source="$3"
-    target="$4"
-    shift 4
-    if [ -n "$problem" ] || [ "$made_for" != "$model" ]; then
-        echo "kernel-cache-linker: skipped $cache: made for ${made_for:-no NVIDIA GPU}"
+    made_for_cpu="$2"
+    cache="$3"
+    source="$4"
+    target="$5"
+    shift 5
+    if [ -n "$problem" ] || [ "$made_for" != "$model" ] || { [ -z "$model" ] && [ "$made_for_cpu" != "$cpu" ]; }; then
+        if [ -n "$made_for" ]; then
+            label="$made_for"
+        elif [ -n "$made_for_cpu" ]; then
+            label="the CPU $made_for_cpu"
+        else
+            label="a CPU that they do not name"
+        fi
+        echo "kernel-cache-linker: skipped $cache: made for $label"
         case ", $offered, " in
-        *", ${made_for:-nodes without an NVIDIA GPU}, "*) ;;
-        *) offered="$offered${offered:+, }${made_for:-nodes without an NVIDIA GPU}" ;;
+        *", $label, "*) ;;
+        *) offered="$offered${offered:+, }$label" ;;
         esac
         continue
     fi
@@ -138,11 +200,11 @@ if [ -n "$problem" ]; then
 elif [ -z "$loaded" ] && [ -n "$missing" ]; then
     message="$missing"
 elif [ -z "$loaded" ] && [ -n "$offered" ]; then
-    message="no kernel cache for ${model:-nodes without an NVIDIA GPU}; the mounted caches are for $offered"
+    message="no kernel cache for $here; the mounted caches are for $offered"
 fi
 identified=true
 [ -z "$problem" ] || identified=false
-decision="{\"gpuModel\":\"$model\",\"identified\":$identified,\"kernelCache\":\"$loaded\",\"message\":\"$message\"}"
+decision="{\"gpuModel\":\"$model\",\"cpuModel\":\"$cpu\",\"identified\":$identified,\"kernelCache\":\"$loaded\",\"message\":\"$message\"}"
 echo "kernel-cache-linker: $decision"
 for file in "${KERNEL_CACHE_DECISION_FILE:-}" "${KERNEL_CACHE_TERMINATION_LOG:-/dev/termination-log}"; do
     [ -z "$file" ] || echo "$decision" >"$file" || true

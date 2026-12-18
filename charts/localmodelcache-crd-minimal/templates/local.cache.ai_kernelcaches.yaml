@@ -22,6 +22,9 @@ spec:
     - jsonPath: .spec.artifact.gpuModel
       name: GPU
       type: string
+    - jsonPath: .spec.artifact.cpuModel
+      name: CPU
+      type: string
     - jsonPath: .status.mountType
       name: MountType
       type: string

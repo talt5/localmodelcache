@@ -74,7 +74,8 @@ work on OpenShift: images run there with `HOME=/` and often cannot enter `/root`
 `VLLM_CACHE_ROOT` differs from the one its cache was captured with gets the cache at its own.
 
 A cache fits a Pod with the same image, model, options, environment and user, because vLLM keys
-its compiled kernels by all of them. It loads only on the [GPU model](#gpu-models) it was made on.
+its compiled kernels by all of them. It loads only on the [GPU model](#gpu-models) it was made on, or
+when it was made without an NVIDIA GPU, on the [CPU model](#cpu-models).
 
 - Options that only change how the runtime serves, such as `--port`, `--api-key`,
   `--served-model-name` or `--gpu-memory-utilization`, do not count. Neither do options set to
@@ -105,9 +106,9 @@ Pod loads a cache only on a GPU of the same model. There is nothing to set:
 
 ```console
 $ kubectl get kernelcaches
-NAME                                                     STATE   GPU         MOUNTTYPE   PODS-USING   AGE
-qwen-kcc-85469f6665-l4-74f6e0a16d7e2caa1773dc66          Ready   NVIDIA L4   oci         1            5m
-qwen-kcc-85469f6665-tesla-t4-3ca757b7f0031627f663e8e3    Ready   Tesla T4    oci         2            3d
+NAME                                                     STATE   GPU         CPU   MOUNTTYPE   PODS-USING   AGE
+qwen-kcc-85469f6665-l4-74f6e0a16d7e2caa1773dc66          Ready   NVIDIA L4         oci         1            5m
+qwen-kcc-85469f6665-tesla-t4-3ca757b7f0031627f663e8e3    Ready   Tesla T4          oci         2            3d
 ```
 
 The scheduler picks the node after the webhook ran, so the webhook mounts the matching cache of each
@@ -126,7 +127,7 @@ ones load its cache, and the caches of the other models stay for when the Deploy
 
 | Case | What happens |
 | --- | --- |
-| Nodes without an NVIDIA driver | Their caches have no `gpuModel` and load only on such nodes. The GPUs of other vendors are not told apart. |
+| Nodes without an NVIDIA driver | Their caches have no `gpuModel` and load only on such nodes with the same [CPU model](#cpu-models). The GPUs of other vendors are not told apart. |
 | A node with several GPU models | No cache loads and none is captured, because nothing tells which GPU the Pod got. |
 | A MIG slice, requested as `nvidia.com/mig-<profile>` | The profile is part of the model, such as `NVIDIA A100-SXM4-80GB MIG 1g.10gb`. |
 | A MIG slice, requested as `nvidia.com/gpu` | No cache loads and none is captured, because the request does not name the profile. |
@@ -135,6 +136,38 @@ ones load its cache, and the caches of the other models stay for when the Deploy
 In a cluster with several GPU models, a Pod pulls the cache image of each model it can land on. A Pod
 whose `nodeSelector`, required node affinity or MIG request leaves one model gets that model's cache
 only.
+
+## CPU models
+
+On a node without an NVIDIA GPU, the kernels that a runtime compiles use the instructions of the
+node's CPU: torch builds them with `-march=native`, and they crash with an illegal instruction on a
+CPU that lacks one. So a cache made there records the CPU model, the `model name` in `/proc/cpuinfo`
+(on arm64, which names none, the CPU's implementer and part), and loads only on nodes with the same
+model. It works as for GPU models: the webhook mounts the cache of each CPU model that the Pod can land
+on, the linker links the one of the node's CPU, and a Pod on a CPU model without a cache captures
+one:
+
+```
+KernelCacheNotLoaded: no kernel cache for the CPU AMD EPYC 7R32; the mounted caches are for the CPU Intel(R) Xeon(R) Platinum 8488C
+```
+
+```console
+$ kubectl get kernelcaches
+NAME                                                             STATE   GPU   CPU                               MOUNTTYPE   PODS-USING   AGE
+qwen-kcc-56fbc478cb-amd-epyc-7r32-6397a6c693b1e7bea71828f4       Ready         AMD EPYC 7R32                     oci                      3m
+qwen-kcc-56fbc478cb-intel-r-xeon-r-pl-4b69b7fe2952d1f15dc2b7b6   Ready         Intel(R) Xeon(R) Platinum 8488C   oci         1            10m
+```
+
+`kubectl get kernelcachenodes -o wide` shows the CPU models of each node. A cache made on a GPU node
+does not depend on the CPU next to the GPU.
+
+| Case | What happens |
+| --- | --- |
+| A node with several CPU models, such as an ARM board with big and little cores | No cache loads and none is captured, because nothing tells which CPU the Pod runs on. |
+| A CPU that `/proc/cpuinfo` names in another way, as on IBM Z or Power | No cache loads and none is captured. |
+| A runtime that uses only the CPU, on a node with an NVIDIA GPU | Its cache is made for the GPU model, since Pods that share a GPU through KAI Scheduler request none either. Its CPU kernels could then load on another CPU next to that GPU, so keep such runtimes on nodes without a GPU. |
+| A cache captured before 0.7 | It names no CPU model and loads on no node. The next Pod captures a new one. |
+| A `KernelCache` that you create for nodes without an NVIDIA GPU | Set `spec.artifact.cpuModel` to the CPU model that the `KernelCacheNode` of such a node lists in `status.cpuModels`. Without it, the cache loads on no node. |
 
 ## Capture
 

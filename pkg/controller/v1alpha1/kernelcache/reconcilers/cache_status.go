@@ -224,35 +224,44 @@ func (r *KernelCacheReconciler) aggregateKernelCacheStatus(
 	if err := r.List(ctx, kernelCacheNodes); err != nil {
 		return kernelCacheAggregate{}, err
 	}
-	gpuModel := kernelCache.Spec.Artifact.GPUModel
-	gpuModels := make(map[string][]string, len(kernelCacheNodes.Items))
+	target := gpumodel.TargetOf(kernelCache.Spec.Artifact.GPUModel, kernelCache.Spec.Artifact.CPUModel)
+	reports := make(map[string]*v1alpha1.KernelCacheNodeStatus, len(kernelCacheNodes.Items))
 	for i := range kernelCacheNodes.Items {
-		gpuModels[kernelCacheNodes.Items[i].Name] = kernelCacheNodes.Items[i].Status.GPUModels
+		reports[kernelCacheNodes.Items[i].Name] = &kernelCacheNodes.Items[i].Status
 	}
 	expectedNodes := make([]string, 0, len(readyNodes.Items))
 	for i := range readyNodes.Items {
 		name := readyNodes.Items[i].Name
 		// A node whose agent has not reported yet counts as preparing.
-		if models, reported := gpuModels[name]; !reported || gpumodel.FitsNode(gpuModel, models) {
+		if report, reported := reports[name]; !reported || target.FitsNode(report.GPUModels, report.CPUModels) {
 			expectedNodes = append(expectedNodes, name)
 		}
 	}
 	if len(expectedNodes) == 0 {
+		reason, message := noNodeForTarget(target, capturedKernelCache(kernelCache))
 		return kernelCacheAggregate{
 			State:   v1alpha1.KernelCacheStatePending,
-			Reason:  reasonNoNodeWithGPUModel,
-			Message: noNodeWithGPUModelMessage(gpuModel),
+			Reason:  reason,
+			Message: message,
 		}, nil
 	}
 	return aggregateKernelCacheNodeStatuses(kernelCache, expectedNodes, kernelCacheNodes), nil
 }
 
-func noNodeWithGPUModelMessage(gpuModel string) string {
-	if gpuModel == "" {
-		return "the cache does not name the GPU model that it was made for, so the nodes of its group, which have NVIDIA GPUs, do not load it; " +
-			"the next Pod of its Deployment captures a new one, and this one can be deleted"
+// noNodeForTarget says why no ready node of the group loads a cache made for the target. A
+// cache that names no model was captured before 0.7, or made by hand.
+func noNodeForTarget(target gpumodel.Target, captured bool) (reason, message string) {
+	const unnamed = "the cache names neither the GPU model nor the CPU model that it was made on, so no node loads it; "
+	switch {
+	case target.GPUModel != "":
+		return reasonNoNodeWithGPUModel, "no ready node of the node group has only GPUs of the model " + target.GPUModel
+	case target.CPUModel != "":
+		return reasonNoNodeWithCPUModel, "no ready node of the node group without an NVIDIA GPU has only CPUs of the model " + target.CPUModel
+	case captured:
+		return reasonNoNodeWithCPUModel, unnamed + "the next Pod of its Deployment captures a new one, and this one can be deleted"
+	default:
+		return reasonNoNodeWithCPUModel, unnamed + "create it again with spec.artifact.gpuModel or spec.artifact.cpuModel"
 	}
-	return "no ready node of the node group has only GPUs of the model " + gpuModel
 }
 
 func aggregateKernelCacheNodeStatuses(
