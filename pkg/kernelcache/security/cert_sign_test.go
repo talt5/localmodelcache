@@ -34,12 +34,12 @@ const (
 )
 
 // signerOver builds a cert-mode Signer that loads its material from src under the
-// given signing-secret ref.
-func signerOver(t *testing.T, src security.SecretSource, secretRef string) security.Signer {
+// signing-secret ref localmodelcache/signer.
+func signerOver(t *testing.T, src security.SecretSource) security.Signer {
 	t.Helper()
 	s, err := security.NewSigner(context.Background(), types.SecurityConfig{
 		Mode: types.ModeCert,
-		Cert: types.CertConfig{SigningSecret: secretRef},
+		Cert: types.CertConfig{SigningSecret: "localmodelcache/signer"},
 	}, src)
 	require.NoError(t, err)
 	return s
@@ -67,7 +67,7 @@ func TestCertSign_RoundTrip(t *testing.T) {
 				"localmodelcache/ca":     {"ca.crt": ca.CertPEM},
 			}}
 
-			sres, err := signerOver(t, src, "localmodelcache/signer").Sign(ctx, types.SignRequest{ImageRef: ref.Name()})
+			sres, err := signerOver(t, src).Sign(ctx, types.SignRequest{ImageRef: ref.Name()})
 			require.NoError(t, err)
 			assert.Equal(t, types.ModeCert, sres.Mode)
 			assert.Equal(t, wantDigest, sres.Digest)
@@ -99,7 +99,7 @@ func TestCertSign_IntermediateRoundTrip(t *testing.T) {
 		"localmodelcache/ca":     {"ca.crt": root.CertPEM},
 	}}
 
-	sres, err := signerOver(t, src, "localmodelcache/signer").Sign(ctx, types.SignRequest{ImageRef: ref.Name()})
+	sres, err := signerOver(t, src).Sign(ctx, types.SignRequest{ImageRef: ref.Name()})
 	require.NoError(t, err)
 	assert.Equal(t, wantDigest, sres.Digest)
 
@@ -224,7 +224,7 @@ func TestCertSign_RoundTripRSA_PKCS1(t *testing.T) {
 		"localmodelcache/ca":     {"ca.crt": ca.CertPEM},
 	}}
 
-	sres, err := signerOver(t, src, "localmodelcache/signer").Sign(ctx, types.SignRequest{ImageRef: ref.Name()})
+	sres, err := signerOver(t, src).Sign(ctx, types.SignRequest{ImageRef: ref.Name()})
 	require.NoError(t, err)
 	assert.Equal(t, wantDigest, sres.Digest)
 

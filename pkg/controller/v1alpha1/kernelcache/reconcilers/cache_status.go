@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registry"
@@ -101,8 +103,10 @@ func (r *KernelCacheReconciler) verifyArtifact(
 	if err != nil {
 		return failed(reasonRegistryUnavailable, err.Error())
 	}
+	claims := artifactClaims(kernelCache.Spec.Artifact)
 	result, err := verifier.Verify(ctx, kernelcachetypes.VerifyRequest{
 		ImageRef: image,
+		Claims:   claims,
 		RegistrySettings: kernelcachetypes.RegistrySettings{
 			RegistryTransport:     registryAccess.Transport,
 			RegistryAuthenticator: registryAccess.Authenticator,
@@ -114,6 +118,9 @@ func (r *KernelCacheReconciler) verifyArtifact(
 	}
 	if _, digest, _ := strings.Cut(image, "@"); result.Digest != digest {
 		return failed("VerifiedDigestMismatch", fmt.Sprintf("verifier returned digest %q for artifact %q", result.Digest, image))
+	}
+	if result.ClaimsMismatch {
+		return failed(reasonTargetMismatch, targetMismatchMessage(result.SignedClaims, claims))
 	}
 	if !result.Verified {
 		return failed(reasonVerificationFailed, result.Reason)
@@ -127,6 +134,47 @@ func (r *KernelCacheReconciler) verifyArtifact(
 		Message:    "artifact verification completed",
 		VerifiedAt: &now,
 	}
+}
+
+// artifactClaims are what the signature of a captured image says that it was captured for. The
+// controller signs them with the image, and a KernelCache that names the image passes its check only
+// when its artifact says the same: no cache can name an image for another GPU, CPU or configuration.
+func artifactClaims(artifact v1alpha1.KernelCacheArtifact) map[string]string {
+	return map[string]string{
+		constants.KernelCacheGPUModelClaim:               artifact.GPUModel,
+		constants.KernelCacheCPUModelClaim:               artifact.CPUModel,
+		constants.KernelCacheCompatibilityFootprintClaim: artifact.Identity.Footprints.CompatibilityFootprint,
+	}
+}
+
+// artifactClaimNames name the claims in messages.
+var artifactClaimNames = []struct{ key, name string }{
+	{constants.KernelCacheGPUModelClaim, "GPU model"},
+	{constants.KernelCacheCPUModelClaim, "CPU model"},
+	{constants.KernelCacheCompatibilityFootprintClaim, "configuration"},
+}
+
+// targetMismatchMessage says what the image of a cache was captured for, where the cache says
+// otherwise.
+func targetMismatchMessage(signed, claims map[string]string) string {
+	var differences []string
+	for _, claim := range artifactClaimNames {
+		if made, said := signed[claim.key], claims[claim.key]; made != said {
+			differences = append(differences, fmt.Sprintf("%s %s, not %s", claim.name, claimValue(made), claimValue(said)))
+		}
+	}
+	if len(differences) == 0 {
+		return "the signature of the image does not say what the image was captured for, since it is older than that " +
+			"check. Delete this KernelCache and its KernelCacheCapture, and the next Pod captures again"
+	}
+	return "the image was captured for " + strings.Join(differences, "; ")
+}
+
+func claimValue(value string) string {
+	if value == "" {
+		return "none"
+	}
+	return strconv.Quote(value)
 }
 
 func (r *KernelCacheReconciler) updateVerificationStatus(

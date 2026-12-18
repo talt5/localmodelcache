@@ -47,6 +47,7 @@ import "github.com/talt5/localmodelcache/pkg/controller/v1alpha1/kernelcache/rec
 type (
 	KernelCacheCaptureControllerReconciler = reconcilers.KernelCacheCaptureControllerReconciler
 	KernelCacheCaptureReconciler           = reconcilers.KernelCacheCaptureReconciler
+	KernelCacheCheckReconciler             = reconcilers.KernelCacheCheckReconciler
 	KernelCacheLinkerReconciler            = reconcilers.KernelCacheLinkerReconciler
 	KernelCacheNodeReconciler              = reconcilers.KernelCacheNodeReconciler
 	KernelCacheReconciler                  = reconcilers.KernelCacheReconciler

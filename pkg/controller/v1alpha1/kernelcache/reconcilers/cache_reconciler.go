@@ -55,6 +55,7 @@ const (
 	reasonConfigError                = "ConfigError"
 	reasonFeatureDisabled            = "FeatureDisabled"
 	reasonVerificationFailed         = "VerificationFailed"
+	reasonTargetMismatch             = "TargetMismatch"
 	reasonVerifierUnavailable        = "VerifierUnavailable"
 	reasonRegistryUnavailable        = "RegistryUnavailable"
 	reasonStorageError               = "StorageError"

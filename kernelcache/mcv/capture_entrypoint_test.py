@@ -332,5 +332,125 @@ class CaptureEntrypointTest(unittest.TestCase):
                 )
 
 
+def make_folders(root, *folders, files=()):
+    for folder in folders:
+        os.makedirs(os.path.join(root, folder), exist_ok=True)
+    for file in files:
+        os.makedirs(os.path.dirname(os.path.join(root, file)), exist_ok=True)
+        with open(os.path.join(root, file), "w", encoding="utf-8") as handle:
+            handle.write("x")
+
+
+# What vLLM keeps of one compiled model: a folder per configuration and one per rank in each.
+VLLM_CACHE = (
+    "torch_compile_cache/812060ef78/rank_0_0/backbone",
+    "torch_compile_cache/torch_aot_compile/" + "a" * 64 + "/rank_0_0",
+)
+
+
+class CheckTest(unittest.TestCase):
+    """The check tells whether the runtime compiled its kernels again although it got a cache."""
+
+    def check(self, cache, source):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime_dir = os.path.join(directory, "runtime")
+            source_dir = os.path.join(directory, "source")
+            for root, folders in ((runtime_dir, cache), (source_dir, source)):
+                if folders is not None:
+                    make_folders(root, *folders)
+            return capture_entrypoint.check_cache(runtime_dir, source_dir)
+
+    def test_a_runtime_that_used_the_cache_compiled_nothing_new(self):
+        result = self.check(VLLM_CACHE, VLLM_CACHE)
+        self.assertEqual("Used", result["state"], result)
+
+    def test_the_cache_of_the_cuda_driver_does_not_count(self):
+        # The driver compiles PTX for the GPU on each start, whatever vLLM loaded.
+        result = self.check(VLLM_CACHE + ("nv/ComputeCache/a/b",), VLLM_CACHE)
+        self.assertEqual("Used", result["state"], result)
+
+    def test_a_runtime_that_compiled_again_ignored_the_cache(self):
+        compiled = (
+            "torch_compile_cache/5d1c0b9e2a/rank_0_0/backbone",
+            "torch_compile_cache/torch_aot_compile/" + "b" * 64 + "/rank_0_0",
+        )
+        result = self.check(VLLM_CACHE + compiled, VLLM_CACHE)
+        self.assertEqual("Ignored", result["state"], result)
+        self.assertEqual(
+            "the runtime compiled again: torch_compile_cache/5d1c0b9e2a, "
+            "torch_compile_cache/torch_aot_compile/" + "b" * 64,
+            result["message"],
+        )
+
+    def test_a_rank_that_the_cache_lacks_was_compiled_again(self):
+        result = self.check(
+            VLLM_CACHE + ("torch_compile_cache/812060ef78/rank_1_0",), VLLM_CACHE
+        )
+        self.assertEqual("Ignored", result["state"], result)
+        self.assertEqual(
+            "the runtime compiled again: torch_compile_cache/812060ef78/rank_1_0",
+            result["message"],
+        )
+
+    def test_the_folder_of_ahead_of_time_compiled_models_is_none_itself(self):
+        cache = ("torch_compile_cache/812060ef78/rank_0_0",)
+        result = self.check(cache + ("torch_compile_cache/torch_aot_compile",), cache)
+        self.assertEqual("Used", result["state"], result)
+
+    def test_a_runtime_that_compiles_nothing_ignored_nothing(self):
+        result = self.check(("nv/ComputeCache",), VLLM_CACHE)
+        self.assertEqual("Used", result["state"], result)
+
+    def test_many_folders_are_counted_rather_than_named(self):
+        compiled = tuple(f"torch_compile_cache/{index:010d}/rank_0_0" for index in range(8))
+        result = self.check(compiled, VLLM_CACHE)
+        self.assertEqual("Ignored", result["state"], result)
+        self.assertTrue(result["message"].endswith(", and 3 more"), result["message"])
+
+    def test_a_missing_folder_is_a_failure_not_a_verdict(self):
+        for name, cache, source in (
+            ("runtime", None, VLLM_CACHE),
+            ("source", VLLM_CACHE, None),
+        ):
+            with self.subTest(name):
+                result = self.check(cache, source)
+                self.assertEqual("Failed", result["state"], result)
+
+    def test_configuration_is_checked(self):
+        for value in (
+            "",
+            "{",
+            json.dumps({"version": 2, "cacheDir": "/a", "sourceDir": "/b"}),
+            json.dumps({"version": 1, "cacheDir": "/a"}),
+        ):
+            with self.subTest(value), mock.patch.dict(os.environ, {"MCV_CHECK_CONFIG": value}):
+                result = capture_entrypoint.check()
+                self.assertEqual("Failed", result["state"], result)
+
+    def test_the_check_reports_in_its_termination_message(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime_dir = os.path.join(directory, "runtime")
+            source_dir = os.path.join(directory, "source")
+            make_folders(source_dir, *VLLM_CACHE)
+            make_folders(runtime_dir, *VLLM_CACHE, "torch_compile_cache/5d1c0b9e2a/rank_0_0")
+            log = os.path.join(directory, "termination-log")
+            env = {
+                **os.environ,
+                "MCV_CHECK_MODE": "true",
+                "MCV_CHECK_CONFIG": json.dumps(
+                    {"version": 1, "cacheDir": runtime_dir, "sourceDir": source_dir}
+                ),
+                "MCV_TERMINATION_LOG": log,
+            }
+            completed = subprocess.run(
+                [sys.executable, "-I", str(ENTRYPOINT)], env=env, capture_output=True, timeout=60
+            )
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            with open(log, encoding="utf-8") as file:
+                reported = json.load(file)
+            self.assertEqual("Ignored", reported["state"])
+            self.assertIn("torch_compile_cache/5d1c0b9e2a", reported["message"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -86,10 +86,13 @@ func TestReconcileChecksTheSignatureOfAKernelCache(t *testing.T) {
 	registry := securityfixture.StartRegistry(t)
 	ref, digest := securityfixture.PushImage(t, registry, "kc/cache")
 	leafKey, leafPEM := ca.IssueLeaf(t)
-	securityfixture.Sign(t, ref, digest, leafKey, leafPEM, ca.CertPEM)
+	securityfixture.SignWithClaims(t, ref, digest, leafKey, leafPEM, ca.CertPEM, artifactClaims(kernelCacheOf("").Spec.Artifact))
 	signed := ref.Context().Digest(digest).String()
 	unsignedRef, unsignedDigest := securityfixture.PushImage(t, registry, "kc/unsigned")
 	unsigned := unsignedRef.Context().Digest(unsignedDigest).String()
+	olderRef, olderDigest := securityfixture.PushImage(t, registry, "kc/older")
+	securityfixture.Sign(t, olderRef, olderDigest, leafKey, leafPEM, ca.CertPEM)
+	older := olderRef.Context().Digest(olderDigest).String()
 
 	for _, tc := range []struct {
 		name    string
@@ -103,6 +106,10 @@ func TestReconcileChecksTheSignatureOfAKernelCache(t *testing.T) {
 		{
 			name: "signed by a signer from before the renewal of the CA", image: signed,
 			secrets: []client.Object{trustBundleSecret(securityfixture.NewCA(t)), signerSecret(t, ca)}, reason: "VerificationSucceeded",
+		},
+		{
+			name: "signed before signatures said what the image is for", image: older, secrets: []client.Object{trustBundleSecret(ca)},
+			reason: "TargetMismatch", message: "Delete this KernelCache and its KernelCacheCapture", retry: failedVerificationRetryDelay,
 		},
 		{
 			name: "without a signature", image: unsigned, secrets: []client.Object{trustBundleSecret(ca)},
@@ -138,6 +145,81 @@ func TestReconcileChecksTheSignatureOfAKernelCache(t *testing.T) {
 			require.Equal(t, v1alpha1.KernelCacheStateError, cache.Status.State)
 			require.Equal(t, tc.reason, ready.Reason)
 			require.Contains(t, ready.Message, tc.message)
+		})
+	}
+}
+
+// The controller signs what a captured image is for. A KernelCache that names the image passes its
+// check only when it says the same: a copy that claims another GPU, CPU or configuration is refused,
+// and Pods never mount it.
+func TestKernelCacheMustMatchWhatItsImageWasCapturedFor(t *testing.T) {
+	const (
+		rtx4500 = "NVIDIA RTX PRO 4500 Blackwell Server Edition"
+		rtx6000 = "NVIDIA RTX PRO 6000 Blackwell Server Edition"
+		xeon    = "Intel(R) Xeon(R) 6975P-C"
+	)
+	footprint := "sha256:82ede7c70b37ab1708f21f5cef71aa848bd377941a44e8c8890ec9599013f13a"
+	otherFootprint := "sha256:5c0c3b2a9e1d4f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c"
+	ca := securityfixture.NewCA(t)
+	registry := securityfixture.StartRegistry(t)
+	ref, digest := securityfixture.PushImage(t, registry, "kc/cache")
+	image := ref.Context().Digest(digest).String()
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "model", Namespace: "team"}}
+	capture := completedUnsignedCapture("capture", deployment)
+	capture.Status.Artifact.ImageReference, capture.Status.RuntimeResult[runtimeResultImageReferenceKey] = image, image
+	capture.Status.Artifact.GPUModel = rtx4500
+	capture.Status.Artifact.Identity.Footprints.CompatibilityFootprint = footprint
+	k8sClient := artifactSecurityClient(t, deployment, capture, certModeConfig(registry), signerSecret(t, ca), trustBundleSecret(ca))
+	_, err := (&KernelCacheCaptureReconciler{Client: k8sClient}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(deployment)})
+	require.NoError(t, err)
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), capture))
+	require.True(t, capture.Status.Signing.Signed, capture.Status.Signing.Message)
+
+	for index, tc := range []struct {
+		name    string
+		change  func(*v1alpha1.KernelCacheArtifact)
+		reason  string
+		message string
+	}{
+		{name: "the captured artifact", change: func(*v1alpha1.KernelCacheArtifact) {}, reason: "VerificationSucceeded"},
+		{
+			name:   "another GPU model",
+			change: func(artifact *v1alpha1.KernelCacheArtifact) { artifact.GPUModel = rtx6000 },
+			reason: "TargetMismatch", message: `the image was captured for GPU model "` + rtx4500 + `", not "` + rtx6000 + `"`,
+		},
+		{
+			name: "another configuration",
+			change: func(artifact *v1alpha1.KernelCacheArtifact) {
+				artifact.Identity.Footprints.CompatibilityFootprint = otherFootprint
+			},
+			reason: "TargetMismatch", message: `the image was captured for configuration "` + footprint + `", not "` + otherFootprint + `"`,
+		},
+		{
+			name:    "a CPU model instead of the GPU model",
+			change:  func(artifact *v1alpha1.KernelCacheArtifact) { artifact.GPUModel, artifact.CPUModel = "", xeon },
+			reason:  "TargetMismatch",
+			message: `the image was captured for GPU model "` + rtx4500 + `", not none; CPU model none, not "` + xeon + `"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := &v1alpha1.KernelCache{
+				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("cache-%d", index), Namespace: "team"},
+				Spec:       v1alpha1.KernelCacheSpec{Artifact: *capture.Status.Artifact.DeepCopy()},
+			}
+			tc.change(&cache.Spec.Artifact)
+			require.NoError(t, k8sClient.Create(t.Context(), cache))
+
+			_, err := (&KernelCacheReconciler{Client: k8sClient}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cache)})
+			require.NoError(t, err)
+
+			require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cache), cache))
+			require.Equal(t, tc.reason, cache.Status.Verification.Reason, cache.Status.Verification.Message)
+			require.Contains(t, cache.Status.Verification.Message, tc.message)
+			require.Equal(t, tc.message == "", cache.Status.Verification.Verified)
+			if tc.message != "" {
+				require.Equal(t, v1alpha1.KernelCacheStateError, cache.Status.State)
+				require.Equal(t, reasonTargetMismatch, meta.FindStatusCondition(cache.Status.Conditions, kernelCacheReadyConditionType).Reason)
+			}
 		})
 	}
 }

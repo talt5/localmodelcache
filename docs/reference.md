@@ -77,6 +77,7 @@ The events of the kernel cache:
 | Object | Reason | Type | When |
 | --- | --- | --- | --- |
 | `KernelCache` | `RuntimeImagePrefetchFailed` | Warning | The runtime image could not be pulled onto the nodes ahead of the Pods. |
+| `KernelCache` and Pod | `KernelCacheIgnored` | Warning | The runtime of the Pod compiled again although it loaded the cache, so the cache does not fit it. The message names the Pod, its node and what was compiled. See [Caches that the runtime ignores](kernel-cache.md#caches-that-the-runtime-ignores). |
 | `KernelCacheCapture` | `InvalidRequestedNodeGroup`, `ProducerNodePending`, `AmbiguousNodeGroup`, `NoMatchingNodeGroup`, `InvalidDefaultNodeGroup` | Warning | The capture cannot tell which `KernelCacheNodeGroup` its cache belongs to. |
 | `KernelCacheCapture` | `CaptureNotUsed` | Warning | The capture was not created by the controller for its revision, so no Pod captures into it. |
 | `KernelCacheCapture` | `KernelCacheDeleted` | Normal | Its `KernelCache` was deleted, and the controller does not create it again. |

@@ -219,11 +219,59 @@ the chart grants. A policy that refuses ephemeral containers, as some do against
 fails the capture with `CaptureRefused`. Allow the controller's ServiceAccount, then delete the
 `KernelCacheCapture`, and the next Pod captures.
 
+## Caches that the runtime ignores
+
+A cache loads only on its GPU or CPU model, but the runtime decides whether it fits: vLLM uses what
+it compiled only when its configuration, versions and hardware lead to the same folder of its cache.
+When they do not, vLLM compiles again, and the Pod starts as slowly as without a cache.
+
+The controller checks each Pod that loaded a cache. Once the runtime is ready, it adds the ephemeral
+container `kernel-cache-check`, which lists the folders of compiled models that vLLM made in its
+cache path (`torch_compile_cache/<hash>` and the ranks in it) and that the cache does not have, and
+exits. It needs no registry and changes nothing. The CUDA driver's cache in `nv/` does not count,
+since the driver fills it on each start.
+
+When the runtime compiled again, the controller records a Warning event `KernelCacheIgnored` on the
+Pod and on the `KernelCache`, and lists the Pod in `status.ignoredBy`, which keeps the last ten. The
+`IGNORED` column says how long ago the last one was found:
+
+```console
+$ kubectl get kernelcache qwen-bf16
+NAME        STATE   GPU                                            CPU   MOUNTTYPE   PODS-USING   IGNORED   AGE
+qwen-bf16   Ready   NVIDIA RTX PRO 4500 Blackwell Server Edition         oci         1            17s       2m31s
+$ kubectl get kernelcache qwen-bf16 -o jsonpath='{.status.ignoredBy[0].message}'
+the runtime compiled again: torch_compile_cache/ad15f024cb, torch_compile_cache/torch_aot_compile/7905b1ec…
+```
+
+Nothing is replaced, since the cause can be a difference between the nodes, such as another driver.
+To capture again, delete the `KernelCache` and its `KernelCacheCapture`; the next Pod on that GPU
+model captures.
+
+The check knows the folders of vLLM, and reports nothing for other runtimes. Nor does it report a
+runtime that compiles again into the folders of the cache: vLLM 0.35 does on CPUs, where it cannot
+load the model that it compiled ahead of time, with or without a kernel cache. Like the capture
+container, it has no resources of its own. A policy that refuses ephemeral containers leaves Pods
+unchecked, and they run as before.
+
 ## Signatures
 
 By default (`kernelcache.artifactSecurity.mode: cert`) the controller signs each image that it
 captures, and Pods mount only images that passed its check. cert-manager issues the signing
 certificate, the Secret `kernelcache-signer` in the controller's namespace, and renews it and its CA.
+
+The signature also says what the image was captured for: its GPU model, its CPU model and its
+configuration (`identity.footprints.compatibilityFootprint`). A `KernelCache` passes its check only
+when its `spec.artifact` says the same. One that names a captured image for another GPU model, CPU
+model or configuration gets `state: Error` with the reason `TargetMismatch`, and Pods start without
+it:
+
+```console
+$ kubectl get kernelcache qwen-on-6000 -o jsonpath='{.status.verification.message}'
+the image was captured for GPU model "NVIDIA RTX PRO 4500 Blackwell Server Edition", not "NVIDIA RTX PRO 6000 Blackwell Server Edition"
+```
+
+With `kernelcache.artifactSecurity.mode: none` nothing is signed or checked, and a `KernelCache`
+loads on the GPU or CPU model that it names.
 
 - A cache that passed the check once stays usable after the certificate expires or the CA is renewed,
   since its image cannot change. To stop using a cache, delete it.
@@ -231,6 +279,8 @@ certificate, the Secret `kernelcache-signer` in the controller's namespace, and 
   `KernelCache` that a backup brings back without its status, or that you create for an older image,
   can therefore report `VerificationFailed`. Delete it and its `KernelCacheCapture`, and the next Pod
   captures again.
+- The signature of an image captured before v0.7 does not say what the image is for. A `KernelCache`
+  that you create for one reports `TargetMismatch`: capture it again.
 - When the registry does not answer or the signing Secret is missing, the controller signs and checks
   again every minute.
 

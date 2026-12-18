@@ -33,6 +33,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 )
@@ -264,11 +265,24 @@ func injectKernelCacheMount(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache, 
 		return err
 	}
 
-	for _, cachePath := range resolvedCachePaths {
+	for index, cachePath := range resolvedCachePaths {
 		container := &pod.Spec.Containers[containerIndexes[cachePath.ContainerName]]
 		targetMount, err := ensureKernelCacheTargetMount(&pod.Spec, container, cachePath)
 		if err != nil {
 			return err
+		}
+		if index == 0 {
+			// The controller checks, once the runtime is ready, that it compiled nothing that
+			// the cache lacks. Only the first cache path holds what vLLM compiles.
+			if err := captureconfig.AddCheckCache(linker, captureconfig.CheckCache{
+				KernelCache:   kernelCacheUsageRef(kernelCache),
+				Volume:        sourceVolume.Name,
+				Path:          path.Clean(cachePath.OCIPath),
+				ContainerName: cachePath.ContainerName,
+				CacheVolume:   captureconfig.Volume{Name: targetMount.Name, SubPath: targetMount.SubPath},
+			}); err != nil {
+				return err
+			}
 		}
 		kernelcacheutil.PinVLLMCacheRoot(container, cachePath.OCIPath, cachePath.ContainerPath)
 		if err := addKernelCacheVolumeMount(linker, targetMount, false); err != nil {

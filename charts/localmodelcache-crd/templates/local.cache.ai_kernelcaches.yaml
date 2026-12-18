@@ -32,6 +32,9 @@ spec:
     - jsonPath: .status.usage.totalPodsUsing
       name: Pods-Using
       type: integer
+    - jsonPath: .status.ignoredBy[0].observedAt
+      name: Ignored
+      type: date
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -192,6 +195,35 @@ spec:
                 - nodesPreparing
                 - nodesReady
                 type: object
+              ignoredBy:
+                items:
+                  properties:
+                    message:
+                      type: string
+                    nodeName:
+                      type: string
+                    observedAt:
+                      format: date-time
+                      type: string
+                    podRef:
+                      properties:
+                        name:
+                          type: string
+                        namespace:
+                          type: string
+                      type: object
+                    podUID:
+                      type: string
+                  required:
+                  - observedAt
+                  - podRef
+                  - podUID
+                  type: object
+                maxItems: 10
+                type: array
+                x-kubernetes-list-map-keys:
+                - podUID
+                x-kubernetes-list-type: map
               mountType:
                 enum:
                 - oci

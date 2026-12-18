@@ -2,7 +2,7 @@
 # Entrypoint wrapper for capture orchestration and direct MCV commands.
 set -eu
 
-if [ "${MCV_CAPTURE_MODE:-false}" = "true" ]; then
+if [ "${MCV_CAPTURE_MODE:-false}" = "true" ] || [ "${MCV_CHECK_MODE:-false}" = "true" ]; then
     exec python3 /capture-entrypoint.py
 fi
 

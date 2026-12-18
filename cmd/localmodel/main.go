@@ -249,6 +249,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Setup KernelCache check controller, which checks that runtimes use the caches they load.
+	setupLog.Info("Setting up v1alpha1 KernelCache check controller")
+	if err = (&kernelcachecontroller.KernelCacheCheckReconciler{
+		Client: mgr.GetClient(),
+		Reader: mgr.GetAPIReader(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "v1alpha1Controllers", "KernelCacheCheck")
+		os.Exit(1)
+	}
+
 	// Setup KernelCacheNode lifecycle controller.
 	setupLog.Info("Setting up v1alpha1 KernelCacheNode controller")
 	if err = (&kernelcachecontroller.KernelCacheNodeReconciler{

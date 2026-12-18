@@ -231,7 +231,7 @@ func (s *certSigner) Sign(ctx context.Context, req types.SignRequest) (types.Sig
 	res.Digest = desc.Digest.String()
 	digestRef := ref.Context().Digest(res.Digest)
 
-	pl, err := (&payload.Cosign{Image: digestRef}).MarshalJSON()
+	pl, err := (&payload.Cosign{Image: digestRef, Annotations: signedClaims(req.Claims)}).MarshalJSON()
 	if err != nil {
 		return res, fmt.Errorf("build signing payload: %w", err)
 	}
@@ -259,4 +259,17 @@ func (s *certSigner) Sign(ctx context.Context, req types.SignRequest) (types.Sig
 	}
 
 	return res, nil
+}
+
+// signedClaims are the claims as the optional part of the signed payload. Without claims the
+// payload has none, as before claims were signed.
+func signedClaims(claims map[string]string) map[string]any {
+	if claims == nil {
+		return nil
+	}
+	annotations := make(map[string]any, len(claims))
+	for key, value := range claims {
+		annotations[key] = value
+	}
+	return annotations
 }
