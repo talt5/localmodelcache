@@ -185,14 +185,7 @@ func captureContainer(
 		// reads the folder in it.
 		VolumeMounts:             []corev1.VolumeMount{{Name: plan.Volumes[0].Name, MountPath: mountPath, ReadOnly: true}},
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
-		SecurityContext:          podconfig.InjectedSecurityContext(runtime),
-	}
-	if user, nonRoot := podconfig.RuntimeUser(pod, runtime); user == nil && !nonRoot {
-		// The runtime runs as its image's user, root in the vLLM and SGLang images, and some
-		// files it writes are readable by their owner only: torch 2.14 saves vLLM's compiled
-		// model 0600, and the CUDA driver makes its cache directory 0700. On OpenShift the
-		// runtime has the user that the platform gave it by now.
-		container.SecurityContext.RunAsUser = ptr.To[int64](0)
+		SecurityContext:          runtimeReaderSecurityContext(pod, runtime),
 	}
 	// The Pod has the registry access volume of the settings it was admitted with.
 	registry := corev1.PodSpec{}
@@ -205,6 +198,20 @@ func captureContainer(
 		}
 	}
 	return corev1.EphemeralContainer{EphemeralContainerCommon: corev1.EphemeralContainerCommon(container)}, nil
+}
+
+// runtimeReaderSecurityContext is the security context of a container that reads the runtime's
+// cache folder: the runtime's user.
+func runtimeReaderSecurityContext(pod *corev1.Pod, runtime *corev1.Container) *corev1.SecurityContext {
+	securityContext := podconfig.InjectedSecurityContext(runtime)
+	if user, nonRoot := podconfig.RuntimeUser(pod, runtime); user == nil && !nonRoot {
+		// The runtime runs as its image's user, root in the vLLM and SGLang images, and some
+		// files it writes are readable by their owner only: torch 2.14 saves vLLM's compiled
+		// model 0600, and the CUDA driver makes its cache directory 0700. On OpenShift the
+		// runtime has the user that the platform gave it by now.
+		securityContext.RunAsUser = ptr.To[int64](0)
+	}
+	return securityContext
 }
 
 func podHasVolume(pod *corev1.Pod, name string) bool {

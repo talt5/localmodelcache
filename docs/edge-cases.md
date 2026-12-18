@@ -162,3 +162,5 @@ A `LocalModelNamespaceCache` with `pvcRef` reports in its `Ready` condition. The
 | The cache path holds links or sockets, or a log that the runtime keeps writing to | The capture leaves them out and packs the rest. |
 | `HF_HOME` is under the cache path | The capture leaves out the downloaded models. |
 | The Deployment is deleted | Its kernel caches stay, for the next Deployment with the same runtime and model. |
+| A `KernelCache` names a captured image with another `gpuModel`, `cpuModel` or compatibility footprint | It fails its check with `TargetMismatch`, and Pods start without it. |
+| The runtime loads a cache and compiles again anyway | The Pod keeps the cache and runs. A `KernelCacheIgnored` event and the cache's `status.ignoredBy` report it. |

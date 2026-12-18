@@ -19,6 +19,7 @@ package kernelcache
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 )
 
@@ -185,6 +187,47 @@ func TestPodGetsACacheForEachGPUModel(t *testing.T) {
 	require.Empty(t, pod.Spec.NodeSelector)
 	require.Nil(t, pod.Spec.Affinity)
 	require.Equal(t, cluster.pod.Spec.Containers[0].Resources, pod.Spec.Containers[0].Resources)
+}
+
+// The controller checks that the runtime used the cache that the linker loaded, also in a Pod that
+// captures nothing, since every GPU model it can land on has a cache.
+func TestPodCarriesTheCheckOfEachCache(t *testing.T) {
+	cluster := newGPUCluster(t)
+	t4, l4 := cluster.cache(t, "t4", teslaT4), cluster.cache(t, "l4", nvidiaL4)
+	cluster.addNode(t, "node-a", "nvidia.com/gpu", []string{teslaT4}, t4)
+	cluster.addNode(t, "node-b", "nvidia.com/gpu", []string{nvidiaL4}, l4)
+
+	pod := cluster.admit(t)
+	require.False(t, hasCapturePlan(pod))
+	check, found, err := captureconfig.CheckOf(pod)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Len(t, check.Caches, 2)
+	volumes := map[string]corev1.Volume{}
+	for _, volume := range pod.Spec.Volumes {
+		volumes[volume.Name] = volume
+	}
+	runtime := pod.Spec.Containers[0]
+	for _, cache := range []v1alpha1.KernelCache{t4, l4} {
+		settings, found := check.Cache(cache.Namespace + "/" + cache.Name)
+		require.True(t, found, cache.Name)
+		require.NotNil(t, volumes[settings.Volume].Image, settings.Volume)
+		// The check reads the folder that the linker links for this cache.
+		linker := pod.Spec.InitContainers[0]
+		mount := linker.VolumeMounts[slices.IndexFunc(linker.VolumeMounts, func(mount corev1.VolumeMount) bool { return mount.Name == settings.Volume })]
+		var sources []string
+		for group := range slices.Chunk(linker.Args[2:], 5) {
+			if group[2] == settings.KernelCache {
+				sources = append(sources, group[3])
+			}
+		}
+		require.Equal(t, []string{path.Join(mount.MountPath, settings.Path)}, sources)
+		require.Equal(t, "io.vllm.cache", settings.Path)
+		require.Equal(t, runtime.Name, settings.ContainerName)
+		require.True(t, slices.ContainsFunc(runtime.VolumeMounts, func(mount corev1.VolumeMount) bool {
+			return mount.Name == settings.CacheVolume.Name && mount.MountPath == "/cache/vllm" && mount.SubPath == settings.CacheVolume.SubPath
+		}), "the runtime's cache folder")
+	}
 }
 
 // A volume of the Pod with the name of one of the webhook's does not stop the cache.

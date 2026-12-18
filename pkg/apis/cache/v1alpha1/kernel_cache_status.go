@@ -126,6 +126,28 @@ type KernelCachePodUsage struct {
 	ObservedAt metav1.Time `json:"observedAt,omitempty"`
 }
 
+// KernelCacheIgnoredBy is a Pod whose runtime compiled its kernels again although it loaded the
+// cache.
+// +k8s:openapi-gen=true
+type KernelCacheIgnoredBy struct {
+	// PodUID is the stable identity used as the list key.
+	PodUID types.UID `json:"podUID"`
+
+	// PodRef is the namespace and name of the Pod.
+	PodRef NamespacedName `json:"podRef"`
+
+	// NodeName is the node of the Pod.
+	// +optional
+	NodeName string `json:"nodeName,omitempty"`
+
+	// ObservedAt is when the check of the Pod ended.
+	ObservedAt metav1.Time `json:"observedAt"`
+
+	// Message says what the runtime compiled.
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
 // KernelCacheCounts contains aggregate node preparation counts.
 // +k8s:openapi-gen=true
 type KernelCacheCounts struct {
@@ -166,6 +188,15 @@ type KernelCacheStatus struct {
 	// Usage contains active Pod consumers.
 	// +optional
 	Usage *KernelCacheUsage `json:"usage,omitempty"`
+
+	// IgnoredBy are the last Pods whose runtime compiled its kernels again although they loaded
+	// this cache: the cache does not fit them. The newest comes first. To capture again, delete
+	// this KernelCache and its KernelCacheCapture.
+	// +kubebuilder:validation:MaxItems=10
+	// +listType=map
+	// +listMapKey=podUID
+	// +optional
+	IgnoredBy []KernelCacheIgnoredBy `json:"ignoredBy,omitempty"`
 
 	// Counts contains aggregate node preparation counts.
 	// +optional

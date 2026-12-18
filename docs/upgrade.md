@@ -20,7 +20,18 @@ A `KernelCache` that you created needs `spec.artifact.gpuModel` for an NVIDIA GP
 See [GPU models](kernel-cache.md#gpu-models) and [CPU models](kernel-cache.md#cpu-models).
 
 If you set `kernelcache.mcvImage` to an image of your own, build it from this release. The capture
-program of an earlier one cannot run in the capture container.
+program of an earlier one cannot run in the capture container, nor check Pods.
+
+**A `KernelCache` must say what its image was captured for.** The controller now signs the GPU
+model, CPU model and configuration of each image that it captures, and refuses a `KernelCache` that
+says otherwise with `TargetMismatch`. The images captured before the upgrade are signed without them,
+so a `KernelCache` that you create for one of them fails its check: capture it again. See
+[Signatures](kernel-cache.md#signatures).
+
+**Pods that ignore their cache are reported.** Each Pod that loaded a cache gets the short-lived
+container `kernel-cache-check` once its runtime is ready. A Pod whose runtime compiled again gets a
+`KernelCacheIgnored` event and is listed in the cache's `status.ignoredBy`. See
+[Caches that the runtime ignores](kernel-cache.md#caches-that-the-runtime-ignores).
 
 **A short-lived capture container replaces the capture sidecar.** The controller adds it to a Pod
 once the runtime is ready, and it exits after the capture. See [Capture](kernel-cache.md#capture).

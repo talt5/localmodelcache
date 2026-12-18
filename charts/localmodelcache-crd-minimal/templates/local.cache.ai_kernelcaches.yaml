@@ -31,6 +31,9 @@ spec:
     - jsonPath: .status.usage.totalPodsUsing
       name: Pods-Using
       type: integer
+    - jsonPath: .status.ignoredBy[0].observedAt
+      name: Ignored
+      type: date
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date

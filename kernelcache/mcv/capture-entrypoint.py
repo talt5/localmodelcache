@@ -276,7 +276,7 @@ def finish(result):
         # The kubelet takes the end of the log instead.
         logger.error("Cannot write the termination message: %s", error)
     logger.info("Result: %s", message)
-    return 0 if result.get("state") in ("Succeeded", "Unchanged") else 1
+    return 0 if result.get("state") in ("Succeeded", "Unchanged", "Used", "Ignored") else 1
 
 
 def capture():
@@ -311,10 +311,90 @@ def capture():
         return failure_result("CaptureFailed", f"KernelCache capture failed: {error}")
 
 
+CHECK_CONFIG_VERSION = 1
+# The folder in which vLLM keeps what torch.compile made, under its cache folder.
+COMPILE_CACHE = "torch_compile_cache"
+# The folder in it for ahead-of-time compiled models, each in a folder of its own.
+AOT_COMPILE_CACHE = "torch_aot_compile"
+# The check names this many new folders at most, and counts the others.
+MAX_NAMED_FOLDERS = 5
+
+
+def check_config():
+    value = os.environ.get("MCV_CHECK_CONFIG", "")
+    try:
+        config = json.loads(value)
+    except json.JSONDecodeError as error:
+        raise CaptureConfigurationError("MCV_CHECK_CONFIG must contain valid JSON") from error
+    if not isinstance(config, dict) or config.get("version") != CHECK_CONFIG_VERSION:
+        raise CaptureConfigurationError("MCV_CHECK_CONFIG has an unsupported version")
+    for key in ("cacheDir", "sourceDir"):
+        if not isinstance(config.get(key), str) or not config[key]:
+            raise CaptureConfigurationError(f"MCV_CHECK_CONFIG.{key} is required")
+    return config
+
+
+def subfolders(path):
+    with os.scandir(path) as entries:
+        return [entry.name for entry in entries if entry.is_dir()]
+
+
+def compile_folders(root):
+    """Return the folders of what vLLM compiled under its cache folder: one for each configuration
+    of the model, and in it one for each rank. Others, such as the CUDA driver's cache in nv/, which
+    the driver fills on each start, say nothing about the cache."""
+    if not os.path.isdir(root):
+        raise FileNotFoundError(f"the folder {root} is missing")
+    folders = set()
+    parents = [COMPILE_CACHE]
+    if os.path.isdir(os.path.join(root, COMPILE_CACHE, AOT_COMPILE_CACHE)):
+        parents.append(f"{COMPILE_CACHE}/{AOT_COMPILE_CACHE}")
+    for parent in parents:
+        if not os.path.isdir(os.path.join(root, parent)):
+            continue
+        for name in subfolders(os.path.join(root, parent)):
+            if parent == COMPILE_CACHE and name == AOT_COMPILE_CACHE:
+                continue
+            folder = f"{parent}/{name}"
+            folders.add(folder)
+            folders.update(f"{folder}/{rank}" for rank in subfolders(os.path.join(root, folder)))
+    return folders
+
+
+def check_cache(cache_dir, source_dir):
+    """Tell whether the runtime compiled its kernels again although the linker gave it the cache in
+    source_dir: it did when its cache folder has compile folders that the cache does not have. A
+    runtime that found the cache fitting writes none, so the cache does not fit it."""
+    try:
+        new = compile_folders(cache_dir) - compile_folders(source_dir)
+    except OSError as error:
+        return {"state": "Failed", "message": f"the check could not read the caches: {error}"}
+    if not new:
+        return {"state": "Used"}
+    # A new folder of a configuration holds new folders of ranks, which need no name of their own.
+    named = sorted(folder for folder in new if folder.rsplit("/", 1)[0] not in new)
+    message = "the runtime compiled again: " + ", ".join(named[:MAX_NAMED_FOLDERS])
+    if len(named) > MAX_NAMED_FOLDERS:
+        message += f", and {len(named) - MAX_NAMED_FOLDERS} more"
+    return {"state": "Ignored", "message": message}
+
+
+def check():
+    """Run the check and return its result."""
+    try:
+        config = check_config()
+    except CaptureConfigurationError as error:
+        return {"state": "Failed", "message": str(error)}
+    return check_cache(config["cacheDir"], config["sourceDir"])
+
+
 def main():
     lower_priority()
     signal.signal(signal.SIGTERM, handle_stop)
     signal.signal(signal.SIGINT, handle_stop)
+    if os.environ.get("MCV_CHECK_MODE") == "true":
+        logger.info("KernelCache check started")
+        return finish(check())
     logger.info("KernelCache capture started")
     return finish(capture())
 

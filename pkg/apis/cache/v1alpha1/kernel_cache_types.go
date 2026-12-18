@@ -32,6 +32,7 @@ import (
 // +kubebuilder:printcolumn:name="CPU",type=string,JSONPath=".spec.artifact.cpuModel"
 // +kubebuilder:printcolumn:name="MountType",type=string,JSONPath=".status.mountType"
 // +kubebuilder:printcolumn:name="Pods-Using",type=integer,JSONPath=".status.usage.totalPodsUsing"
+// +kubebuilder:printcolumn:name="Ignored",type=date,JSONPath=".status.ignoredBy[0].observedAt"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 type KernelCache struct {
 	metav1.TypeMeta   `json:",inline"`

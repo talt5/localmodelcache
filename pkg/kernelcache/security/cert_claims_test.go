@@ -87,7 +87,7 @@ func TestCertClaims(t *testing.T) {
 				"localmodelcache/signer": fixture.SigningSecret(fixture.LeafKeyPEM(t, leafKey, true), leafPEM, ca.CertPEM),
 				"localmodelcache/ca":     {"ca.crt": ca.CertPEM},
 			}}
-			signer := signerOver(t, src, "localmodelcache/signer")
+			signer := signerOver(t, src)
 			for _, claims := range tc.signed {
 				_, err := signer.Sign(ctx, types.SignRequest{ImageRef: ref.Name(), Claims: claims})
 				require.NoError(t, err)
@@ -117,7 +117,7 @@ func TestCertClaims_UntrustedSignatureIsNotAClaimsMismatch(t *testing.T) {
 		"localmodelcache/signer": fixture.SigningSecret(fixture.LeafKeyPEM(t, leafKey, true), leafPEM, other.CertPEM),
 		"localmodelcache/ca":     {"ca.crt": trusted.CertPEM},
 	}}
-	_, err := signerOver(t, src, "localmodelcache/signer").Sign(ctx, types.SignRequest{ImageRef: ref.Name(), Claims: claimsWith(nil)})
+	_, err := signerOver(t, src).Sign(ctx, types.SignRequest{ImageRef: ref.Name(), Claims: claimsWith(nil)})
 	require.NoError(t, err)
 
 	res, err := verifierWith(t, src, "", signerSubject).Verify(ctx, types.VerifyRequest{ImageRef: ref.Name(), Claims: claimsWith(nil)})

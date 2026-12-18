@@ -37,6 +37,16 @@ import (
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 )
 
+const (
+	// maxIgnoredBy is how many of the Pods that ignored a cache its status keeps.
+	maxIgnoredBy = 10
+	// kernelCacheIgnoredEventReason is the reason of the event that reports a Pod that ignored a
+	// cache.
+	kernelCacheIgnoredEventReason = "KernelCacheIgnored"
+	// An event says at most 1 kB.
+	maxIgnoredEventMessageLength = 640
+)
+
 // consumerPodPredicate limits usage events to Pods that declare a KernelCache.
 func consumerPodPredicate() predicate.Predicate {
 	return predicate.Funcs{
@@ -49,7 +59,7 @@ func consumerPodPredicate() predicate.Predicate {
 			}
 			return oldPod.Annotations[constants.KernelCacheUsageAnnotationKey] != newPod.Annotations[constants.KernelCacheUsageAnnotationKey] ||
 				oldPod.Spec.NodeName != newPod.Spec.NodeName ||
-				oldPod.Status.Phase != newPod.Status.Phase || linkerFinished(e) ||
+				oldPod.Status.Phase != newPod.Status.Phase || linkerFinished(e) || checkFinished(oldPod, newPod) ||
 				(oldPod.DeletionTimestamp == nil) != (newPod.DeletionTimestamp == nil)
 		},
 		DeleteFunc:  func(e event.DeleteEvent) bool { return hasKernelCacheUsageAnnotation(e.Object) },
@@ -107,18 +117,105 @@ func (r *KernelCacheReconciler) reconcileKernelCacheUsage(ctx context.Context, k
 	if err := r.List(ctx, pods, client.InNamespace(kernelCache.Namespace)); err != nil {
 		return err
 	}
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		current := &v1alpha1.KernelCache{}
+	usageRef := kernelCache.Namespace + "/" + kernelCache.Name
+	var ignored []*corev1.Pod
+	current := &v1alpha1.KernelCache{}
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		ignored = nil
 		if err := r.Get(ctx, client.ObjectKeyFromObject(kernelCache), current); err != nil {
 			return err
 		}
-		desired := buildKernelCacheUsage(pods.Items, kernelCache.Namespace+"/"+kernelCache.Name, current.Status.Usage)
-		if reflect.DeepEqual(current.Status.Usage, desired) {
+		desired := buildKernelCacheUsage(pods.Items, usageRef, current.Status.Usage)
+		ignoredBy, added := buildKernelCacheIgnoredBy(pods.Items, usageRef, current.Status.IgnoredBy)
+		if reflect.DeepEqual(current.Status.Usage, desired) && reflect.DeepEqual(current.Status.IgnoredBy, ignoredBy) {
 			return nil
 		}
 		current.Status.Usage = desired
-		return r.Status().Update(ctx, current)
+		current.Status.IgnoredBy = ignoredBy
+		if err := r.Status().Update(ctx, current); err != nil {
+			return err
+		}
+		ignored = added
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	for _, pod := range ignored {
+		r.recordIgnored(current, pod)
+	}
+	return nil
+}
+
+// recordIgnored tells the owners of the cache and of the Pod that the runtime of the Pod compiled
+// its kernels again although it loaded the cache.
+func (r *KernelCacheReconciler) recordIgnored(kernelCache *v1alpha1.KernelCache, pod *corev1.Pod) {
+	if r.Recorder == nil {
+		return
+	}
+	result, _, _ := podCheckResult(pod)
+	message := result.Message
+	if len(message) > maxIgnoredEventMessageLength {
+		message = message[:maxIgnoredEventMessageLength] + "..."
+	}
+	const advice = "The cache does not fit the Pod. To capture it again, delete the KernelCache and its KernelCacheCapture"
+	r.Recorder.Eventf(kernelCache, pod, corev1.EventTypeWarning, kernelCacheIgnoredEventReason, "CheckKernelCache",
+		"Pod %s/%s on node %s did not use the cache: %s. %s", pod.Namespace, pod.Name, pod.Spec.NodeName, message, advice)
+	r.Recorder.Eventf(pod, kernelCache, corev1.EventTypeWarning, kernelCacheIgnoredEventReason, "CheckKernelCache",
+		"The runtime did not use KernelCache %s/%s: %s. %s", kernelCache.Namespace, kernelCache.Name, message, advice)
+}
+
+// buildKernelCacheIgnoredBy adds to the Pods that ignored the cache those whose check found that
+// their runtime compiled again, and keeps the newest maxIgnoredBy. A Pod stays listed after it is
+// gone. added are the Pods that it lists for the first time.
+func buildKernelCacheIgnoredBy(pods []corev1.Pod, usageRef string, previous []v1alpha1.KernelCacheIgnoredBy) ([]v1alpha1.KernelCacheIgnoredBy, []*corev1.Pod) {
+	entries := slices.Clone(previous)
+	known := make(map[types.UID]bool, len(previous))
+	for _, entry := range previous {
+		known[entry.PodUID] = true
+	}
+	candidates := map[types.UID]*corev1.Pod{}
+	for index := range pods {
+		pod := &pods[index]
+		if known[pod.UID] || pod.UID == "" || !loadsKernelCache(pod, usageRef) {
+			continue
+		}
+		result, finishedAt, done := podCheckResult(pod)
+		if !done || result.State != checkIgnoredState {
+			continue
+		}
+		message := result.Message
+		if len(message) > maxCaptureMessageLength {
+			message = message[:maxCaptureMessageLength]
+		}
+		entries = append(entries, v1alpha1.KernelCacheIgnoredBy{
+			PodUID:     pod.UID,
+			PodRef:     v1alpha1.NamespacedName{Namespace: pod.Namespace, Name: pod.Name},
+			NodeName:   pod.Spec.NodeName,
+			ObservedAt: finishedAt,
+			Message:    message,
+		})
+		candidates[pod.UID] = pod
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		if !entries[i].ObservedAt.Equal(&entries[j].ObservedAt) {
+			return entries[j].ObservedAt.Before(&entries[i].ObservedAt)
+		}
+		return entries[i].PodUID < entries[j].PodUID
+	})
+	if len(entries) > maxIgnoredBy {
+		entries = entries[:maxIgnoredBy]
+	}
+	var added []*corev1.Pod
+	for _, entry := range entries {
+		if pod := candidates[entry.PodUID]; pod != nil {
+			added = append(added, pod)
+		}
+	}
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	return entries, added
 }
 
 func buildKernelCacheUsage(pods []corev1.Pod, usageRef string, previous *v1alpha1.KernelCacheUsage) *v1alpha1.KernelCacheUsage {
