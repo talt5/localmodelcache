@@ -110,8 +110,8 @@ func ResolveConsumerContainerPath(container *corev1.Container, ociPath, recorded
 
 // runtimeCacheFolders are the caches that runtimes and their kernel libraries write outside
 // VLLM_CACHE_ROOT, with the folder of the cache path that each gets. vLLM 0.35 already keeps
-// DeepGEMM's kernels and its FlashInfer autotuning in VLLM_CACHE_ROOT. Some caches are left alone
-// on purpose:
+// DeepGEMM's kernels in VLLM_CACHE_ROOT, but FlashInfer's autotuning goes to FlashInfer's own
+// workspace. Some caches are left alone on purpose:
 //   - FLASHINFER_CUBIN_DIR replaces the cubins that the image installs (flashinfer-cubin), so a
 //     runtime would download them again, which fails in an air-gapped cluster.
 //   - TRITON_CACHE_DIR, when set, is where vLLM keeps the Triton kernels of the models it

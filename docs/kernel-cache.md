@@ -96,12 +96,16 @@ the cache path, unless the runtime container sets the variable itself:
 
 | Variable | Folder | What it holds |
 | --- | --- | --- |
-| `VLLM_CACHE_ROOT` | the cache path | vLLM's compiled models. vLLM 0.35 also keeps DeepGEMM's kernels (`deep_gemm`) and its FlashInfer autotuning there. |
+| `VLLM_CACHE_ROOT` | the cache path | vLLM's compiled models. vLLM 0.35 also keeps DeepGEMM's kernels there (`deep_gemm`). |
 | `CUDA_CACHE_PATH` | `nv` | The CUDA driver's JIT cache. Without it, the driver compiles its kernels again at every start: in a test of vLLM 0.35.0 with Qwen3-0.6B, a start from the kernel cache took 109 seconds without it and 53 with it. |
 | `TRITON_HOME` | `triton` | Triton's kernels and launchers that are compiled outside vLLM's models. |
 | `TORCHINDUCTOR_CACHE_DIR` | `inductor` | Inductor's cache, for runtimes that do not set their own, such as SGLang before 1.0 with `--enable-torch-compile`. vLLM on GPUs sets its own in its compiled models. |
-| `FLASHINFER_WORKSPACE_BASE` | `flashinfer` | FlashInfer's JIT modules, its autotuning and the cubins that it downloads, for images without `flashinfer-jit-cache` and `flashinfer-cubin`. |
+| `FLASHINFER_WORKSPACE_BASE` | `flashinfer` | FlashInfer's autotuning, which vLLM 0.35 runs at every start, and its JIT modules and the cubins that it downloads, for images without `flashinfer-jit-cache` and `flashinfer-cubin`. |
 | `SGLANG_CACHE_DIR` | `sglang` | SGLang 1.0's caches: DeepGEMM, CuTe, Triton and its other compiled kernels. The capture leaves out the data that SGLang keeps there too: `sglang/paged_experts`, `sglang/model_streamer` and `sglang/ple`. When you set `SGLANG_CACHE_DIR` to another folder of the cache path yourself, the capture takes them. |
+
+In a test of vLLM 0.35.0 with Qwen3-14B FP8 on an RTX PRO 4500, a start from a cache with these
+folders was ready in 89 seconds, against 138 from a cache of `VLLM_CACHE_ROOT` alone: FlashInfer's
+autotuning took 0.5 seconds instead of 14, and capturing CUDA graphs 7 instead of 28.
 
 With the default cache path, the CUDA driver's cache is `/var/cache/vllm/nv`. A variable that the
 container sets, to any value, is kept, and that cache is captured only when it points into the cache path.

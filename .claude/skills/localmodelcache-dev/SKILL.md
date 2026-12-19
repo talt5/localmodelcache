@@ -15,7 +15,7 @@ description: How to work on the LocalModelCache repository from the request to t
 4. **Implement** minimally, with the helpers the controllers, webhooks and agents already share for names (`pkg/localmodelcache/claims.go`, `pkg/constants`).
 5. **Check that the tests bite**: break the new code on purpose, run the test, see it fail, restore the code. Where an envtest suite lets a break survive, add a direct unit test.
 6. **Precommit** (below) before any cluster test, since `make go-lint` rewrites code.
-7. **Run it for real** when behaviour changes: `references/clusters.md` for kind and OpenShift Local, `references/cloud-gpu.md` for GPUs, `references/kernel-cache.md` for runtimes. Build test images from the final code and check that the running Pod uses them before you trust a result.
+7. **Run it for real** when behaviour changes: `references/clusters.md` for kind and OpenShift Local, `references/cloud-gpu.md` for GPUs, `references/kernel-cache.md` for runtimes, `references/live-tests.md` for the kernel cache's full suite. Build test images from the final code and check that the running Pod uses them before you trust a result.
 8. **Docs** in the same PR: `docs/`, `docs/upgrade.md` for anything an upgrader must do, `docs/troubleshooting.md` for new reasons and events, `docs/samples/`, `README.md`, and the design notes in `AGENTS.md`.
 9. **Commit, test, push, PR** (below). Then watch CI until it is green, and report.
 
@@ -66,6 +66,8 @@ Lint only through `make go-lint`. Afterwards, `git diff` what precommit changed 
 - `references/clusters.md`: kind and OpenShift Local, test images, an S3 server, cleanup.
 - `references/cloud-gpu.md`: k3s on a cloud GPU VM, several nodes, fake GPUs, traps and cleanup.
 - `references/kernel-cache.md`: testing the kernel cache with vLLM and SGLang, and measuring it.
+- `references/live-tests.md`: the live test suite of the kernel cache on real GPUs: single-node vLLM and SGLang, LeaderWorkerSets with and without Ray, TP, PP and DP across nodes.
 - `references/release.md`: the release steps in detail.
 - `scripts/clusters.sh`: shows which local clusters run. Read-only.
 - `scripts/wtmake.sh`: runs make in a worktree with the main checkout's tools.
+- `scripts/live/`: installs a checkout on a test cluster and runs the cases of `references/live-tests.md`.

@@ -109,7 +109,7 @@ docker run --rm -v /tmp/kc:/t:ro debian:bookworm-slim /t/webhook.test -test.run 
 - Check that a new test bites: break the code it covers on purpose and watch it fail, then restore the code
 - Statuses and object metadata store times in whole seconds. Objects that a spec orders by creation time must be created in different seconds (same-second caches are peers), and a grace period in a spec must be at least two seconds
 - Bound what a test writes and always pass `-timeout` to `go test`. A runaway test once wrote a 51 GB log and filled the disk
-- Behaviour changes also run on real clusters before the PR: kind for plain Kubernetes and several nodes, OpenShift (OpenShift Local works) for SCCs, SELinux and the upgrade from the last release, and a cloud GPU VM for anything GPU-specific. envtest and the fake client have no kubelet, scheduler, garbage collector or admission plugins. Recipes are in `.claude/skills/localmodelcache-dev/references/`
+- Behaviour changes also run on real clusters before the PR: kind for plain Kubernetes and several nodes, OpenShift (OpenShift Local works) for SCCs, SELinux and the upgrade from the last release, and a cloud GPU VM for anything GPU-specific. envtest and the fake client have no kubelet, scheduler, garbage collector or admission plugins. Recipes are in `.claude/skills/localmodelcache-dev/references/`. For the kernel cache, the live test suite in `references/live-tests.md` lists the cases to run (Deployments with vLLM and SGLang, LeaderWorkerSets with and without Ray, tensor, pipeline and data parallel across nodes) and `scripts/live/` runs them
 
 ### envtest
 
