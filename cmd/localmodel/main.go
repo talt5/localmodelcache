@@ -306,6 +306,7 @@ func main() {
 			Clientset:     clientSet,
 			Decoder:       admission.NewDecoder(mgr.GetScheme()),
 			RegistryProbe: &kernelcachewebhook.RegistryProbe{},
+			Recorder:      mgr.GetEventRecorder("localmodelcache-controller"),
 		},
 	})
 	// Until 0.7 a webhook checked the reports of the capture sidecars. Helm removes its

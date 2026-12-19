@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -47,16 +48,34 @@ type PodMutator struct {
 	Decoder   admission.Decoder
 	// RegistryProbe, when set, leaves out a cache whose registry does not answer.
 	RegistryProbe *RegistryProbe
+	// Recorder, when set, records the warnings given to the Pods of a LeaderWorkerSet as events on
+	// it: LWS creates those Pods, so the warnings of the API server reach no one else.
+	Recorder events.EventRecorder
 }
 
 var logger = logf.Log.WithName("kernelcache-pod-mutator")
 
 func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admission.Response {
+	var admitted admittedPod
+	response := m.handle(ctx, req, &admitted)
+	m.recordWarnings(req, admitted, response.Warnings)
+	return response
+}
+
+// admittedPod is what handle learns about a Pod: its name, and its workload once resolved.
+type admittedPod struct {
+	name     string
+	workload *workload.Workload
+}
+
+// handle admits a Pod, and fills in admitted as it learns about it.
+func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted *admittedPod) admission.Response {
 	pod := &corev1.Pod{}
 	if err := m.Decoder.Decode(req, pod); err != nil {
 		logger.Error(err, "Failed to decode Pod")
 		return admission.Errored(http.StatusBadRequest, err)
 	}
+	admitted.name = pod.Name
 
 	// Pods opt in through their template with the kernelcache-supported annotation.
 	supported, valid := parseAnnotationBool(pod.Annotations, constants.KernelCacheSupportedAnnotationKey)
@@ -84,6 +103,7 @@ func (m *PodMutator) Handle(ctx context.Context, req admission.Request) admissio
 	// Deployment or a LeaderWorkerSet. Record it on the Pod for the controllers that map Pods to
 	// workloads, and record the Pod's place in its group, which selects caches of its own.
 	resolved, err := workload.Resolve(ctx, m.reader(), pod)
+	admitted.workload = resolved
 	if err != nil {
 		logger.Error(err, "Failed to resolve the Pod's workload")
 		return skipped(err)

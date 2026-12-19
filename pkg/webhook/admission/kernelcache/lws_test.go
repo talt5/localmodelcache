@@ -18,6 +18,7 @@ package kernelcache
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -433,4 +434,52 @@ func TestRunsRayWorker(t *testing.T) {
 			require.Equal(t, tc.want, runsRayWorker(&tc.container))
 		})
 	}
+}
+
+// eventRecorder keeps the events that the webhook records, with the object they are about.
+type eventRecorder struct {
+	events []string
+}
+
+func (r *eventRecorder) Eventf(regarding runtime.Object, _ runtime.Object, eventType, reason, action, note string, args ...any) {
+	object := regarding.(client.Object)
+	r.events = append(r.events, fmt.Sprintf("%s %s/%s(%s) %s %s %s: ", regarding.GetObjectKind().GroupVersionKind().Kind,
+		object.GetNamespace(), object.GetName(), object.GetUID(), eventType, reason, action)+fmt.Sprintf(note, args...))
+}
+
+// LWS creates the Pods of a group, so the API server gives it their warnings. The webhook records
+// them on the LeaderWorkerSet too, where its users look.
+func TestWarningsOfLeaderWorkerSetPodsAreEventsOnIt(t *testing.T) {
+	cluster := newLWSCluster(t, 3, rayLeaderCommand)
+	recorder := &eventRecorder{}
+	cluster.mutator.Recorder = recorder
+	_, response := cluster.startLeader(t)
+	require.Empty(t, response.Warnings)
+	require.Empty(t, recorder.events, "a Pod without warnings records nothing")
+
+	_, response = cluster.admit(t, cluster.worker(1, rayWorkerCommand))
+	require.Len(t, response.Warnings, 1)
+	require.Equal(t, []string{"LeaderWorkerSet team/qwen(lws-uid) Warning KernelCacheSkipped AdmitPod: Pod qwen-0-1: " + response.Warnings[0]}, recorder.events)
+
+	// A dry run creates nothing, and records nothing.
+	request := podCreateRequest(t, cluster.worker(2, rayWorkerCommand))
+	request.DryRun = ptr.To(true)
+	response = cluster.mutator.Handle(t.Context(), request)
+	require.Len(t, response.Warnings, 1)
+	require.Len(t, recorder.events, 1)
+}
+
+// The warnings of a Pod that the webhook cannot tie to a LeaderWorkerSet reach whoever created it,
+// as before.
+func TestWarningsOfOtherPodsAreNotEvents(t *testing.T) {
+	cluster := newLWSCluster(t, 2, nativeLeaderCommand)
+	recorder := &eventRecorder{}
+	cluster.mutator.Recorder = recorder
+	orphan := cluster.worker(1, nativeWorkerCommand)
+	orphan.OwnerReferences = nil
+	response := cluster.mutator.Handle(t.Context(), podCreateRequest(t, orphan))
+	require.True(t, response.Allowed, response.Result)
+	require.Len(t, response.Warnings, 1)
+	require.Contains(t, response.Warnings[0], "not owned by a Deployment or a LeaderWorkerSet")
+	require.Empty(t, recorder.events)
 }

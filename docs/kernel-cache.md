@@ -323,6 +323,12 @@ the leader's runtime tells them.
 | `groupIdentity: Hash` | Works the same. |
 | The LeaderWorkerSet is deleted | Its captures go with it, and its `KernelCache`s stay, as those of a Deployment do. |
 
+LWS creates the Pods of a group, so the API server returns the warnings in this table to LWS, not
+to you. The webhook also records each one as a Warning event `KernelCacheSkipped` on the
+LeaderWorkerSet, with the name of the Pod. List them with
+`kubectl get events --field-selector reason=KernelCacheSkipped`, or see them in
+`kubectl describe leaderworkerset <name>`.
+
 The kernel cache never places the Pods of a group. Your scheduler, such as KAI Scheduler, does.
 
 ## Signatures
