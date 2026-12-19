@@ -90,17 +90,44 @@ when it was made without an NVIDIA GPU, on the [CPU model](#cpu-models).
 
 ## Settings of the runtime
 
-The capture takes what is in the cache path. vLLM on GPUs keeps its compiled models there without any
-setting. These variables of the runtime container bring in the other caches:
+The capture takes what is in the cache path. Runtimes and their kernel libraries also keep compiled
+kernels elsewhere, under `HOME` or `/tmp`, so the webhook points each of these caches into a folder of
+the cache path, unless the runtime container sets the variable itself:
+
+| Variable | Folder | What it holds |
+| --- | --- | --- |
+| `VLLM_CACHE_ROOT` | the cache path | vLLM's compiled models. vLLM 0.35 also keeps DeepGEMM's kernels (`deep_gemm`) and its FlashInfer autotuning there. |
+| `CUDA_CACHE_PATH` | `nv` | The CUDA driver's JIT cache. Without it, the driver compiles its kernels again at every start: in a test of vLLM 0.35.0 with Qwen3-0.6B, a start from the kernel cache took 109 seconds without it and 53 with it. |
+| `TRITON_HOME` | `triton` | Triton's kernels and launchers that are compiled outside vLLM's models. |
+| `TORCHINDUCTOR_CACHE_DIR` | `inductor` | Inductor's cache, for runtimes that do not set their own, such as SGLang before 1.0 with `--enable-torch-compile`. vLLM on GPUs sets its own in its compiled models. |
+| `FLASHINFER_WORKSPACE_BASE` | `flashinfer` | FlashInfer's JIT modules, its autotuning and the cubins that it downloads, for images without `flashinfer-jit-cache` and `flashinfer-cubin`. |
+| `SGLANG_CACHE_DIR` | `sglang` | SGLang 1.0's caches: DeepGEMM, CuTe, Triton and its other compiled kernels. The capture leaves out the data that SGLang keeps there too: `sglang/paged_experts`, `sglang/model_streamer` and `sglang/ple`. When you set `SGLANG_CACHE_DIR` to another folder of the cache path yourself, the capture takes them. |
+
+With the default cache path, the CUDA driver's cache is `/var/cache/vllm/nv`. A variable that the
+container sets, to any value, is kept, and that cache is captured only when it points into the cache path.
+A variable that the container sets only through `envFrom` is not seen: the webhook's value wins, as
+`env` does over `envFrom`, so set it under `env` to keep it. The webhook sets none of these for a
+cache path that you configure for Triton (`io.triton.cache`).
+
+The webhook leaves some variables alone on purpose:
+
+- `FLASHINFER_CUBIN_DIR` would replace the cubins that the image installs with `flashinfer-cubin`,
+  as the vLLM images do, and FlashInfer would download them, which fails in an air-gapped cluster.
+- `TRITON_CACHE_DIR`, when it is set, is where vLLM keeps the Triton kernels of the models that it
+  compiles, instead of in their folders.
+- `XDG_CACHE_HOME` would bring the models that Hugging Face downloads into the cache.
+
+The variables that the webhook adds are not part of the cache's identity, so caches captured before
+keep loading. These runtimes need a setting of their own:
 
 | Runtime | Variables | Without them |
 | --- | --- | --- |
-| vLLM on NVIDIA GPUs | `CUDA_CACHE_PATH: /var/cache/vllm/nv` | The CUDA driver compiles its kernels again at every start. In a test of vLLM 0.35.0 with Qwen3-0.6B, a start from the kernel cache took 109 seconds without it and 53 with it. |
-| SGLang with `--enable-torch-compile` | `TORCHINDUCTOR_CACHE_DIR: /var/cache/vllm/inductor`, `TRITON_CACHE_DIR: /var/cache/vllm/triton` | Nothing is captured: SGLang compiles outside the cache path. The capture is `Unchanged` with `the runtime wrote nothing`. |
+| SGLang before 1.0 | `TRITON_CACHE_DIR: /var/cache/vllm/triton` | Triton's kernels are not captured: they are under `~/.triton`, which `TRITON_HOME` moves into a hidden folder that the capture takes but does not recognize as a cache. A capture that finds nothing else fails with `NoKernels`. |
 | vLLM on CPUs | `TORCHINDUCTOR_CACHE_DIR: /var/cache/vllm/torch_compile_cache/inductor` | The capture fails with `NoKernels`: the CPU build compiles in `/tmp/torchinductor_<user>`. |
-| vLLM on CPUs, on OpenShift | `TRITON_CACHE_DIR: /var/cache/vllm/triton` as well | vLLM does not start, with or without the kernel cache, because `HOME` is `/`. |
+| vLLM on CPUs, on OpenShift | `TRITON_CACHE_DIR: /var/cache/vllm/triton` as well | vLLM does not start, with or without the kernel cache, because `HOME` is `/`. This was found before the webhook set `TRITON_HOME`, which may be enough now; it has not been tested since. |
 
-The variables are part of the cache's identity, so the next Pod captures once more after you set one.
+The variables that you set are part of the cache's identity, so the next Pod captures once more after you
+set one.
 
 ## GPU models
 

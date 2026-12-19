@@ -46,8 +46,11 @@ import (
 // cache path becomes a volume that a capture container can read, and the linker carries the
 // capture plan. The controller adds the capture container once the runtime is ready, so the Pod
 // gets no container that could hold up its start. mounted are what the caches that the Pod
-// already has are for. On a node whose cache the linker loads, nothing is captured.
-func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig, gpus podGPUs, mounted []gpumodel.Target) error {
+// already has are for. On a node whose cache the linker loads, nothing is captured. admitted is
+// the Pod as it was admitted, before this webhook changed it, which the capture's identity comes
+// from: the environment that the webhook adds for the caches it mounts must not count, since the
+// Pods that look for the cache do not have it yet. nil means pod.
+func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig, gpus podGPUs, mounted []gpumodel.Target, admitted *corev1.Pod) error {
 	if _, prepared, err := captureconfig.PlanOf(pod); prepared || err != nil {
 		return err
 	}
@@ -135,11 +138,20 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 		}
 		updatedConfig.TargetImage = constants.KernelCacheTargetImage(updatedConfig.Registry.Endpoint, pod.Namespace, workload.Name, captureID)
 	}
+	identityPod, identityContainer := pod, container
+	if admitted != nil {
+		identityPod = admitted
+		index := findContainerIndex(identityPod.Spec.Containers, container.Name)
+		if index < 0 {
+			return fmt.Errorf("container %q was not in the Pod as admitted", container.Name)
+		}
+		identityContainer = &identityPod.Spec.Containers[index]
+	}
 	plan := captureconfig.Plan{
 		Version:     captureconfig.PlanVersion,
 		TargetImage: updatedConfig.TargetImage,
 		CachePaths:  updatedConfig.CachePaths,
-		RuntimeInfo: runtimeInfoConfig(pod, container, modelURI),
+		RuntimeInfo: runtimeInfoConfig(identityPod, identityContainer, modelURI),
 	}
 	if workload.Group != nil {
 		plan.RuntimeInfo.LeaderRuntimeHash = workload.Group.LeaderRuntimeHash
@@ -283,7 +295,7 @@ func ensureCaptureMount(podSpec *corev1.PodSpec, cachePath v1alpha1.KernelCacheP
 		return captureconfig.Volume{}, fmt.Errorf("cache container %q was not found", cachePath.ContainerName)
 	}
 	container := &podSpec.Containers[containerIndex]
-	kernelcacheutil.PinVLLMCacheRoot(container, cachePath.OCIPath, cachePath.ContainerPath)
+	kernelcacheutil.PinCacheEnvironment(container, cachePath.OCIPath, cachePath.ContainerPath)
 	for _, existing := range container.VolumeMounts {
 		if existing.MountPath == cachePath.ContainerPath {
 			if existing.ReadOnly {

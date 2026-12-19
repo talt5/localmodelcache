@@ -277,7 +277,7 @@ func snapshotOCICacheDirectories(ctx context.Context, source, destination string
 			return nil
 		}
 		file := cacheFile{root: root, path: filepath.FromSlash(relative), relative: relative}
-		reason := cachesnapshot.LeftOut(entry)
+		reason := cachesnapshot.LeftOut(filepath.ToSlash(relative), entry)
 		if linkRoot != nil && entry.Type()&os.ModeSymlink != 0 && !strings.HasPrefix(entry.Name(), ".wh.") {
 			link, err := root.Readlink(file.path)
 			if err != nil {

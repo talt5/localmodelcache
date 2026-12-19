@@ -19,6 +19,7 @@ package kernelcache
 import (
 	"errors"
 	"fmt"
+	"path"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -107,20 +108,54 @@ func ResolveConsumerContainerPath(container *corev1.Container, ociPath, recorded
 	return ResolveContainerPath(container, recorded)
 }
 
-// PinVLLMCacheRoot points vLLM at the vLLM cache path that the kernel cache mounts. Without
-// VLLM_CACHE_ROOT, vLLM derives its cache from HOME, which the image or the platform sets
-// (OpenShift runs images with HOME=/), and would write beside the mount. A value the container
-// sets itself is kept.
-func PinVLLMCacheRoot(container *corev1.Container, ociPath, containerPath string) {
+// runtimeCacheFolders are the caches that runtimes and their kernel libraries write outside
+// VLLM_CACHE_ROOT, with the folder of the cache path that each gets. vLLM 0.35 already keeps
+// DeepGEMM's kernels and its FlashInfer autotuning in VLLM_CACHE_ROOT. Some caches are left alone
+// on purpose:
+//   - FLASHINFER_CUBIN_DIR replaces the cubins that the image installs (flashinfer-cubin), so a
+//     runtime would download them again, which fails in an air-gapped cluster.
+//   - TRITON_CACHE_DIR, when set, is where vLLM keeps the Triton kernels of the models it
+//     compiles, instead of in its folder of each model.
+//   - XDG_CACHE_HOME would bring the models that Hugging Face downloads into the cache.
+var runtimeCacheFolders = []struct{ env, folder string }{
+	// The CUDA driver's JIT cache, ~/.nv/ComputeCache by default.
+	{"CUDA_CACHE_PATH", "nv"},
+	// Triton's home, ~/.triton by default: its cache of kernels and launchers that are compiled
+	// outside vLLM's models.
+	{"TRITON_HOME", "triton"},
+	// Inductor's cache, in /tmp by default. vLLM on GPUs sets its own for the models it compiles.
+	{"TORCHINDUCTOR_CACHE_DIR", "inductor"},
+	// FlashInfer's JIT modules, autotuning and downloaded cubins, under ~/.cache/flashinfer by
+	// default.
+	{"FLASHINFER_WORKSPACE_BASE", "flashinfer"},
+	// SGLang 1.0 keeps DeepGEMM, CuTe, Triton, Inductor, FlashInfer and the CUDA driver's caches
+	// there, unless they are set.
+	{"SGLANG_CACHE_DIR", "sglang"},
+}
+
+// PinCacheEnvironment points the runtime's caches into the vLLM cache path that the kernel cache
+// mounts, so that the capture takes them and later Pods load them. Without VLLM_CACHE_ROOT, vLLM
+// derives its cache from HOME, which the image or the platform sets (OpenShift runs images with
+// HOME=/), and would write beside the mount; the other caches live under HOME or /tmp. A variable
+// that the container sets itself, to any value, is kept. One that it sets only through envFrom is
+// not seen, and the value set here wins, as env does over envFrom.
+func PinCacheEnvironment(container *corev1.Container, ociPath, containerPath string) {
 	if ociPath != defaultOCIPath {
 		return
 	}
+	set := make(map[string]bool, len(container.Env))
 	for _, env := range container.Env {
-		if env.Name == vllmCacheRootEnv {
-			return
-		}
+		set[env.Name] = true
 	}
-	container.Env = append(container.Env, corev1.EnvVar{Name: vllmCacheRootEnv, Value: containerPath})
+	if !set[vllmCacheRootEnv] {
+		container.Env = append(container.Env, corev1.EnvVar{Name: vllmCacheRootEnv, Value: containerPath})
+	}
+	for _, cache := range runtimeCacheFolders {
+		if set[cache.env] {
+			continue
+		}
+		container.Env = append(container.Env, corev1.EnvVar{Name: cache.env, Value: path.Join(containerPath, cache.folder)})
+	}
 }
 
 // ResolveOCIPath resolves and validates an OCI cache path supported by the MCV

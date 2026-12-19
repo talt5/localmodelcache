@@ -17,8 +17,12 @@ limitations under the License.
 package kernelcache
 
 import (
+	"maps"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -176,5 +180,171 @@ func TestResolveOCIPath(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+// The webhook points each cache of the runtime into the cache path, so that the capture takes it,
+// unless the container chose a place for it itself.
+func TestPinCacheEnvironment(t *testing.T) {
+	defaults := func(root string) []corev1.EnvVar {
+		return []corev1.EnvVar{
+			{Name: "CUDA_CACHE_PATH", Value: root + "/nv"},
+			{Name: "TRITON_HOME", Value: root + "/triton"},
+			{Name: "TORCHINDUCTOR_CACHE_DIR", Value: root + "/inductor"},
+			{Name: "FLASHINFER_WORKSPACE_BASE", Value: root + "/flashinfer"},
+			{Name: "SGLANG_CACHE_DIR", Value: root + "/sglang"},
+		}
+	}
+	without := func(env []corev1.EnvVar, name string) []corev1.EnvVar {
+		var kept []corev1.EnvVar
+		for _, variable := range env {
+			if variable.Name != name {
+				kept = append(kept, variable)
+			}
+		}
+		return kept
+	}
+	valueFrom := &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "runtime"}, Key: "cuda"}}
+	tests := []struct {
+		name          string
+		env           []corev1.EnvVar
+		ociPath       string
+		containerPath string
+		want          []corev1.EnvVar
+	}{
+		{
+			name:          "sets every cache under the default path",
+			ociPath:       defaultOCIPath,
+			containerPath: defaultVLLMCachePath,
+			want:          append([]corev1.EnvVar{{Name: vllmCacheRootEnv, Value: defaultVLLMCachePath}}, defaults(defaultVLLMCachePath)...),
+		},
+		{
+			name:          "follows the runtime's own cache path",
+			env:           []corev1.EnvVar{{Name: vllmCacheRootEnv, Value: "/runtime/cache"}},
+			ociPath:       defaultOCIPath,
+			containerPath: "/runtime/cache",
+			want:          append([]corev1.EnvVar{{Name: vllmCacheRootEnv, Value: "/runtime/cache"}}, defaults("/runtime/cache")...),
+		},
+		{
+			// VLLM_CACHE_ROOT keeps the path as written, as before; the folders in it are clean.
+			name:          "cleans a trailing slash",
+			ociPath:       defaultOCIPath,
+			containerPath: "/var/cache/vllm/",
+			want:          append([]corev1.EnvVar{{Name: vllmCacheRootEnv, Value: "/var/cache/vllm/"}}, defaults("/var/cache/vllm")...),
+		},
+		{
+			name:          "keeps a cache that the runtime puts elsewhere",
+			env:           []corev1.EnvVar{{Name: "CUDA_CACHE_PATH", Value: "/elsewhere/nv"}},
+			ociPath:       defaultOCIPath,
+			containerPath: defaultVLLMCachePath,
+			want: append([]corev1.EnvVar{{Name: "CUDA_CACHE_PATH", Value: "/elsewhere/nv"}, {Name: vllmCacheRootEnv, Value: defaultVLLMCachePath}},
+				without(defaults(defaultVLLMCachePath), "CUDA_CACHE_PATH")...),
+		},
+		{
+			// An empty value means something to some runtimes, such as no persistent cache.
+			name:          "keeps an empty value",
+			env:           []corev1.EnvVar{{Name: "SGLANG_CACHE_DIR"}},
+			ociPath:       defaultOCIPath,
+			containerPath: defaultVLLMCachePath,
+			want: append([]corev1.EnvVar{{Name: "SGLANG_CACHE_DIR"}, {Name: vllmCacheRootEnv, Value: defaultVLLMCachePath}},
+				without(defaults(defaultVLLMCachePath), "SGLANG_CACHE_DIR")...),
+		},
+		{
+			name:          "keeps a value from elsewhere",
+			env:           []corev1.EnvVar{{Name: "CUDA_CACHE_PATH", ValueFrom: valueFrom}},
+			ociPath:       defaultOCIPath,
+			containerPath: defaultVLLMCachePath,
+			want: append([]corev1.EnvVar{{Name: "CUDA_CACHE_PATH", ValueFrom: valueFrom}, {Name: vllmCacheRootEnv, Value: defaultVLLMCachePath}},
+				without(defaults(defaultVLLMCachePath), "CUDA_CACHE_PATH")...),
+		},
+		{
+			name: "keeps every value that the runtime sets",
+			env: []corev1.EnvVar{
+				{Name: vllmCacheRootEnv, Value: "/a"},
+				{Name: "CUDA_CACHE_PATH", Value: "/b"},
+				{Name: "TRITON_HOME", Value: "/c"},
+				{Name: "TORCHINDUCTOR_CACHE_DIR", Value: "/d"},
+				{Name: "FLASHINFER_WORKSPACE_BASE", Value: "/e"},
+				{Name: "SGLANG_CACHE_DIR", Value: "/f"},
+			},
+			ociPath:       defaultOCIPath,
+			containerPath: "/a",
+			want: []corev1.EnvVar{
+				{Name: vllmCacheRootEnv, Value: "/a"},
+				{Name: "CUDA_CACHE_PATH", Value: "/b"},
+				{Name: "TRITON_HOME", Value: "/c"},
+				{Name: "TORCHINDUCTOR_CACHE_DIR", Value: "/d"},
+				{Name: "FLASHINFER_WORKSPACE_BASE", Value: "/e"},
+				{Name: "SGLANG_CACHE_DIR", Value: "/f"},
+			},
+		},
+		{
+			// Names are case sensitive: cuda_cache_path is not the driver's variable.
+			name:          "matches names exactly",
+			env:           []corev1.EnvVar{{Name: "cuda_cache_path", Value: "/b"}},
+			ociPath:       defaultOCIPath,
+			containerPath: defaultVLLMCachePath,
+			want: append([]corev1.EnvVar{{Name: "cuda_cache_path", Value: "/b"}, {Name: vllmCacheRootEnv, Value: defaultVLLMCachePath}},
+				defaults(defaultVLLMCachePath)...),
+		},
+		{
+			name:          "leaves a Triton cache path alone",
+			ociPath:       tritonOCIPath,
+			containerPath: "/cache/triton",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			container := &corev1.Container{Env: append([]corev1.EnvVar(nil), test.env...)}
+			PinCacheEnvironment(container, test.ociPath, test.containerPath)
+			require.Equal(t, test.want, container.Env)
+			// Pods with a cache for each of several GPU models get the variables once.
+			PinCacheEnvironment(container, test.ociPath, test.containerPath)
+			require.Equal(t, test.want, container.Env)
+		})
+	}
+}
+
+// The webhook sets only the variables that move a cache into the cache path, never one that
+// changes what a runtime loads or where the vLLM keeps its compiled models.
+func TestPinCacheEnvironmentLeavesTheseAlone(t *testing.T) {
+	container := &corev1.Container{}
+	PinCacheEnvironment(container, defaultOCIPath, defaultVLLMCachePath)
+	set := map[string]string{}
+	for _, variable := range container.Env {
+		set[variable.Name] = variable.Value
+	}
+	for _, name := range []string{
+		// Replaces the cubins that the image installs with flashinfer-cubin.
+		"FLASHINFER_CUBIN_DIR",
+		// Moves the Triton kernels of vLLM's compiled models out of their folders.
+		"TRITON_CACHE_DIR",
+		// vLLM keeps DeepGEMM's kernels in VLLM_CACHE_ROOT, and SGLang in SGLANG_CACHE_DIR.
+		"DG_JIT_CACHE_DIR",
+		// Moves Hugging Face's downloads into the cache.
+		"XDG_CACHE_HOME", "HF_HOME", "HOME",
+	} {
+		require.NotContains(t, set, name)
+	}
+	names := make([]string, 0, len(runtimeCacheFolders)+1)
+	names = append(names, vllmCacheRootEnv)
+	for _, cache := range runtimeCacheFolders {
+		names = append(names, cache.env)
+	}
+	require.ElementsMatch(t, names, slices.Collect(maps.Keys(set)))
+}
+
+// Each cache has a folder of its own in the cache path, apart from the folders that vLLM makes
+// there, and the capture sees each, as it does not see a hidden one.
+func TestRuntimeCacheFoldersAreApart(t *testing.T) {
+	vllmFolders := []string{"torch_compile_cache", "deep_gemm", "flashinfer_autotune_cache", "modelinfos", "assets", "xla_cache"}
+	seen := map[string]bool{}
+	for _, cache := range runtimeCacheFolders {
+		require.NotEmpty(t, cache.folder)
+		require.NotContains(t, cache.folder, "/", cache.env)
+		require.False(t, strings.HasPrefix(cache.folder, "."), cache.env)
+		require.NotContains(t, vllmFolders, cache.folder, cache.env)
+		require.False(t, seen[cache.folder], cache.folder)
+		seen[cache.folder] = true
 	}
 }

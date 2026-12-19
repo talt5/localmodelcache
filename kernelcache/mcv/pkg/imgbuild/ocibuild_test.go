@@ -83,6 +83,39 @@ func TestOCISnapshotLeavesOutWhatAnImageCannotHold(t *testing.T) {
 	}
 }
 
+// The image holds the kernels in SGLang's cache, and none of the data that SGLang keeps beside them.
+func TestOCISnapshotLeavesOutSGLangData(t *testing.T) {
+	source, destination := t.TempDir(), filepath.Join(t.TempDir(), "snapshot")
+	files := map[string]bool{
+		"nv/ComputeCache/index":                        true,
+		"sglang/deep_gemm/kernel.cubin":                true,
+		"sglang/triton/hash/kernel.cubin":              true,
+		"sglang/paged_experts/layer_0.bin":             false,
+		"sglang/model_streamer/0123/model.safetensors": false,
+		"sglang/ple/table.bin":                         false,
+	}
+	for file := range files {
+		require.NoError(t, os.MkdirAll(filepath.Join(source, filepath.Dir(file)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(source, file), []byte("content"), 0o600))
+	}
+
+	unsettled, err := snapshotOCICache(context.Background(), source, destination)
+	require.NoError(t, err)
+	require.Empty(t, unsettled)
+	for file, kept := range files {
+		_, err := os.Lstat(filepath.Join(destination, file))
+		if kept {
+			require.NoError(t, err, file)
+			continue
+		}
+		require.ErrorIs(t, err, os.ErrNotExist, file)
+	}
+	for _, folder := range []string{"sglang/paged_experts", "sglang/model_streamer", "sglang/ple"} {
+		_, err := os.Lstat(filepath.Join(destination, folder))
+		require.ErrorIs(t, err, os.ErrNotExist, folder)
+	}
+}
+
 // writeUntilStopped appends to a file without a pause, until the returned function is called. The
 // file is large enough that a copy of it takes longer than a write.
 func writeUntilStopped(t *testing.T, path string) (stop func()) {

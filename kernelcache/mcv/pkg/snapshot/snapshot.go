@@ -148,7 +148,7 @@ func CaptureRoots(roots []RootOptions) (*Document, error) {
 				}
 				return nil
 			}
-			if LeftOut(entry) != "" {
+			if LeftOut(relative, entry) != "" {
 				if entry.IsDir() {
 					return filepath.SkipDir
 				}

@@ -122,7 +122,8 @@ func TestInjectKernelCacheMountGivesTheLinkerTheResourcesOfTheRuntime(t *testing
 }
 
 // vLLM derives its cache from HOME unless VLLM_CACHE_ROOT is set, and the image or platform
-// sets HOME (OpenShift runs images with HOME=/). The mount pins vLLM to the mounted path.
+// sets HOME (OpenShift runs images with HOME=/). The mount pins vLLM to the mounted path, and the
+// other caches of the runtime into it.
 func TestInjectKernelCacheMountPinsVLLMCacheRoot(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -133,13 +134,21 @@ func TestInjectKernelCacheMountPinsVLLMCacheRoot(t *testing.T) {
 		{
 			name:      "sets the default path",
 			cachePath: v1alpha1.KernelCachePath{OCIPath: "io.vllm.cache"},
-			wantEnv:   []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/var/cache/vllm"}},
+			wantEnv:   append([]corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/var/cache/vllm"}}, runtimeCacheEnv("/var/cache/vllm")...),
 		},
 		{
 			name:      "keeps the runtime's own value",
 			env:       []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/runtime/cache"}},
 			cachePath: v1alpha1.KernelCachePath{OCIPath: "io.vllm.cache"},
-			wantEnv:   []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/runtime/cache"}},
+			wantEnv:   append([]corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/runtime/cache"}}, runtimeCacheEnv("/runtime/cache")...),
+		},
+		{
+			// The cache was captured at another path; it loads where this runtime's vLLM looks, and
+			// so do the other caches in it.
+			name:      "follows the runtime's VLLM_CACHE_ROOT over the recorded path",
+			env:       []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/runtime/cache"}},
+			cachePath: v1alpha1.KernelCachePath{ContainerPath: "/var/cache/vllm", OCIPath: "io.vllm.cache"},
+			wantEnv:   append([]corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/runtime/cache"}}, runtimeCacheEnv("/runtime/cache")...),
 		},
 		{
 			name:      "leaves a Triton cache alone",
@@ -190,4 +199,16 @@ func TestInjectKernelCacheMountRejectsUnresolvedEnvironment(t *testing.T) {
 
 	err := injectKernelCacheMount(pod, cache, &kernelcacheconfig.KernelCacheConfig{})
 	require.ErrorContains(t, err, "VLLM_CACHE_ROOT uses valueFrom")
+}
+
+// runtimeCacheEnv is the environment that the webhook adds, after VLLM_CACHE_ROOT, for the
+// runtime's other caches in a vLLM cache path.
+func runtimeCacheEnv(root string) []corev1.EnvVar {
+	return []corev1.EnvVar{
+		{Name: "CUDA_CACHE_PATH", Value: root + "/nv"},
+		{Name: "TRITON_HOME", Value: root + "/triton"},
+		{Name: "TORCHINDUCTOR_CACHE_DIR", Value: root + "/inductor"},
+		{Name: "FLASHINFER_WORKSPACE_BASE", Value: root + "/flashinfer"},
+		{Name: "SGLANG_CACHE_DIR", Value: root + "/sglang"},
+	}
 }

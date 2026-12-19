@@ -19,6 +19,7 @@ package snapshot
 import (
 	"errors"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -29,14 +30,17 @@ import (
 const whiteoutPrefix = ".wh."
 
 // LeftOut says why a capture leaves an entry out of a cache, or returns "" for an entry that it
-// takes. The snapshot and the image both ask it, so that they agree on what a cache holds. One such
-// entry must not cost the runtime its whole cache.
-func LeftOut(entry fs.DirEntry) string {
+// takes. relative is the entry's path in the cache, with slashes. The snapshot and the image both
+// ask it, so that they agree on what a cache holds. One such entry must not cost the runtime its
+// whole cache.
+func LeftOut(relative string, entry fs.DirEntry) string {
 	switch {
 	case strings.HasPrefix(entry.Name(), whiteoutPrefix):
 		return "an image layer cannot hold a name that starts with " + whiteoutPrefix
 	case entry.IsDir() && isDownload(entry.Name()):
 		return "it holds downloads of Hugging Face, not kernels"
+	case entry.IsDir() && isSGLangData(relative):
+		return "it holds data of SGLang, not kernels"
 	case entry.Type()&fs.ModeSymlink != 0:
 		return "it is a symbolic link"
 	case !entry.IsDir() && !entry.Type().IsRegular():
@@ -50,6 +54,26 @@ func LeftOut(entry fs.DirEntry) string {
 func isDownload(directory string) bool {
 	return directory == "huggingface" || strings.HasPrefix(directory, "models--") ||
 		strings.HasPrefix(directory, "datasets--") || strings.HasPrefix(directory, "spaces--")
+}
+
+// sglangData are the folders of SGLANG_CACHE_DIR that hold data rather than kernels: the experts
+// that paged experts keep on disk, the weights that the Run:ai model streamer downloads, and the
+// file-backed tables of Qwen4's per-layer embeddings. Each can take gigabytes.
+var sglangData = []string{"paged_experts", "model_streamer", "ple"}
+
+// isSGLangData recognizes the data folders of SGLang's cache in the sglang folder of the cache path,
+// where the kernel cache points SGLANG_CACHE_DIR. The same names elsewhere are not SGLang's.
+func isSGLangData(relative string) bool {
+	parent, name := path.Split(path.Clean(relative))
+	if parent != "sglang/" {
+		return false
+	}
+	for _, data := range sglangData {
+		if name == data {
+			return true
+		}
+	}
+	return false
 }
 
 // SkipDirectory leaves out a directory that the walk of a cache could not list, and returns the

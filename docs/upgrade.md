@@ -52,6 +52,17 @@ once the runtime is ready, and it exits after the capture. See [Capture](kernel-
   kubectl delete validatingwebhookconfiguration kernelcachecapture.local.cache.ai
   ```
 
+**The kernel cache captures the runtime's other caches.** The webhook points the CUDA driver's,
+Triton's, Inductor's, FlashInfer's and SGLang's caches into the cache path, unless the runtime
+container sets them (see [Settings of the runtime](kernel-cache.md#settings-of-the-runtime)). These
+variables are not part of a cache's identity, so the caches captured before the upgrade keep loading
+and lack the new folders. To capture a workload's caches again, delete its `KernelCache`s and their
+`KernelCacheCapture`s; its next Pod on each GPU model captures. Keep a variable such as
+`CUDA_CACHE_PATH: /var/cache/vllm/nv` that you set under `env`, as the samples did: a variable that you
+set is part of the identity, so removing it makes each GPU model capture again. One of these
+variables that a runtime sets only through `envFrom` is now replaced by the webhook's: set it under
+`env` to keep it.
+
 **LeaderWorkerSets can use the kernel cache.** See
 [Multi-node serving](kernel-cache.md#multi-node-serving-with-leaderworkerset). The controller's role
 gains `get` on StatefulSets and `get`, `list` and `watch` on LeaderWorkerSets. The caches of
