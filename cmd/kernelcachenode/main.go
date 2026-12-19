@@ -58,7 +58,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Only Pods the kernel cache webhook mapped to a Deployment are cached.
+	// Only Pods the kernel cache webhook mapped to a workload are cached.
 	kernelCachePodRequirement, err := labels.NewRequirement(constants.KernelCacheWorkloadLabelKey, selection.Exists, nil)
 	if err != nil {
 		setupLog.Error(err, "unable to create kernel cache Pod label selector")

@@ -27,7 +27,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/retry"
@@ -75,7 +77,7 @@ func (r *KernelCacheCaptureControllerReconciler) Reconcile(ctx context.Context, 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	capturePod, plan, target, deployment, result, err := r.capturePodFor(ctx, req)
+	capturePod, plan, target, resolved, result, err := r.capturePodFor(ctx, req)
 	if err != nil || result.RequeueAfter > 0 {
 		return result, err
 	}
@@ -113,13 +115,13 @@ func (r *KernelCacheCaptureControllerReconciler) Reconcile(ctx context.Context, 
 	if !isCapturePod {
 		return ctrl.Result{}, nil
 	}
-	return r.reconcileCapturePod(ctx, capturePod, plan, deployment, cfg, target)
+	return r.reconcileCapturePod(ctx, capturePod, plan, resolved, cfg, target)
 }
 
 // capturePodFor returns the Pod of a request when it is a Pod that can capture: the webhook gave
 // it a capture plan, and its linker found its GPU model, or on a node without an NVIDIA GPU its CPU
 // model, and loaded no cache.
-func (r *KernelCacheCaptureControllerReconciler) capturePodFor(ctx context.Context, req ctrl.Request) (*corev1.Pod, captureconfig.Plan, gpumodel.Target, *appsv1.Deployment, ctrl.Result, error) {
+func (r *KernelCacheCaptureControllerReconciler) capturePodFor(ctx context.Context, req ctrl.Request) (*corev1.Pod, captureconfig.Plan, gpumodel.Target, *workload.Workload, ctrl.Result, error) {
 	pod := &corev1.Pod{}
 	if err := r.Reader.Get(ctx, req.NamespacedName, pod); err != nil {
 		return nil, captureconfig.Plan{}, gpumodel.Target{}, nil, ctrl.Result{}, client.IgnoreNotFound(err)
@@ -138,28 +140,28 @@ func (r *KernelCacheCaptureControllerReconciler) capturePodFor(ctx context.Conte
 		// kernels are.
 		return nil, captureconfig.Plan{}, gpumodel.Target{}, nil, ctrl.Result{}, nil
 	}
-	deployment, err := workload.ResolveDeployment(ctx, r.Reader, pod)
+	resolved, err := workload.Resolve(ctx, r.Reader, pod)
 	if apierrors.IsNotFound(err) {
 		return nil, captureconfig.Plan{}, gpumodel.Target{}, nil, ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 	}
-	if err != nil || deployment == nil {
+	if err != nil || resolved == nil {
 		return nil, captureconfig.Plan{}, gpumodel.Target{}, nil, ctrl.Result{}, err
 	}
-	return pod, plan, decision.Target(), deployment, ctrl.Result{}, nil
+	return pod, plan, decision.Target(), resolved, ctrl.Result{}, nil
 }
 
 // reconcileCapturePod lets a Pod capture the kernels of its GPU or CPU model. The first Pod whose runtime
-// is ready claims the capture. The controller then adds the capture container to it and records
+// compiled claims the capture. The controller then adds the capture container to it and records
 // its result. Another Pod takes over when that capture fails.
 func (r *KernelCacheCaptureControllerReconciler) reconcileCapturePod(
 	ctx context.Context,
 	pod *corev1.Pod,
 	plan captureconfig.Plan,
-	deployment *appsv1.Deployment,
+	resolved *workload.Workload,
 	cfg *kernelcacheconfig.KernelCacheConfig,
 	target gpumodel.Target,
 ) (ctrl.Result, error) {
-	captureName, err := r.ensureCaptureForPod(ctx, pod, deployment, cfg, plan, target)
+	captureName, err := r.ensureCaptureForPod(ctx, pod, resolved, cfg, plan, target)
 	if err != nil || captureName == "" {
 		return ctrl.Result{}, err
 	}
@@ -173,8 +175,17 @@ func (r *KernelCacheCaptureControllerReconciler) reconcileCapturePod(
 	if !mayCapture(capture, pod) {
 		return ctrl.Result{}, nil
 	}
-	if !runtimeReady(pod, plan.CachePaths[0].ContainerName) {
-		// The update that makes the runtime ready brings the Pod back.
+	worker := resolved.Group != nil && resolved.Group.WorkerIndex > 0
+	var leader *corev1.Pod
+	if worker {
+		leader = resolved.Group.Leader
+	}
+	if !runtimeCompiled(pod, worker, leader, plan.CachePaths[0].ContainerName) {
+		// The update that makes the runtime ready brings the Pod back. A worker of a group comes
+		// back when its leader becomes ready, and looks again in a while.
+		if worker {
+			return ctrl.Result{RequeueAfter: captureCheckInterval}, nil
+		}
 		return ctrl.Result{}, nil
 	}
 	if session := capture.Status.ActiveSession; session != nil && !isTerminalCapture(capture) {
@@ -309,40 +320,24 @@ func (r *KernelCacheCaptureControllerReconciler) recordCaptureResult(ctx context
 	})
 }
 
-// ensureCaptureForPod returns the name of the capture for the Pod's revision and GPU model, and
-// creates it when there is none. It returns no name when the Pod cannot capture.
-func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context.Context, pod *corev1.Pod, deployment *appsv1.Deployment, cfg *kernelcacheconfig.KernelCacheConfig, plan captureconfig.Plan, target gpumodel.Target) (string, error) {
-	if deployment == nil {
-		return "", errors.New("capture Pod has no resolved Deployment")
-	}
-	revisionID := pod.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
-	if revisionID == "" {
-		return "", nil
+// ensureCaptureForPod returns the name of the capture for the Pod's revision, place in its group
+// and GPU model, and creates it when there is none. It returns no name when the Pod cannot capture.
+func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context.Context, pod *corev1.Pod, resolved *workload.Workload, cfg *kernelcacheconfig.KernelCacheConfig, plan captureconfig.Plan, target gpumodel.Target) (string, error) {
+	if resolved == nil {
+		return "", errors.New("capture Pod has no resolved workload")
 	}
 	reader := r.Reader
 	if reader == nil {
 		reader = r.Client
 	}
-	revision, resolveErr := workload.ResolveDeploymentRevision(ctx, reader, pod)
-	if resolveErr != nil {
-		return "", resolveErr
-	}
-	if revision == nil || revision.Source.UID != deployment.UID {
-		return "", errors.New("capture Pod workload revision could not be validated")
-	}
-	ownerRef := metav1.NewControllerRef(revision.ReplicaSet, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))
-	// The KCC should be garbage-collected with its ReplicaSet, but it must not
-	// block ReplicaSet deletion. Setting blockOwnerDeletion requires permission
-	// to update the owner's finalizers, which the kernel-cache controller does
-	// not need and should not hold.
-	blockOwnerDeletion := false
-	ownerRef.BlockOwnerDeletion = &blockOwnerDeletion
-	name := constants.KernelCacheCaptureRevisionName(deployment.Name, revisionID, target.Name())
-	if name == "" {
+	// The capture goes with the revision of its workload, but never blocks its deletion.
+	ownerRef := resolved.CaptureOwner
+	name := constants.KernelCacheCaptureRevisionName(resolved.Name, resolved.CaptureID(), target.Name())
+	if resolved.RevisionID == "" || name == "" {
 		return "", nil
 	}
 	usable := func(capture *v1alpha1.KernelCacheCapture) (string, error) {
-		if fits, err := r.existingCaptureFits(ctx, capture, deployment, ownerRef); err != nil || !fits {
+		if fits, err := r.existingCaptureFits(ctx, capture, pod.Namespace, resolved, &ownerRef); err != nil || !fits {
 			return "", err
 		}
 		return name, nil
@@ -370,13 +365,14 @@ func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context
 			Namespace: pod.Namespace,
 			Labels:    map[string]string{constants.KernelCacheCaptureGeneratedLabelKey: "true"},
 			OwnerReferences: []metav1.OwnerReference{
-				*ownerRef,
+				ownerRef,
 			},
 		},
 		Spec: v1alpha1.KernelCacheCaptureSpec{
-			SourceRef:   v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: deployment.Name},
+			SourceRef:   v1alpha1.KernelCacheSourceRef{Kind: resolved.Kind, Name: resolved.Name},
 			GPUModel:    target.GPUModel,
 			CPUModel:    target.CPUModel,
+			Group:       captureGroup(resolved),
 			TargetImage: constants.KernelCacheGPUTargetImage(plan.TargetImage, target.Name()),
 			CachePaths:  cachePaths,
 		},
@@ -399,8 +395,8 @@ func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context
 // controller adopts one that it created and whose owner is gone, such as one restored from a
 // backup. Any other capture stays as it is, and the Pod does not capture: a warning event on the
 // capture says why, instead of an error that the controller would retry forever.
-func (r *KernelCacheCaptureControllerReconciler) existingCaptureFits(ctx context.Context, capture *v1alpha1.KernelCacheCapture, deployment *appsv1.Deployment, ownerRef *metav1.OwnerReference) (bool, error) {
-	sourceMatches := captureSourceMatches(capture, deployment)
+func (r *KernelCacheCaptureControllerReconciler) existingCaptureFits(ctx context.Context, capture *v1alpha1.KernelCacheCapture, namespace string, resolved *workload.Workload, ownerRef *metav1.OwnerReference) (bool, error) {
+	sourceMatches := captureSourceMatches(capture, namespace, resolved)
 	if sourceMatches && captureOwnerMatches(capture, ownerRef) {
 		return true, nil
 	}
@@ -422,7 +418,7 @@ func (r *KernelCacheCaptureControllerReconciler) existingCaptureFits(ctx context
 	}
 	message := "the capture was not created by the kernel cache controller for this revision, so no Pod captures into it; delete it, and the next Pod of the revision captures"
 	if capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] == "true" {
-		message = fmt.Sprintf("the capture belongs to another workload than Deployment %s, so no Pod captures into it; delete it, and the next Pod of the revision captures", deployment.Name)
+		message = fmt.Sprintf("the capture belongs to another workload than %s %s, so no Pod captures into it; delete it, and the next Pod of the revision captures", resolved.Kind, resolved.Name)
 	}
 	if r.Recorder != nil {
 		r.Recorder.Eventf(capture, nil, corev1.EventTypeWarning, "CaptureNotUsed", "AdmitCapturePod", message)
@@ -430,14 +426,23 @@ func (r *KernelCacheCaptureControllerReconciler) existingCaptureFits(ctx context
 	return false, nil
 }
 
-func captureSourceMatches(capture *v1alpha1.KernelCacheCapture, deployment *appsv1.Deployment) bool {
-	if capture == nil || deployment == nil {
+func captureSourceMatches(capture *v1alpha1.KernelCacheCapture, namespace string, resolved *workload.Workload) bool {
+	if capture == nil || resolved == nil {
 		return false
 	}
 	ref := capture.Spec.SourceRef
-	return ref.Kind == constants.KernelCacheWorkloadKind &&
-		ref.Name == deployment.Name &&
-		capture.Namespace == deployment.Namespace
+	return ref.Kind == resolved.Kind &&
+		ref.Name == resolved.Name &&
+		capture.Namespace == namespace &&
+		reflect.DeepEqual(capture.Spec.Group, captureGroup(resolved))
+}
+
+// captureGroup returns the place in its group that a capture of the workload's Pod is for.
+func captureGroup(resolved *workload.Workload) *v1alpha1.KernelCacheCaptureGroup {
+	if resolved.Group == nil {
+		return nil
+	}
+	return &v1alpha1.KernelCacheCaptureGroup{Size: resolved.Group.Size, WorkerIndex: resolved.Group.WorkerIndex}
 }
 
 func captureOwnerMatches(capture *v1alpha1.KernelCacheCapture, expected *metav1.OwnerReference) bool {
@@ -587,7 +592,82 @@ func (r *KernelCacheCaptureControllerReconciler) hasCaptureWorkload(ctx context.
 			return true, nil
 		}
 	}
+	leaderWorkerSets, err := listLeaderWorkerSets(ctx, r.Reader, client.InNamespace(ns))
+	if err != nil {
+		return false, err
+	}
+	for i := range leaderWorkerSets {
+		if leaderWorkerSetCaptureEnabled(&leaderWorkerSets[i], cfg) {
+			return true, nil
+		}
+	}
 	return false, nil
+}
+
+// listLeaderWorkerSets lists LeaderWorkerSets from the API server, and none when LWS is not
+// installed.
+func listLeaderWorkerSets(ctx context.Context, reader client.Reader, options ...client.ListOption) ([]unstructured.Unstructured, error) {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(workload.LeaderWorkerSetGVK.GroupVersion().WithKind(workload.LeaderWorkerSetGVK.Kind + "List"))
+	if err := reader.List(ctx, list, options...); err != nil {
+		if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return list.Items, nil
+}
+
+// leaderWorkerSetTemplateAnnotations returns the annotations of the Pod templates of a
+// LeaderWorkerSet: of its leaders, when they have a template of their own, and of its workers.
+func leaderWorkerSetTemplateAnnotations(object client.Object) []map[string]string {
+	leaderWorkerSet, ok := object.(*unstructured.Unstructured)
+	if !ok {
+		return nil
+	}
+	var templates []map[string]string
+	for _, template := range []string{"leaderTemplate", "workerTemplate"} {
+		annotations, found, err := unstructured.NestedStringMap(leaderWorkerSet.Object, "spec", "leaderWorkerTemplate", template, "metadata", "annotations")
+		if found && err == nil {
+			templates = append(templates, annotations)
+		}
+	}
+	return templates
+}
+
+// kernelCacheLeaderWorkerSet reports whether Pods of a LeaderWorkerSet opt into the kernel cache.
+func kernelCacheLeaderWorkerSet(object client.Object) bool {
+	for _, annotations := range leaderWorkerSetTemplateAnnotations(object) {
+		if annotations[constants.KernelCacheSupportedAnnotationKey] == "true" {
+			return true
+		}
+	}
+	return false
+}
+
+// leaderWorkerSetCaptureEnabled reports whether Pods of an opted-in LeaderWorkerSet may capture.
+func leaderWorkerSetCaptureEnabled(object client.Object, cfg *kernelcacheconfig.KernelCacheConfig) bool {
+	if object.GetDeletionTimestamp() != nil {
+		return false
+	}
+	for _, annotations := range leaderWorkerSetTemplateAnnotations(object) {
+		if annotations[constants.KernelCacheSupportedAnnotationKey] != "true" {
+			continue
+		}
+		value, set := annotations[constants.KernelCacheSidecarInjectionAnnotationKey]
+		if (set && value == "true") || (!set && cfg.DefaultSidecarInjection) {
+			return true
+		}
+	}
+	return false
+}
+
+// leaderWorkerSetServed reports whether the API server serves LeaderWorkerSets, which the
+// controller then watches. A cluster that installs LWS later needs the controller restarted
+// for it: until then the controller notices LeaderWorkerSets through their Pods.
+func leaderWorkerSetServed(mgr ctrl.Manager) bool {
+	_, err := mgr.GetRESTMapper().RESTMapping(workload.LeaderWorkerSetGVK.GroupKind(), workload.LeaderWorkerSetGVK.Version)
+	return err == nil
 }
 
 func (r *KernelCacheCaptureControllerReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -631,19 +711,36 @@ func (r *KernelCacheCaptureControllerReconciler) SetupWithManager(mgr ctrl.Manag
 				return nil
 			}
 			return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(obj)}}
-		}), builder.WithPredicates(capturePodEvents))
+		}), builder.WithPredicates(capturePodEvents)).
+		// The workers of a group capture once their leader is ready.
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+			return groupWorkerRequests(ctx, r.Client, obj)
+		}), builder.WithPredicates(groupLeaderStatusChanged()))
+	if leaderWorkerSetServed(mgr) {
+		leaderWorkerSet := &unstructured.Unstructured{}
+		leaderWorkerSet.SetGroupVersionKind(workload.LeaderWorkerSetGVK)
+		b = b.Watches(leaderWorkerSet, &handler.EnqueueRequestForObject{}, builder.WithPredicates(optInPredicate(kernelCacheLeaderWorkerSet)))
+	} else {
+		mgr.GetLogger().Info("LeaderWorkerSets are not served; the kernel cache controller does not watch them")
+	}
 	return b.Complete(r)
 }
 
 // kernelCacheDeploymentPredicate passes events for Deployments whose Pods opt into the kernel
 // cache, including an update that removes the opt-in.
 func kernelCacheDeploymentPredicate() predicate.Funcs {
+	return optInPredicate(kernelCacheDeployment)
+}
+
+// optInPredicate passes events for workloads whose Pods opt into the kernel cache, including an
+// update that removes the opt-in.
+func optInPredicate(optedIn func(client.Object) bool) predicate.Funcs {
 	return predicate.Funcs{
-		CreateFunc:  func(e event.CreateEvent) bool { return kernelCacheDeployment(e.Object) },
-		DeleteFunc:  func(e event.DeleteEvent) bool { return kernelCacheDeployment(e.Object) },
-		GenericFunc: func(e event.GenericEvent) bool { return kernelCacheDeployment(e.Object) },
+		CreateFunc:  func(e event.CreateEvent) bool { return optedIn(e.Object) },
+		DeleteFunc:  func(e event.DeleteEvent) bool { return optedIn(e.Object) },
+		GenericFunc: func(e event.GenericEvent) bool { return optedIn(e.Object) },
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return kernelCacheDeployment(e.ObjectOld) || kernelCacheDeployment(e.ObjectNew)
+			return optedIn(e.ObjectOld) || optedIn(e.ObjectNew)
 		},
 	}
 }
@@ -657,6 +754,15 @@ func (r *KernelCacheCaptureControllerReconciler) tokenRequesterBindingRequests(c
 	for index := range deployments.Items {
 		if kernelCacheDeployment(&deployments.Items[index]) {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&deployments.Items[index])})
+		}
+	}
+	leaderWorkerSets, err := listLeaderWorkerSets(ctx, r.Reader, client.InNamespace(obj.GetNamespace()))
+	if err != nil {
+		return requests
+	}
+	for index := range leaderWorkerSets {
+		if kernelCacheLeaderWorkerSet(&leaderWorkerSets[index]) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&leaderWorkerSets[index])})
 		}
 	}
 	return requests
@@ -684,6 +790,15 @@ func (r *KernelCacheCaptureControllerReconciler) captureConfigRequests(ctx conte
 	for index := range deployments.Items {
 		if kernelCacheDeployment(&deployments.Items[index]) {
 			namespaces[deployments.Items[index].Namespace] = struct{}{}
+		}
+	}
+	leaderWorkerSets, err := listLeaderWorkerSets(ctx, r.Reader)
+	if err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "List capture identity workloads")
+	}
+	for index := range leaderWorkerSets {
+		if kernelCacheLeaderWorkerSet(&leaderWorkerSets[index]) {
+			namespaces[leaderWorkerSets[index].GetNamespace()] = struct{}{}
 		}
 	}
 	requests := make([]reconcile.Request, 0, len(namespaces))

@@ -31,6 +31,7 @@ import (
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	kernelcachetypes "github.com/talt5/localmodelcache/pkg/kernelcache/types"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
 
 // Selects a workload-specific cache before a compatibility-only cache.
@@ -78,7 +79,7 @@ func TestWorkloadMatchRequiresCompatibility(t *testing.T) {
 	pod := selectionPod("registry.example/vllm@sha256:" + strings.Repeat("b", 64))
 	requested := requireFullIdentity(t, cacheidentity.KernelCacheIdentityFactors{
 		Namespace:    pod.Namespace,
-		WorkloadKind: constants.KernelCacheWorkloadKind,
+		WorkloadKind: workload.KindDeployment,
 		WorkloadName: "first",
 		RuntimeImage: pod.Spec.Containers[0].Image,
 		ModelURIHash: "sha256:" + strings.Repeat("a", 64),
@@ -107,7 +108,7 @@ func TestWorkloadKindIsNotExactMatch(t *testing.T) {
 	pod := selectionPod("registry.example/vllm@sha256:" + strings.Repeat("b", 64))
 	requested := requireFullIdentity(t, cacheidentity.KernelCacheIdentityFactors{
 		Namespace:    pod.Namespace,
-		WorkloadKind: constants.KernelCacheWorkloadKind,
+		WorkloadKind: workload.KindDeployment,
 		WorkloadName: "first",
 		RuntimeImage: pod.Spec.Containers[0].Image,
 		ModelURIHash: "sha256:" + strings.Repeat("a", 64),
@@ -321,7 +322,7 @@ func TestIdentityForPodIncludesWorkloadName(t *testing.T) {
 	secondIdentity, err := identityForPod(secondPod, secondPod.Annotations[constants.KernelCacheModelURIAnnotationKey])
 	require.NoError(t, err)
 
-	require.Equal(t, constants.KernelCacheWorkloadKind, firstIdentity.Factors[cacheidentity.WorkloadKindFactor])
+	require.Equal(t, workload.KindDeployment, firstIdentity.Factors[cacheidentity.WorkloadKindFactor])
 	require.Equal(t, "registry.example/vllm@sha256:"+strings.Repeat("b", 64), secondIdentity.Factors[cacheidentity.RuntimeImageFactor])
 	require.NotEqual(t, firstIdentity.Footprints.WorkloadFootprint, secondIdentity.Footprints.WorkloadFootprint)
 	require.Equal(t, firstIdentity.Footprints.CompatibilityFootprint, secondIdentity.Footprints.CompatibilityFootprint)
@@ -402,7 +403,7 @@ func selectionPod(image string) *corev1.Pod {
 func requireIdentity(t *testing.T, namespace, workloadName, image, modelHash string) v1alpha1.KernelCacheIdentity {
 	t.Helper()
 	return requireFullIdentity(t, cacheidentity.KernelCacheIdentityFactors{
-		Namespace: namespace, WorkloadKind: constants.KernelCacheWorkloadKind, WorkloadName: workloadName,
+		Namespace: namespace, WorkloadKind: workload.KindDeployment, WorkloadName: workloadName,
 		RuntimeImage: image, ModelURIHash: modelHash,
 	})
 }

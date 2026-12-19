@@ -153,7 +153,10 @@ A `LocalModelNamespaceCache` with `pvcRef` reports in its `Ready` condition. The
 
 | Case | What happens |
 | --- | --- |
-| The Pod is not owned by a Deployment | It starts without the kernel cache, with the warning `kernel cache skipped: the Pod is not owned by a Deployment`. |
+| The Pod is not owned by a Deployment or a LeaderWorkerSet | It starts without the kernel cache, with the warning `kernel cache skipped: the Pod is not owned by a Deployment or a LeaderWorkerSet`. |
+| A worker of a LeaderWorkerSet whose leader does not use the kernel cache, or was admitted before LocalModelCache supported LeaderWorkerSets | The worker starts without the kernel cache, with a warning. The next start of the group uses it. |
+| A worker of a Ray group of 3 or more nodes | It starts without the kernel cache, with a warning, since Ray gives it other ranks at each start. The leader is cached. |
+| LWS is installed after LocalModelCache | LeaderWorkerSets work. The controller watches them only once it restarts. Until then, when the last one in a namespace is deleted, it may keep the registry access it gave there. |
 | `local.cache.ai/kernelcache-sidecar-injection` is not `true` or `false` | The Pod starts without the kernel cache. |
 | The Pod has a volume of its own at a parent of the cache path, such as `/var/cache` | The Pod starts without the kernel cache. |
 | The registry of the cache does not answer | The Pod starts without the kernel cache: the node would have to reach the registry before the Pod starts. Right after a node reboots, Pods skip it until the registry answers. |
@@ -161,6 +164,6 @@ A `LocalModelNamespaceCache` with `pvcRef` reports in its `Ready` condition. The
 | The runtime runs as root and writes files with mode `0600` | The capture leaves out the files it cannot read. |
 | The cache path holds links or sockets, or a log that the runtime keeps writing to | The capture leaves them out and packs the rest. |
 | `HF_HOME` is under the cache path | The capture leaves out the downloaded models. |
-| The Deployment is deleted | Its kernel caches stay, for the next Deployment with the same runtime and model. |
+| The Deployment or LeaderWorkerSet is deleted | Its kernel caches stay, for the next workload with the same runtime and model. |
 | A `KernelCache` names a captured image with another `gpuModel`, `cpuModel` or compatibility footprint | It fails its check with `TargetMismatch`, and Pods start without it. |
 | The runtime loads a cache and compiles again anyway | The Pod keeps the cache and runs. A `KernelCacheIgnored` event and the cache's `status.ignoredBy` report it. |

@@ -25,6 +25,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/constants"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
 
 // workloadModelSourceResolver resolves the effective model source for a workload Pod.
@@ -49,7 +50,8 @@ func (annotationModelSourceResolver) Resolve(
 }
 
 var workloadModelSourceResolvers = map[string]workloadModelSourceResolver{
-	constants.KernelCacheWorkloadKind: annotationModelSourceResolver{},
+	workload.KindDeployment:      annotationModelSourceResolver{},
+	workload.KindLeaderWorkerSet: annotationModelSourceResolver{},
 }
 
 // resolveWorkloadModelSource dispatches model source resolution by workload kind.

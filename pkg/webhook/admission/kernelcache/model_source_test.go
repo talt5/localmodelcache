@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/talt5/localmodelcache/pkg/constants"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
 
 func TestAnnotationModelSourceResolver(t *testing.T) {
@@ -36,14 +37,14 @@ func TestAnnotationModelSourceResolver(t *testing.T) {
 			constants.KernelCacheModelURIAnnotationKey: " hf://Qwen/Qwen3-0.6B ",
 		}
 
-		uri, known, err := resolver.Resolve(context.Background(), nil, pod, workloadRef{Kind: constants.KernelCacheWorkloadKind, Name: "qwen"})
+		uri, known, err := resolver.Resolve(context.Background(), nil, pod, workloadRef{Kind: workload.KindDeployment, Name: "qwen"})
 		require.NoError(t, err)
 		require.True(t, known)
 		require.Equal(t, "hf://Qwen/Qwen3-0.6B", uri)
 	})
 
 	t.Run("returns unresolved when annotation is missing", func(t *testing.T) {
-		uri, known, err := resolver.Resolve(context.Background(), nil, &corev1.Pod{}, workloadRef{Kind: constants.KernelCacheWorkloadKind, Name: "qwen"})
+		uri, known, err := resolver.Resolve(context.Background(), nil, &corev1.Pod{}, workloadRef{Kind: workload.KindDeployment, Name: "qwen"})
 		require.NoError(t, err)
 		require.False(t, known)
 		require.Empty(t, uri)
@@ -54,7 +55,7 @@ func TestAnnotationModelSourceResolver(t *testing.T) {
 			constants.KernelCacheModelURIAnnotationKey: "%",
 		}}}
 
-		uri, known, err := resolver.Resolve(context.Background(), nil, pod, workloadRef{Kind: constants.KernelCacheWorkloadKind, Name: "qwen"})
+		uri, known, err := resolver.Resolve(context.Background(), nil, pod, workloadRef{Kind: workload.KindDeployment, Name: "qwen"})
 		require.NoError(t, err)
 		require.False(t, known)
 		require.Empty(t, uri)

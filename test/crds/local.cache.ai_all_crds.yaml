@@ -920,6 +920,9 @@ spec:
     - jsonPath: .spec.cpuModel
       name: CPU
       type: string
+    - jsonPath: .spec.group.workerIndex
+      name: Worker
+      type: integer
     - jsonPath: .status.artifact.imageReference
       name: Image
       type: string
@@ -973,6 +976,23 @@ spec:
               gpuModel:
                 maxLength: 128
                 type: string
+              group:
+                properties:
+                  size:
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  workerIndex:
+                    format: int32
+                    minimum: 0
+                    type: integer
+                required:
+                - size
+                - workerIndex
+                type: object
+                x-kubernetes-validations:
+                - message: workerIndex must be less than size
+                  rule: self.workerIndex < self.size
               signing:
                 properties:
                   profileRef:
@@ -991,6 +1011,7 @@ spec:
                   kind:
                     enum:
                     - Deployment
+                    - LeaderWorkerSet
                     type: string
                   name:
                     minLength: 1

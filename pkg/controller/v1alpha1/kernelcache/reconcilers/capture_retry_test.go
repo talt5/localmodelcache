@@ -32,6 +32,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
 
 func failedTestCapture(reason string) *v1alpha1.KernelCacheCapture {
@@ -41,7 +42,7 @@ func failedTestCapture(reason string) *v1alpha1.KernelCacheCapture {
 			Namespace: "team",
 			Labels:    map[string]string{constants.KernelCacheCaptureGeneratedLabelKey: "true"},
 		},
-		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: "qwen"}},
+		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{Kind: workload.KindDeployment, Name: "qwen"}},
 		Status: v1alpha1.KernelCacheCaptureStatus{
 			ActiveSession: &v1alpha1.KernelCacheCaptureSession{ID: "session", PodName: "first-pod"},
 			RuntimeResult: map[string]string{runtimeResultStateKey: runtimeResultFailedState, runtimeResultSourcePodNameKey: "first-pod"},
@@ -127,7 +128,9 @@ func TestExistingCaptureFits(t *testing.T) {
 			recorder := events.NewFakeRecorder(4)
 			reconciler := &KernelCacheCaptureControllerReconciler{Client: k8sClient, Reader: k8sClient, Recorder: recorder}
 
-			fits, err := reconciler.existingCaptureFits(t.Context(), capture, optedInDeployment("qwen", "team"), ownerRef)
+			deployment := optedInDeployment("qwen", "team")
+			resolved := &workload.Workload{Kind: workload.KindDeployment, Name: deployment.Name, UID: deployment.UID}
+			fits, err := reconciler.existingCaptureFits(t.Context(), capture, deployment.Namespace, resolved, ownerRef)
 			require.NoError(t, err)
 			require.Equal(t, test.want, fits)
 			current := &v1alpha1.KernelCacheCapture{}

@@ -38,6 +38,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
 
 func TestCaptureRejectsKernelCacheWithDifferentImage(t *testing.T) {
@@ -148,7 +149,7 @@ func TestKernelCacheReconcilerCreatesKernelCacheFromCompletedCapture(t *testing.
 		},
 		Spec: v1alpha1.KernelCacheCaptureSpec{
 			SourceRef: v1alpha1.KernelCacheSourceRef{
-				Kind: constants.KernelCacheWorkloadKind,
+				Kind: workload.KindDeployment,
 				Name: "qwen",
 			},
 		},
@@ -478,7 +479,7 @@ func newCaptureNodeGroupHarness(
 	image := "registry.example.com/cache@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	capture := &v1alpha1.KernelCacheCapture{
 		ObjectMeta: metav1.ObjectMeta{Name: "model-capture", Namespace: "team", Generation: 1},
-		Spec:       v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: "model"}},
+		Spec:       v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{Kind: workload.KindDeployment, Name: "model"}},
 		Status: v1alpha1.KernelCacheCaptureStatus{
 			Phase:         v1alpha1.KernelCacheCapturePhaseComplete,
 			ActiveSession: &v1alpha1.KernelCacheCaptureSession{ID: "session", PodName: "model-pod", NodeName: nodeName, RequestedNodeGroup: requestedNodeGroup},

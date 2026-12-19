@@ -350,7 +350,7 @@ func TestPodMutatorAdmitsPodsOfADeploymentWithALongName(t *testing.T) {
 	for key, value := range pod.Labels {
 		require.Empty(t, validation.IsValidLabelValue(value), key)
 	}
-	require.Equal(t, long, workload.RecordedDeployment(pod))
+	require.Equal(t, long, workload.RecordedName(pod))
 	require.True(t, hasCapturePlan(pod))
 	pod.Namespace = "team"
 	identity, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])

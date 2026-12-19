@@ -48,21 +48,22 @@ var (
 	// required when the Pod has more than one container.
 	KernelCacheContainerAnnotationKey = APIGroupName + "/kernelcache-container"
 	// KernelCacheWorkloadLabelKey is set by the kernel cache webhook to the name of the
-	// Deployment that owns an opted-in Pod. Controllers map Pods to their workload through it.
+	// workload, a Deployment or a LeaderWorkerSet, that owns an opted-in Pod. Controllers map
+	// Pods to their workload through it.
 	KernelCacheWorkloadLabelKey = APIGroupName + "/kernelcache-workload"
 	// KernelCacheWorkloadAnnotationKey has the name when it is too long for the label, which then
 	// holds its hash. Package workload reads and writes both.
 	KernelCacheWorkloadAnnotationKey = "internal." + APIGroupName + "/kernelcache-workload"
+	// KernelCacheGroupAnnotationKey is set by the kernel cache webhook on the Pods of a multi-node
+	// group, such as a LeaderWorkerSet's, to their place in the group and the runtime hash of the
+	// group's leader. Package workload reads and writes it.
+	KernelCacheGroupAnnotationKey = "internal." + APIGroupName + "/kernelcache-group"
 	// The claims that the controller signs with a captured image: what it was captured for. A
 	// KernelCache that names the image passes its check only when its artifact says the same.
 	KernelCacheGPUModelClaim               = APIGroupName + "/gpu-model"
 	KernelCacheCPUModelClaim               = APIGroupName + "/cpu-model"
 	KernelCacheCompatibilityFootprintClaim = APIGroupName + "/compatibility-footprint"
 )
-
-// KernelCacheWorkloadKind is the kind of workload kernel caches are captured from and mounted
-// into: Pods owned by a Deployment through its ReplicaSet.
-const KernelCacheWorkloadKind = "Deployment"
 
 // Namespaces with this label get the claims of every LocalModelCache without a namespaceSelector.
 const (
@@ -139,6 +140,15 @@ func GetEnvOrDefault(key string, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// KernelCacheGroupRevisionID returns the ID that names the captures of one place in a multi-node
+// group, such as 6c8d9f5b7-w1: each node of a group compiles its own ranks.
+func KernelCacheGroupRevisionID(revisionID string, workerIndex int32) string {
+	if revisionID == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s-w%d", revisionID, workerIndex)
 }
 
 // KernelCacheCaptureRevisionName returns the deterministic generated capture

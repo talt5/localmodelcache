@@ -36,6 +36,7 @@ import (
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registryauth"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/reporter"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
 
 func TestBuildRuntimeIdentityFactorsIncludesSupportedRuntimeConfigFactors(t *testing.T) {
@@ -83,7 +84,7 @@ func TestPrepareCapture(t *testing.T) {
 			capture: &v1alpha1.KernelCacheCapture{
 				ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "test"},
 				Spec: v1alpha1.KernelCacheCaptureSpec{
-					SourceRef:   v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: "qwen"},
+					SourceRef:   v1alpha1.KernelCacheSourceRef{Kind: workload.KindDeployment, Name: "qwen"},
 					CachePaths:  []v1alpha1.KernelCachePath{{ContainerName: "vllm", ContainerPath: "/custom/vllm", OCIPath: "io.vllm.cache"}},
 					TargetImage: "registry.example:5000/test/custom:v1",
 				},
@@ -97,7 +98,7 @@ func TestPrepareCapture(t *testing.T) {
 			capture: &v1alpha1.KernelCacheCapture{
 				ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "test"},
 				Spec: v1alpha1.KernelCacheCaptureSpec{
-					SourceRef:  v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: "qwen"},
+					SourceRef:  v1alpha1.KernelCacheSourceRef{Kind: workload.KindDeployment, Name: "qwen"},
 					CachePaths: []v1alpha1.KernelCachePath{{ContainerName: "vllm"}},
 				},
 			},
@@ -110,7 +111,7 @@ func TestPrepareCapture(t *testing.T) {
 			capture: &v1alpha1.KernelCacheCapture{
 				ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "test"},
 				Spec: v1alpha1.KernelCacheCaptureSpec{
-					SourceRef:   v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: "qwen"},
+					SourceRef:   v1alpha1.KernelCacheSourceRef{Kind: workload.KindDeployment, Name: "qwen"},
 					TargetImage: "registry.example:5000/test/custom:v1",
 				},
 			},
@@ -122,7 +123,7 @@ func TestPrepareCapture(t *testing.T) {
 			capture: &v1alpha1.KernelCacheCapture{
 				ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "test"},
 				Spec: v1alpha1.KernelCacheCaptureSpec{
-					SourceRef:  v1alpha1.KernelCacheSourceRef{Kind: constants.KernelCacheWorkloadKind, Name: "qwen"},
+					SourceRef:  v1alpha1.KernelCacheSourceRef{Kind: workload.KindDeployment, Name: "qwen"},
 					CachePaths: []v1alpha1.KernelCachePath{{ContainerName: "vllm", ContainerPath: "/custom/vllm", OCIPath: "io.vllm.cache"}},
 				},
 			},
@@ -325,7 +326,7 @@ func TestTerminalCaptureSkipsCaptureWithoutReadyCache(t *testing.T) {
 	capture := &v1alpha1.KernelCacheCapture{
 		ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "test"},
 		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
-			Kind: constants.KernelCacheWorkloadKind, Name: "qwen",
+			Kind: workload.KindDeployment, Name: "qwen",
 		}},
 		Status: v1alpha1.KernelCacheCaptureStatus{Phase: v1alpha1.KernelCacheCapturePhaseComplete},
 	}
@@ -358,7 +359,7 @@ func TestTerminalCaptureSkipsCaptureWithReadyCompatibilityCache(t *testing.T) {
 	capture := &v1alpha1.KernelCacheCapture{
 		ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "team"},
 		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
-			Kind: constants.KernelCacheWorkloadKind, Name: "qwen",
+			Kind: workload.KindDeployment, Name: "qwen",
 		}},
 		Status: v1alpha1.KernelCacheCaptureStatus{Phase: v1alpha1.KernelCacheCapturePhaseComplete},
 	}
@@ -384,7 +385,7 @@ func TestTerminalCaptureSkipsCaptureWithReadyWorkloadCache(t *testing.T) {
 	capture := &v1alpha1.KernelCacheCapture{
 		ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "team"},
 		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
-			Kind: constants.KernelCacheWorkloadKind, Name: "qwen",
+			Kind: workload.KindDeployment, Name: "qwen",
 		}},
 		Status: v1alpha1.KernelCacheCaptureStatus{Phase: v1alpha1.KernelCacheCapturePhaseComplete},
 	}
@@ -403,7 +404,7 @@ func TestNonTerminalCaptureStillPreparesCapture(t *testing.T) {
 	capture := &v1alpha1.KernelCacheCapture{
 		ObjectMeta: metav1.ObjectMeta{Name: "qwen-kcc-669889f77f", Namespace: "test"},
 		Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
-			Kind: constants.KernelCacheWorkloadKind, Name: "qwen",
+			Kind: workload.KindDeployment, Name: "qwen",
 		}},
 		Status: v1alpha1.KernelCacheCaptureStatus{Phase: v1alpha1.KernelCacheCapturePhaseCapturing},
 	}

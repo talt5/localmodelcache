@@ -24,7 +24,6 @@ import (
 	"slices"
 	"strings"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -56,11 +55,8 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 	if err != nil {
 		return err
 	}
-	revisionID := pod.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
-	if workload.Kind != constants.KernelCacheWorkloadKind || revisionID == "" {
-		return nil
-	}
-	if constants.KernelCacheCaptureRevisionName(workload.Name, revisionID, "") == "" {
+	captureID := captureIDForPod(pod, workload)
+	if captureID == "" || constants.KernelCacheCaptureRevisionName(workload.Name, captureID, "") == "" {
 		return nil
 	}
 	updatedConfig := cfg.DeepCopy()
@@ -72,7 +68,7 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 	if !known {
 		return nil
 	}
-	capture, needed, err := captureNeeded(ctx, reader, pod.Namespace, workload, revisionID, gpus, mounted)
+	capture, needed, err := captureNeeded(ctx, reader, pod.Namespace, workload, captureID, gpus, mounted)
 	if err != nil {
 		return err
 	}
@@ -122,7 +118,10 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 	if !cacheidentity.IsVersionedRuntimeImage(container.Image) {
 		return fmt.Errorf("image %q names no version or digest, so no Pod could tell that a cache fits it; use a version tag or a digest", container.Image)
 	}
-	if container.ReadinessProbe == nil && container.StartupProbe == nil {
+	// The workers of a group serve nothing and have no probe: they capture once their leader is
+	// ready, which the webhook checked.
+	leader := workload.Group == nil || workload.Group.WorkerIndex == 0
+	if leader && container.ReadinessProbe == nil && container.StartupProbe == nil {
 		return fmt.Errorf("container %q needs a readinessProbe: the capture starts once the runtime is ready, after it compiled its kernels", container.Name)
 	}
 	if len(updatedConfig.CachePaths) == 0 {
@@ -134,13 +133,16 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 		if updatedConfig.Registry.Endpoint == "" {
 			return errors.New("kernelcache.registry.endpoint is required when no KernelCacheCapture target is configured")
 		}
-		updatedConfig.TargetImage = constants.KernelCacheTargetImage(updatedConfig.Registry.Endpoint, pod.Namespace, workload.Name, revisionID)
+		updatedConfig.TargetImage = constants.KernelCacheTargetImage(updatedConfig.Registry.Endpoint, pod.Namespace, workload.Name, captureID)
 	}
 	plan := captureconfig.Plan{
 		Version:     captureconfig.PlanVersion,
 		TargetImage: updatedConfig.TargetImage,
 		CachePaths:  updatedConfig.CachePaths,
 		RuntimeInfo: runtimeInfoConfig(pod, container, modelURI),
+	}
+	if workload.Group != nil {
+		plan.RuntimeInfo.LeaderRuntimeHash = workload.Group.LeaderRuntimeHash
 	}
 	mutatedPod := pod.DeepCopy()
 	for _, cachePath := range updatedConfig.CachePaths {
@@ -207,7 +209,7 @@ func captureNeeded(
 	reader client.Reader,
 	namespace string,
 	workload workloadRef,
-	revisionID string,
+	captureID string,
 	gpus podGPUs,
 	mounted []gpumodel.Target,
 ) (*v1alpha1.KernelCacheCapture, bool, error) {
@@ -227,7 +229,7 @@ func captureNeeded(
 			continue
 		}
 		capture := &v1alpha1.KernelCacheCapture{}
-		name := constants.KernelCacheCaptureRevisionName(workload.Name, revisionID, model.Name())
+		name := constants.KernelCacheCaptureRevisionName(workload.Name, captureID, model.Name())
 		if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, capture); err != nil {
 			if apierrors.IsNotFound(err) {
 				return nil, true, nil

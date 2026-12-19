@@ -31,6 +31,8 @@ limitations under the License.
 // +kubebuilder:rbac:groups=apps,resources=daemonsets,resourceNames=localmodelcache-kernelcache-agent,verbs=get;patch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=replicasets,verbs=get
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get
+// +kubebuilder:rbac:groups=leaderworkerset.x-k8s.io,resources=leaderworkersets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch
 // Only to delete the reporter Roles of the capture sidecars of 0.6:
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,verbs=get;delete
