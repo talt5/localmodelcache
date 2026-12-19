@@ -441,10 +441,11 @@ type eventRecorder struct {
 	events []string
 }
 
-func (r *eventRecorder) Eventf(regarding runtime.Object, _ runtime.Object, eventType, reason, action, note string, args ...any) {
-	object := regarding.(client.Object)
-	r.events = append(r.events, fmt.Sprintf("%s %s/%s(%s) %s %s %s: ", regarding.GetObjectKind().GroupVersionKind().Kind,
-		object.GetNamespace(), object.GetName(), object.GetUID(), eventType, reason, action)+fmt.Sprintf(note, args...))
+func (r *eventRecorder) Eventf(regarding runtime.Object, related runtime.Object, eventType, reason, action, note string, args ...any) {
+	object, pod := regarding.(client.Object), related.(client.Object)
+	r.events = append(r.events, fmt.Sprintf("%s %s/%s(%s) %s %s/%s %s %s %s: ", regarding.GetObjectKind().GroupVersionKind().Kind,
+		object.GetNamespace(), object.GetName(), object.GetUID(), related.GetObjectKind().GroupVersionKind().Kind, pod.GetNamespace(), pod.GetName(),
+		eventType, reason, action)+fmt.Sprintf(note, args...))
 }
 
 // LWS creates the Pods of a group, so the API server gives it their warnings. The webhook records
@@ -457,16 +458,23 @@ func TestWarningsOfLeaderWorkerSetPodsAreEventsOnIt(t *testing.T) {
 	require.Empty(t, response.Warnings)
 	require.Empty(t, recorder.events, "a Pod without warnings records nothing")
 
-	_, response = cluster.admit(t, cluster.worker(1, rayWorkerCommand))
-	require.Len(t, response.Warnings, 1)
-	require.Equal(t, []string{"LeaderWorkerSet team/qwen(lws-uid) Warning KernelCacheSkipped AdmitPod: Pod qwen-0-1: " + response.Warnings[0]}, recorder.events)
+	// Each Pod is the related object of its events: the recorder counts events that share their
+	// objects, reason and action as one series, which keeps only the first note.
+	var want []string
+	for index := int32(1); index <= 2; index++ {
+		_, response = cluster.admit(t, cluster.worker(index, rayWorkerCommand))
+		require.Len(t, response.Warnings, 1)
+		want = append(want, fmt.Sprintf("LeaderWorkerSet team/qwen(lws-uid) Pod team/qwen-0-%d Warning KernelCacheSkipped AdmitPod: Pod qwen-0-%d: %s",
+			index, index, response.Warnings[0]))
+	}
+	require.Equal(t, want, recorder.events)
 
 	// A dry run creates nothing, and records nothing.
 	request := podCreateRequest(t, cluster.worker(2, rayWorkerCommand))
 	request.DryRun = ptr.To(true)
 	response = cluster.mutator.Handle(t.Context(), request)
 	require.Len(t, response.Warnings, 1)
-	require.Len(t, recorder.events, 1)
+	require.Len(t, recorder.events, 2)
 }
 
 // The warnings of a Pod that the webhook cannot tie to a LeaderWorkerSet reach whoever created it,
