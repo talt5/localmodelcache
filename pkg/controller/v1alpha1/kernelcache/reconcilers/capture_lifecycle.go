@@ -91,9 +91,10 @@ func failedCapturePod(capture *v1alpha1.KernelCacheCapture) string {
 }
 
 // claimCapture makes the Pod the producer of a capture that has no result yet, or whose last
-// session failed or found nothing new in another Pod. It starts a session and clears what the
-// last one left. It returns nil when another Pod claimed the capture first.
-func claimCapture(ctx context.Context, c client.Client, reader client.Reader, key types.NamespacedName, pod *corev1.Pod) (*v1alpha1.KernelCacheCapture, error) {
+// session failed or found nothing new in another Pod, or whose cache outdated reports outdated.
+// It starts a session and clears what the last one left. It returns nil when another Pod claimed
+// the capture first.
+func claimCapture(ctx context.Context, c client.Client, reader client.Reader, key types.NamespacedName, pod *corev1.Pod, outdated func(*v1alpha1.KernelCacheCapture) (string, error)) (*v1alpha1.KernelCacheCapture, error) {
 	if reader == nil {
 		reader = c
 	}
@@ -104,11 +105,20 @@ func claimCapture(ctx context.Context, c client.Client, reader client.Reader, ke
 		if err := reader.Get(ctx, key, current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
-		if !mayCapture(current, pod) || (current.Status.ActiveSession != nil && !isTerminalCapture(current)) {
+		reason := ""
+		if outdated != nil {
+			var err error
+			if reason, err = outdated(current); err != nil {
+				return err
+			}
+		}
+		if !mayCapture(current, pod, reason != "") || (current.Status.ActiveSession != nil && !isTerminalCapture(current)) {
 			return nil
 		}
 		message := "capturing in Pod " + pod.Name
 		switch {
+		case reason != "":
+			message += ", since " + reason
 		case unchangedCapture(current):
 			message += ", since Pod " + failedCapturePod(current) + " found no new kernels"
 		case isTerminalCapture(current):

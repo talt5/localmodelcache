@@ -73,6 +73,15 @@ gains `get` on StatefulSets and `get`, `list` and `watch` on LeaderWorkerSets. T
 Deployments do not change. A worker whose group started before the upgrade starts without the kernel
 cache until its group starts again, since its leader recorded nothing.
 
+**Hugging Face's offline mode is part of a cache's identity** when the runtime serves a model ID,
+since vLLM then keys its compiled models by the path of the model's snapshot. A workload that serves a
+model ID and sets `HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, `HF_HOME`, `HF_HUB_CACHE`,
+`HUGGINGFACE_HUB_CACHE` or `XDG_CACHE_HOME` starts once without its cache after the upgrade, and
+captures again. A revision whose cache no longer fits its Pods now captures again, as does one whose
+`KernelCache` you delete, so you no longer delete its `KernelCacheCapture` for that. The webhook's
+warnings to the Pods of a Deployment are now Warning events on the Deployment too. See
+[the kernel cache](kernel-cache.md#opt-in-a-deployment).
+
 ## From v0.5.1 to v0.6
 
 **Deleting a captured `KernelCache` now deletes its image and signature from the registry.** The

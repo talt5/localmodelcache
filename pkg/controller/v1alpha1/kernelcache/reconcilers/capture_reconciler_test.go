@@ -287,7 +287,7 @@ func TestClaimCaptureClearsTheLastSession(t *testing.T) {
 		WithObjects(capture).WithStatusSubresource(capture).Build()
 
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "new-pod", Namespace: "team"}, Spec: corev1.PodSpec{NodeName: "node"}}
-	reopened, err := claimCapture(t.Context(), k8sClient, k8sClient, client.ObjectKeyFromObject(capture), pod)
+	reopened, err := claimCapture(t.Context(), k8sClient, k8sClient, client.ObjectKeyFromObject(capture), pod, nil)
 	require.NoError(t, err)
 	require.NotNil(t, reopened)
 	require.Equal(t, v1alpha1.KernelCacheCapturePhaseCapturing, reopened.Status.Phase)

@@ -70,6 +70,12 @@ LeaderWorkerSet opts in the same way, on both of its templates: see
 > capture, with the admission warning
 > `kernel cache capture skipped: container "vllm" needs a readinessProbe: ...`.
 
+The API server returns the webhook's warnings to whoever creates the Pod: the ReplicaSet of a
+Deployment, or LWS. So the webhook also records them as Warning events on the Deployment or the
+LeaderWorkerSet: `KernelCacheSkipped` when the Pod starts without its cache or does not capture, and
+`KernelCacheWarning` for the others. See them in `kubectl describe deployment <name>`, or list them
+with `kubectl get events --field-selector reason=KernelCacheSkipped`.
+
 The cache is the runtime container's `VLLM_CACHE_ROOT`, or `/var/cache/vllm` when it sets none.
 In that case the webhook sets `VLLM_CACHE_ROOT` to `/var/cache/vllm`, so vLLM writes there
 whatever `HOME` the image or the platform gives it. vLLM's own default, `~/.cache/vllm`, does not
@@ -78,13 +84,28 @@ work on OpenShift: images run there with `HOME=/` and often cannot enter `/root`
 
 A cache fits a Pod with the same image, model, options, environment and user, because vLLM keys
 its compiled kernels by all of them. It loads only on the [GPU model](#gpu-models) it was made on, or
-when it was made without an NVIDIA GPU, on the [CPU model](#cpu-models).
+when it was made without an NVIDIA GPU, on the [CPU model](#cpu-models). When the cache that a
+revision captured no longer fits its Pods, for example after an upgrade that counts more of these,
+or its `KernelCache` was deleted, the next Pod of the revision that loads no cache captures again.
 
 - Options that only change how the runtime serves, such as `--port`, `--api-key`,
   `--served-model-name` or `--gpu-memory-utilization`, do not count. Neither do options set to
   the runtime's default, such as `--tensor-parallel-size 1`.
 - Every `VLLM_*`, `TORCH_*`, `TORCHINDUCTOR_*`, `TRITON_*`, `CUDA_*`, `FLASHINFER_*` and
   `SGLANG_*` variable counts, and so do `USER`, `LOGNAME`, `HOME` and the user that the Pod sets.
+- So do the variables of Hugging Face's offline mode and cache, `HF_HUB_OFFLINE`,
+  `TRANSFORMERS_OFFLINE`, `HF_HOME`, `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE` and `XDG_CACHE_HOME`,
+  when the runtime serves a model ID such as `Qwen/Qwen3-4B`. In offline mode vLLM replaces the ID
+  with the path of the model's snapshot in the Hugging Face cache, and keys its compiled models by
+  that path. They do not count for a model that the arguments name by a path that starts with `/`,
+  `./` or `../`, or in `s3://`, `gs://` or `az://`: vLLM keys it by that path either way.
+- Offline, vLLM uses the snapshot that the Hugging Face cache names as current. Once a newer snapshot
+  of the model is downloaded, the Pods compile again, and the check reports their cache
+  [`Ignored`](#caches-that-the-runtime-ignores).
+  Pin the model with `--revision <commit>`, or delete the `KernelCache` after the download so that
+  the next Pod captures again. The webhook warns about a model ID served offline without a commit.
+- The daily release check asks each new vLLM release whether it hashes any of the options that do not
+  count, and fails if it does (`hack/release-check/check-vllm-hash.py`).
 - The image must name a version tag or a digest. A Pod with a `latest` or untagged image is not
   captured, because no Pod could tell which image its cache was made with.
 
@@ -298,8 +319,7 @@ the runtime compiled again: torch_compile_cache/ad15f024cb, torch_compile_cache/
 ```
 
 Nothing is replaced, since the cause can be a difference between the nodes, such as another driver.
-To capture again, delete the `KernelCache` and its `KernelCacheCapture`; the next Pod on that GPU
-model captures.
+To capture again, delete the `KernelCache`; the next Pod of the revision on that GPU model captures.
 
 The check knows the folders of vLLM, and reports nothing for other runtimes. Nor does it report a
 runtime that compiles again into the folders of the cache: vLLM 0.35 does on CPUs, where it cannot
@@ -375,10 +395,8 @@ the leader's runtime tells them.
 | The LeaderWorkerSet is deleted | Its captures go with it, and its `KernelCache`s stay, as those of a Deployment do. |
 
 LWS creates the Pods of a group, so the API server returns the warnings in this table to LWS, not
-to you. The webhook also records each one as a Warning event `KernelCacheSkipped` on the
-LeaderWorkerSet, with the name of the Pod. List them with
-`kubectl get events --field-selector reason=KernelCacheSkipped`, or see them in
-`kubectl describe leaderworkerset <name>`.
+to you. The webhook also records them as Warning events on the LeaderWorkerSet, with the name of the
+Pod: see them in `kubectl describe leaderworkerset <name>`.
 
 The kernel cache never places the Pods of a group. Your scheduler, such as KAI Scheduler, does.
 
@@ -406,8 +424,8 @@ loads on the GPU or CPU model that it names.
   since its image cannot change. To stop using a cache, delete it.
 - A signature passes its first check only while its certificate is valid, by default for 90 days. A
   `KernelCache` that a backup brings back without its status, or that you create for an older image,
-  can therefore report `VerificationFailed`. Delete it and its `KernelCacheCapture`, and the next Pod
-  captures again.
+  can therefore report `VerificationFailed`. Delete it, and the next Pod of its revision captures
+  again.
 - The signature of an image captured before v0.7 does not say what the image is for. A `KernelCache`
   that you create for one reports `TargetMismatch`: capture it again.
 - When the registry does not answer or the signing Secret is missing, the controller signs and checks
@@ -466,6 +484,7 @@ for up to ten minutes. After that, or at once when the registry refuses or its C
 with an `ImageDeletionFailed` event that names the image to delete by hand. A namespace that is being
 deleted takes no events, so the controller's log names the image as well.
 
-The controller does not create a deleted `KernelCache` again. To capture the revision again instead,
-delete its `KernelCacheCapture` as well, and the next Pod of the revision on that GPU model captures. Nodes keep the
-image of a deleted cache until the kubelet's image garbage collection removes it.
+The controller does not create a deleted `KernelCache` again. The next Pod of its revision on that
+GPU model that loads no cache captures a new one, once the deletion is done. To stop a workload from
+using the kernel cache, remove its opt-in annotation. Nodes keep the image of a deleted cache until the
+kubelet's image garbage collection removes it.

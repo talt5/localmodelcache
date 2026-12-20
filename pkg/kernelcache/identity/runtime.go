@@ -86,9 +86,25 @@ var serveOnlyFlags = map[string]int{
 // looks for the caches.
 var runtimeEnvPrefixes = []string{"VLLM_", "SGLANG_", "TORCH_", "TORCHINDUCTOR_", "TRITON_", "CUDA_", "FLASHINFER_"}
 
-// runtimeEnvNames name the user: torch names some of its caches after the user, and the keys of
-// vLLM's compiled models differ between users.
+// runtimeEnvNames name the user, since torch names some of its caches after the user and the keys
+// of vLLM's compiled models differ between users.
 var runtimeEnvNames = map[string]bool{"USER": true, "LOGNAME": true, "HOME": true}
+
+// huggingFaceEnvNames name the variables of Hugging Face's offline mode and cache. In offline
+// mode, vLLM replaces a model ID such as Qwen/Qwen3-4B with the path of its snapshot in the
+// Hugging Face cache, and that path is part of the keys of its compiled models. They count only
+// when the runtime may serve a model ID: vLLM keys a local model by its path either way.
+var huggingFaceEnvNames = map[string]bool{
+	"HF_HUB_OFFLINE": true, "TRANSFORMERS_OFFLINE": true,
+	"HF_HOME": true, "HF_HUB_CACHE": true, "HUGGINGFACE_HUB_CACHE": true, "XDG_CACHE_HOME": true,
+}
+
+// modelFlags name the model that a runtime serves: vLLM's option, and SGLang's two.
+var modelFlags = map[string]bool{"--model": true, "--model-path": true}
+
+// localModelPrefixes start the models that vLLM loads without Hugging Face: paths, and the object
+// stores that it reads directly.
+var localModelPrefixes = []string{"/", "./", "../", "s3://", "gs://", "az://"}
 
 // VLLM_CACHE_ROOT only moves the cache, and the webhook mounts the cache where it points.
 const vllmCacheRootEnv = "VLLM_CACHE_ROOT"
@@ -155,8 +171,10 @@ func RuntimeEnvHash(pod *corev1.Pod, container *corev1.Container) string {
 		encoded, _ := json.Marshal(source)
 		entries = append(entries, "envFrom="+string(encoded))
 	}
+	model, _, known := ServedModel(container)
+	localModel := known && IsLocalModel(model)
 	for _, variable := range container.Env {
-		if !runtimeEnvVariable(variable.Name) {
+		if !runtimeEnvVariable(variable.Name) || (localModel && huggingFaceEnvNames[variable.Name]) {
 			continue
 		}
 		if variable.ValueFrom != nil {
@@ -179,6 +197,54 @@ func RuntimeEnvHash(pod *corev1.Pod, container *corev1.Container) string {
 	}
 	sort.Strings(entries)
 	return HashStrings(entries)
+}
+
+// ServedModel returns the model that a runtime container serves, as its arguments name it, and
+// the revision that they pin. known is false when they do not name the model, or name it through
+// a variable, which only the kubelet or the shell expands.
+func ServedModel(container *corev1.Container) (model, revision string, known bool) {
+	all := runtimeoptions.Tokens(container)
+	tokens := withoutLauncher(all)
+	// `vllm serve` and `sglang serve` take the model as their first argument. The first argument
+	// of another program, such as an image's entrypoint, is no model.
+	if len(all) > 2 && (path.Base(all[0]) == "vllm" || path.Base(all[0]) == "sglang") && all[1] == "serve" && !isFlag(tokens[0]) {
+		model = tokens[0]
+	}
+	for index := 0; index < len(tokens); index++ {
+		name, value, inline := strings.Cut(tokens[index], "=")
+		name = normalizeFlag(name)
+		if !modelFlags[name] && name != "--revision" {
+			continue
+		}
+		if !inline {
+			if index+1 >= len(tokens) || isFlag(tokens[index+1]) {
+				continue
+			}
+			index++
+			value = tokens[index]
+		}
+		if name == "--revision" {
+			revision = value
+		} else {
+			model = value
+		}
+	}
+	if model == "" || strings.Contains(model, "$") {
+		return "", revision, false
+	}
+	return model, revision, true
+}
+
+// IsLocalModel reports whether vLLM loads a model without Hugging Face, so that neither its
+// offline mode nor its cache changes the keys of the compiled model. A relative path that does
+// not start with ./ may be a model ID: only the container knows whether it exists.
+func IsLocalModel(model string) bool {
+	for _, prefix := range localModelPrefixes {
+		if strings.HasPrefix(model, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // NormalizeRuntimeImage writes an image reference the way the registry resolves it, so that the
@@ -285,7 +351,7 @@ func runtimeEnvVariable(name string) bool {
 	if name == vllmCacheRootEnv {
 		return false
 	}
-	if runtimeEnvNames[name] {
+	if runtimeEnvNames[name] || huggingFaceEnvNames[name] {
 		return true
 	}
 	for _, prefix := range runtimeEnvPrefixes {

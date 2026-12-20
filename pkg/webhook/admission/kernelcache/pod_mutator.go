@@ -48,8 +48,9 @@ type PodMutator struct {
 	Decoder   admission.Decoder
 	// RegistryProbe, when set, leaves out a cache whose registry does not answer.
 	RegistryProbe *RegistryProbe
-	// Recorder, when set, records the warnings given to the Pods of a LeaderWorkerSet as events on
-	// it: LWS creates those Pods, so the warnings of the API server reach no one else.
+	// Recorder, when set, records the warnings given to the Pods of a Deployment or a
+	// LeaderWorkerSet as events on it: their controllers create those Pods, so the warnings of the
+	// API server reach no one else.
 	Recorder events.EventRecorder
 }
 
@@ -142,6 +143,9 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 	var warnings []string
 	if modelURI := strings.TrimSpace(pod.Annotations[constants.KernelCacheModelURIAnnotationKey]); modelURI == "" || cacheidentity.ModelURIHash(modelURI) == "" {
 		warnings = append(warnings, fmt.Sprintf("kernel cache skipped: the Pod needs a valid %s annotation, which names the model that its caches are kept for", constants.KernelCacheModelURIAnnotationKey))
+	}
+	if warning := offlineModelWarning(runtime); warning != "" {
+		warnings = append(warnings, warning)
 	}
 	gpus, err := m.gpusOfPod(ctx, pod, runtime)
 	if err != nil {

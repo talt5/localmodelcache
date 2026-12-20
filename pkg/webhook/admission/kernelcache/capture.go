@@ -71,12 +71,15 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 	if !known {
 		return nil
 	}
-	capture, needed, err := captureNeeded(ctx, reader, pod.Namespace, workload, captureID, gpus, mounted)
+	capture, needed, complete, err := captureNeeded(ctx, reader, pod.Namespace, workload, captureID, gpus, mounted)
 	if err != nil {
 		return err
 	}
-	if !needed {
+	if !needed && len(complete) == 0 {
 		return nil
+	}
+	if capture == nil && len(complete) > 0 {
+		capture = complete[0]
 	}
 	if capture != nil {
 		if len(capture.Spec.CachePaths) > 0 {
@@ -156,6 +159,10 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 	if workload.Group != nil {
 		plan.RuntimeInfo.LeaderRuntimeHash = workload.Group.LeaderRuntimeHash
 	}
+	if !needed && !outdatedCaptures(complete, plan.RuntimeInfo, pod.Namespace, workload, container) {
+		// The caches of the models that the Pod loads none of fit it. They are not ready yet.
+		return nil
+	}
 	mutatedPod := pod.DeepCopy()
 	for _, cachePath := range updatedConfig.CachePaths {
 		volume, err := ensureCaptureMount(&mutatedPod.Spec, cachePath)
@@ -215,7 +222,11 @@ func captureFinished(capture *v1alpha1.KernelCacheCapture) bool {
 }
 
 // captureNeeded reports whether the Pod can land on a GPU or CPU model that has neither a cache nor
-// a finished capture, and returns that model's capture if it exists already.
+// a finished capture, or whose capture's KernelCache was deleted or is being deleted, and returns
+// that model's capture if it exists already. complete are the other complete captures of the
+// models that the Pod loads no cache for. Their caches may not fit the Pod, such as after an
+// upgrade that counts more of a runtime's settings: the Pod captures them again when their
+// identity is not the one that its plan captures.
 func captureNeeded(
 	ctx context.Context,
 	reader client.Reader,
@@ -224,18 +235,19 @@ func captureNeeded(
 	captureID string,
 	gpus podGPUs,
 	mounted []gpumodel.Target,
-) (*v1alpha1.KernelCacheCapture, bool, error) {
+) (*v1alpha1.KernelCacheCapture, bool, []*v1alpha1.KernelCacheCapture, error) {
 	models := gpus.models
 	if len(models) == 0 {
 		// None of the nodes is known. A Pod that has a cache most likely lands where it fits.
 		if len(mounted) > 0 {
-			return nil, false, nil
+			return nil, false, nil, nil
 		}
 		if gpus.request.NVIDIA {
-			return nil, true, nil
+			return nil, true, nil, nil
 		}
 		models = []gpumodel.Target{{}}
 	}
+	var complete []*v1alpha1.KernelCacheCapture
 	for _, model := range models {
 		if slices.Contains(mounted, model) {
 			continue
@@ -244,15 +256,60 @@ func captureNeeded(
 		name := constants.KernelCacheCaptureRevisionName(workload.Name, captureID, model.Name())
 		if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, capture); err != nil {
 			if apierrors.IsNotFound(err) {
-				return nil, true, nil
+				return nil, true, nil, nil
 			}
-			return nil, false, err
+			return nil, false, nil, err
 		}
 		if !captureFinished(capture) {
-			return capture, true, nil
+			return capture, true, nil, nil
+		}
+		if capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] != "true" ||
+			capture.Status.Phase != v1alpha1.KernelCacheCapturePhaseComplete || capture.Status.Artifact == nil {
+			continue
+		}
+		gone, err := kernelCacheGone(ctx, reader, capture.Status.KernelCacheRef)
+		if err != nil {
+			return nil, false, nil, err
+		}
+		if gone {
+			return capture, true, nil, nil
+		}
+		complete = append(complete, capture)
+	}
+	return nil, false, complete, nil
+}
+
+// kernelCacheGone reports whether the KernelCache that a capture made was deleted or is being
+// deleted. The controller captures again once it is gone.
+func kernelCacheGone(ctx context.Context, reader client.Reader, ref *v1alpha1.NamespacedName) (bool, error) {
+	if ref == nil {
+		return false, nil
+	}
+	kernelCache := &v1alpha1.KernelCache{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, kernelCache); err != nil {
+		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
+	}
+	return kernelCache.DeletionTimestamp != nil, nil
+}
+
+// outdatedCaptures reports whether the cache of one of the complete captures does not fit the Pod:
+// its identity is not the one that the Pod's plan captures. The controller checks the same before
+// it lets the Pod capture again.
+func outdatedCaptures(captures []*v1alpha1.KernelCacheCapture, info captureconfig.RuntimeInfo, namespace string, workload workloadRef, container *corev1.Container) bool {
+	var group *v1alpha1.KernelCacheCaptureGroup
+	if workload.Group != nil {
+		group = &v1alpha1.KernelCacheCaptureGroup{Size: workload.Group.Size, WorkerIndex: workload.Group.WorkerIndex}
+	}
+	identity, err := info.Identity(namespace, workload.Kind, workload.Name, container, group)
+	if err != nil {
+		return false
+	}
+	for _, capture := range captures {
+		if capture.Status.Artifact.Identity.Footprints != identity.Footprints {
+			return true
 		}
 	}
-	return nil, false, nil
+	return false
 }
 
 func runtimeInfoConfig(pod *corev1.Pod, container *corev1.Container, modelURI string) captureconfig.RuntimeInfo {

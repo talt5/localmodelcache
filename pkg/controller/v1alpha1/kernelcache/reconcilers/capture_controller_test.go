@@ -521,16 +521,101 @@ func TestCaptureControllerLetsAnotherPodCaptureAgain(t *testing.T) {
 	}
 }
 
+// A complete capture whose cache does not fit the Pods of its revision anymore, such as after an
+// upgrade that counts more of a runtime's settings, or whose KernelCache was deleted, is captured
+// again by the next of its Pods that loaded no cache. One whose KernelCache is being deleted waits,
+// since the deletion may take along the image that capturing again pushes.
+func TestCaptureControllerCapturesAnOutdatedCacheAgain(t *testing.T) {
+	image := "registry.example/team/cache@sha256:" + strings.Repeat("a", 64)
+	for name, test := range map[string]struct {
+		kernelCache string
+		plan        func(*captureconfig.Plan)
+		manual      bool
+		message     string
+		wait        bool
+	}{
+		"the cache fits": {kernelCache: "present"},
+		"the cache does not fit": {
+			kernelCache: "present",
+			plan:        func(plan *captureconfig.Plan) { plan.RuntimeInfo.RuntimeEnvHash = sha("HF_HUB_OFFLINE=1") },
+			message:     "capturing in Pod second, since the cache that Pod first captured does not fit it",
+		},
+		"its KernelCache was deleted":      {message: "capturing in Pod second, since KernelCache model-cache was deleted"},
+		"its KernelCache is being deleted": {kernelCache: "deleting", wait: true},
+		"a capture that you made":          {manual: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			harness := newCaptureHarness(t)
+			decision := gpumodel.Decision{GPUModel: teslaT4, Identified: true}
+			harness.reconcilePod(t, "first", readyStatus(decision))
+			harness.endCapture(t, "first", corev1.ContainerStateTerminated{Message: `{"state":"Succeeded","imageReference":"` + image + `"}`})
+			harness.reconcile(t, "first")
+			reconciler := &KernelCacheCaptureReconciler{Client: harness.Client, Reader: harness.Client}
+			_, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "team", Name: "model"}})
+			require.NoError(t, err)
+			capture := harness.capture(t, "model-kcc-669889f77f-tesla-t4")
+			require.Equal(t, v1alpha1.KernelCacheCapturePhaseComplete, capture.Status.Phase)
+			// The KernelCache reconciler links the capture to the KernelCache that it created.
+			capture.Status.KernelCacheRef = &v1alpha1.NamespacedName{Namespace: "team", Name: "model-cache"}
+			require.NoError(t, harness.Status().Update(t.Context(), capture))
+			if test.manual {
+				capture = harness.capture(t, capture.Name)
+				delete(capture.Labels, constants.KernelCacheCaptureGeneratedLabelKey)
+				require.NoError(t, harness.Update(t.Context(), capture))
+			}
+			if test.kernelCache != "" {
+				kernelCache := &v1alpha1.KernelCache{ObjectMeta: metav1.ObjectMeta{Name: "model-cache", Namespace: "team", Finalizers: []string{"test/keep"}}}
+				require.NoError(t, harness.Create(t.Context(), kernelCache))
+				if test.kernelCache == "deleting" {
+					require.NoError(t, harness.Delete(t.Context(), kernelCache))
+				}
+			}
+
+			second := harness.capturePod(t, "second", readyStatus(decision))
+			if test.plan != nil {
+				plan := testPlan()
+				test.plan(&plan)
+				value, err := captureconfig.MarshalPlan(plan)
+				require.NoError(t, err)
+				second.Spec.InitContainers[0].Env = []corev1.EnvVar{{Name: captureconfig.PlanEnv, Value: value}}
+			}
+			harness.addPod(t, second)
+			result := harness.reconcile(t, "second")
+			capture = harness.capture(t, capture.Name)
+			if test.message == "" {
+				require.Equal(t, v1alpha1.KernelCacheCapturePhaseComplete, capture.Status.Phase)
+				require.Equal(t, "first", capture.Status.ActiveSession.PodName)
+				container, _ := harness.captureContainer(t, "second")
+				require.Nil(t, container)
+				if test.wait {
+					require.Equal(t, captureCheckInterval, result.RequeueAfter)
+				} else {
+					require.Equal(t, ctrl.Result{}, result)
+				}
+				return
+			}
+			require.Equal(t, "second", capture.Status.ActiveSession.PodName)
+			require.Equal(t, v1alpha1.KernelCacheCapturePhaseCapturing, capture.Status.Phase)
+			require.Nil(t, capture.Status.Artifact)
+			require.Nil(t, capture.Status.KernelCacheRef)
+			require.Equal(t, test.message, meta.FindStatusCondition(capture.Status.Conditions, kernelCacheCaptureReadyConditionType).Message)
+			require.Equal(t, capture.Spec.TargetImage, harness.target(t, "second"))
+			// The Pod that captured the outdated cache does not capture again.
+			require.Equal(t, ctrl.Result{}, harness.reconcile(t, "first"))
+		})
+	}
+}
+
 // Only one Pod claims a capture, also when two try at once.
 func TestClaimCaptureOnce(t *testing.T) {
 	harness := newCaptureHarness(t)
 	decision := gpumodel.Decision{GPUModel: teslaT4, Identified: true}
 	harness.reconcilePod(t, "first", linkerStatus(decision))
 	key := client.ObjectKey{Namespace: "team", Name: "model-kcc-669889f77f-tesla-t4"}
-	first, err := claimCapture(t.Context(), harness.Client, harness.Client, key, harness.capturePod(t, "first", readyStatus(decision)))
+	first, err := claimCapture(t.Context(), harness.Client, harness.Client, key, harness.capturePod(t, "first", readyStatus(decision)), nil)
 	require.NoError(t, err)
 	require.NotNil(t, first)
-	second, err := claimCapture(t.Context(), harness.Client, harness.Client, key, harness.capturePod(t, "second", readyStatus(decision)))
+	second, err := claimCapture(t.Context(), harness.Client, harness.Client, key, harness.capturePod(t, "second", readyStatus(decision)), nil)
 	require.NoError(t, err)
 	require.Nil(t, second)
 	require.Equal(t, "first", harness.capture(t, key.Name).Status.ActiveSession.PodName)

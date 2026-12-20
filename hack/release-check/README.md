@@ -8,6 +8,16 @@ The workflow `.github/workflows/runtime-release-test.yml` runs it daily and on d
 - `check-vllm-source.py`: every vLLM environment variable and option that
   `pkg/kernelcache/identity/factors.go` lists still exists in the release, and so do the cache
   layout names that mcv parses and the `/health` route. Runs on a normal runner, no GPU.
+- `check-vllm-hash.py`: asks the release itself which options change the hash of its compiled
+  models. Each option in `serveOnlyFlags` (`pkg/kernelcache/identity/runtime.go`) must leave vLLM's
+  config hash as it is, and each factor's `Default` in `factors.go` must be vLLM's default; otherwise
+  the kernel cache would mount caches that vLLM ignores. It builds the configuration as `vllm serve`
+  does, for `tiny-qwen3/`, so it needs vLLM installed but no GPU. An option with choices is tried
+  with each of them, since one can resolve to the default. Its tokenizer has the `<think>` tokens
+  that `--reasoning-parser deepseek_r1` looks for. `untested` marks an option whose values vLLM
+  refuses for the model. The check fails when it finds no options or defaults in the code. Runs on
+  a normal runner, once for each vLLM release. `check_vllm_hash_test.py` tests the check itself,
+  without vLLM.
 - `run-runtime-test.sh RUNTIME VERSION`: the path a pod takes with the kernel cache.
   1. Snapshot the empty cache with `mcv --snapshot`.
   2. Cold start of the runtime's own image with a tiny dummy-weights model
@@ -41,6 +51,16 @@ The workflow `.github/workflows/runtime-release-test.yml` runs it daily and on d
   image of vLLM. Set `MCV` to a native mcv binary or build the image first with
   `docker build -f kernelcache/mcv/mcv.Dockerfile --target mcv-cuda -t localmodelcache-mcv:test .`.
   It needs a registry on `localhost:5000`.
+
+To run `check-vllm-hash.py` on a machine without an NVIDIA driver, give vLLM's CUDA extension an
+empty driver library to load:
+
+```sh
+uv venv -p 3.12 /tmp/vllm && VIRTUAL_ENV=/tmp/vllm uv pip install vllm==0.35.0
+mkdir -p /tmp/stub && echo 'void stub(void){}' > /tmp/stub/s.c
+gcc -shared -fPIC -o /tmp/stub/libcuda.so.1 /tmp/stub/s.c
+LD_LIBRARY_PATH=/tmp/stub /tmp/vllm/bin/python -I hack/release-check/check-vllm-hash.py hack/release-check/tiny-qwen3 .
+```
 
 ## Known results
 

@@ -82,7 +82,9 @@ func newPodMutatorFixture() *podMutatorFixture {
 	return &podMutatorFixture{deployment: deployment, replicaSet: replicaSet, pod: pod}
 }
 
-func (f *podMutatorFixture) mutator(t *testing.T, kernelCacheJSON string) *PodMutator {
+// mutator admits the fixture's Pod with these kernel cache settings, in a cluster with the
+// fixture's Deployment and ReplicaSet and the objects given.
+func (f *podMutatorFixture) mutator(t *testing.T, kernelCacheJSON string, objects ...client.Object) *PodMutator {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -93,7 +95,7 @@ func (f *podMutatorFixture) mutator(t *testing.T, kernelCacheJSON string) *PodMu
 		Data:       map[string]string{kernelcacheconfig.KernelCacheConfigKeyName: kernelCacheJSON},
 	}
 	return &PodMutator{
-		Client:    fake.NewClientBuilder().WithScheme(scheme).WithObjects(f.deployment, f.replicaSet).Build(),
+		Client:    fake.NewClientBuilder().WithScheme(scheme).WithObjects(append([]client.Object{f.deployment, f.replicaSet}, objects...)...).Build(),
 		Clientset: k8sfake.NewSimpleClientset(configMap),
 		Decoder:   admission.NewDecoder(scheme),
 	}
@@ -420,4 +422,85 @@ func TestPodMutatorAdmitsPodsOfADeploymentWithALongName(t *testing.T) {
 
 	_, err = name.NewTag(capturePlan(t, pod).TargetImage, name.StrictValidation)
 	require.NoError(t, err)
+}
+
+// Offline, vLLM keys the compiled kernels of a model ID by the path of its snapshot that the Hugging
+// Face cache names as current. A newer snapshot makes the Pods compile again, and their cache no
+// longer fits them, unless the model is pinned to a commit.
+func TestPodMutatorWarnsAboutAnOfflineModelWithoutACommit(t *testing.T) {
+	commit := strings.Repeat("0123456789", 4)
+	offline := corev1.EnvVar{Name: "HF_HUB_OFFLINE", Value: "1"}
+	for name, test := range map[string]struct {
+		command []string
+		env     []corev1.EnvVar
+		warning string
+	}{
+		"a model ID offline":         {command: []string{"vllm", "serve", "Qwen/Qwen3-0.6B"}, env: []corev1.EnvVar{offline}, warning: "HF_HUB_OFFLINE"},
+		"transformers' offline mode": {command: []string{"vllm", "serve", "Qwen/Qwen3-0.6B"}, env: []corev1.EnvVar{{Name: "TRANSFORMERS_OFFLINE", Value: "TRUE"}}, warning: "TRANSFORMERS_OFFLINE"},
+		"a branch":                   {command: []string{"vllm", "serve", "Qwen/Qwen3-0.6B", "--revision", "main"}, env: []corev1.EnvVar{offline}, warning: "HF_HUB_OFFLINE"},
+		"a commit":                   {command: []string{"vllm", "serve", "Qwen/Qwen3-0.6B", "--revision", commit}, env: []corev1.EnvVar{offline}},
+		"a local model":              {command: []string{"vllm", "serve", "/models/qwen3-0.6b"}, env: []corev1.EnvVar{offline}},
+		"online":                     {command: []string{"vllm", "serve", "Qwen/Qwen3-0.6B"}},
+		"offline mode off":           {command: []string{"vllm", "serve", "Qwen/Qwen3-0.6B"}, env: []corev1.EnvVar{{Name: "HF_HUB_OFFLINE", Value: "0"}, {Name: "TRANSFORMERS_OFFLINE", Value: "1"}}},
+		"SGLang":                     {command: []string{"python3", "-m", "sglang.launch_server", "--model-path", "Qwen/Qwen3-0.6B"}, env: []corev1.EnvVar{offline}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newPodMutatorFixture()
+			fixture.pod.Spec.Containers[0].Command = test.command
+			fixture.pod.Spec.Containers[0].Env = test.env
+			response := fixture.mutator(t, enabledKernelCache).Handle(t.Context(), podCreateRequest(t, fixture.pod))
+			require.True(t, response.Allowed, response.Result)
+			if test.warning == "" {
+				require.Empty(t, response.Warnings)
+				return
+			}
+			require.Len(t, response.Warnings, 1)
+			require.Contains(t, response.Warnings[0], test.warning)
+			require.Contains(t, response.Warnings[0], "--revision <commit>")
+			require.Equal(t, "vllm", patchedLabel(response), "the Pod keeps its kernel cache")
+		})
+	}
+}
+
+// A ReplicaSet creates the Pods of a Deployment, so the API server gives it their warnings. The
+// webhook records them on the Deployment too, where its users look, with the ReplicaSet as the
+// related object, since the Pod has no name yet. Each reason gets one event, which holds its
+// warnings: the recorder keeps the first note of events that share their objects, reason and action.
+func TestWarningsOfDeploymentPodsAreEventsOnIt(t *testing.T) {
+	fixture := newPodMutatorFixture()
+	fixture.pod.Annotations[constants.KernelCacheSidecarInjectionAnnotationKey] = "true"
+	fixture.pod.Spec.Containers[0].Command = []string{"vllm", "serve", "Qwen/Qwen3-0.6B"}
+	fixture.pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "HF_HUB_OFFLINE", Value: "1"}}
+	mutator := fixture.mutator(t, enabledKernelCache)
+	recorder := &eventRecorder{}
+	mutator.Recorder = recorder
+	response := mutator.Handle(t.Context(), podCreateRequest(t, fixture.pod))
+	require.True(t, response.Allowed, response.Result)
+	require.Len(t, response.Warnings, 2)
+	prefix := "Deployment team/vllm(deployment-uid) ReplicaSet team/vllm-669889f77f Warning "
+	require.Equal(t, []string{
+		prefix + "KernelCacheSkipped AdmitPod: Pod of ReplicaSet vllm-669889f77f: " + response.Warnings[1],
+		prefix + "KernelCacheWarning AdmitPod: Pod of ReplicaSet vllm-669889f77f: " + response.Warnings[0],
+	}, recorder.events)
+	require.Contains(t, response.Warnings[1], "kernel cache capture skipped")
+
+	// The warnings of one reason share its event.
+	recorder.events = nil
+	deployment := &workload.Workload{
+		Kind: workload.KindDeployment, Name: "vllm", UID: "deployment-uid",
+		CaptureOwner: metav1.OwnerReference{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "vllm-669889f77f", UID: "replicaset-uid"},
+	}
+	mutator.recordWarnings(podCreateRequest(t, fixture.pod), admittedPod{workload: deployment},
+		[]string{"kernel cache skipped: one", "kernel cache mount skipped: two"})
+	require.Equal(t, []string{prefix + "KernelCacheSkipped AdmitPod: Pod of ReplicaSet vllm-669889f77f: kernel cache skipped: one; kernel cache mount skipped: two"}, recorder.events)
+
+	// A note longer than the API server takes is cut.
+	recorder.events = nil
+	long := strings.Repeat("x", 2000)
+	mutator.recordWarnings(podCreateRequest(t, fixture.pod), admittedPod{workload: deployment},
+		[]string{"kernel cache skipped: " + long, "kernel cache mount skipped: " + long})
+	require.Len(t, recorder.events, 1)
+	note := recorder.events[0][strings.Index(recorder.events[0], "AdmitPod: ")+len("AdmitPod: "):]
+	require.Len(t, note, maxEventNoteLength)
+	require.True(t, strings.HasSuffix(note, "..."))
 }

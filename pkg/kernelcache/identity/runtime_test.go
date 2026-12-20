@@ -71,6 +71,60 @@ func TestRuntimeEnvHash(t *testing.T) {
 		"vLLM keys its compiled models by user")
 	require.NotEqual(t, base, hash(nil, corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASHINFER"},
 		corev1.EnvVar{Name: "VLLM_API_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{Key: "key"}}}))
+	for _, name := range []string{"HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "XDG_CACHE_HOME"} {
+		require.NotEqual(t, base, hash(nil, corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASHINFER"}, corev1.EnvVar{Name: name, Value: "1"}),
+			"%s decides the path that vLLM keys its compiled models by, in offline mode", name)
+	}
+}
+
+func TestRuntimeEnvHashCountsHuggingFaceOnlyForModelIDs(t *testing.T) {
+	backend := corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASHINFER"}
+	offline := corev1.EnvVar{Name: "HF_HUB_OFFLINE", Value: "1"}
+	hfHome := corev1.EnvVar{Name: "HF_HOME", Value: "/data/hf"}
+	hash := func(command []string, env ...corev1.EnvVar) string {
+		return RuntimeEnvHash(nil, &corev1.Container{Command: command, Env: env})
+	}
+	for name, command := range map[string][]string{
+		"an absolute path":      {"vllm", "serve", "/models/qwen3-4b", "--port", "8000"},
+		"a relative path":       {"vllm", "serve", "./qwen3-4b"},
+		"SGLang's --model-path": {"python3", "-m", "sglang.launch_server", "--model-path", "../models/qwen3-4b"},
+		"object storage":        {"vllm", "serve", "s3://models/qwen3-4b"},
+	} {
+		require.Equal(t, hash(command, backend), hash(command, backend, offline, hfHome),
+			"%s: vLLM keys a local model by its path, offline or not", name)
+	}
+	for name, command := range map[string][]string{
+		"a model ID":            {"vllm", "serve", "Qwen/Qwen3-4B"},
+		"a model ID in --model": {"python3", "-m", "vllm.entrypoints.openai.api_server", "--model=Qwen/Qwen3-4B"},
+		"a model in a variable": {"vllm", "serve", "$(MODEL)"},
+		"no model":              {"/entrypoint.sh"},
+	} {
+		require.NotEqual(t, hash(command, backend), hash(command, backend, offline), "%s: offline mode", name)
+		require.NotEqual(t, hash(command, backend), hash(command, backend, hfHome), "%s: the Hugging Face cache", name)
+	}
+}
+
+func TestServedModel(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		command         []string
+		model, revision string
+		known           bool
+	}{
+		{"vllm serve", []string{"vllm", "serve", "Qwen/Qwen3-4B", "--port", "8000"}, "Qwen/Qwen3-4B", "", true},
+		{"a launcher path and a revision", []string{"/usr/local/bin/vllm", "serve", "/models/qwen3-4b", "--revision=abc"}, "/models/qwen3-4b", "abc", true},
+		{"--model of a module", []string{"python3", "-m", "vllm.entrypoints.openai.api_server", "--model", "Qwen/Qwen3-4B", "--revision", "main"}, "Qwen/Qwen3-4B", "main", true},
+		{"SGLang's --model-path", []string{"python3", "-m", "sglang.launch_server", "--model_path", "/models/qwen3-4b"}, "/models/qwen3-4b", "", true},
+		{"a shell script", []string{"sh", "-c", "ray start --head; exec vllm serve Qwen/Qwen3-4B"}, "Qwen/Qwen3-4B", "", true},
+		{"an image's entrypoint", []string{"/entrypoint.sh", "--port", "8000"}, "", "", false},
+		{"a variable", []string{"vllm", "serve", "$(MODEL)"}, "", "", false},
+		{"an option without its value", []string{"vllm", "serve", "--model", "--port", "8000"}, "", "", false},
+	} {
+		model, revision, known := ServedModel(&corev1.Container{Command: test.command})
+		require.Equal(t, test.model, model, test.name)
+		require.Equal(t, test.revision, revision, test.name)
+		require.Equal(t, test.known, known, test.name)
+	}
 }
 
 func TestNormalizeRuntimeImage(t *testing.T) {

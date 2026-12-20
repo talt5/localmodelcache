@@ -45,6 +45,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
@@ -789,28 +790,16 @@ func (r *KernelCacheCaptureReconciler) completeCaptureStatus(ctx context.Context
 	if runtimeImage == "" {
 		return errors.New("capture container image is required")
 	}
-	runtimeConfigFactors := cacheidentity.ExtractRuntimeConfigFactors(findContainer(capturePod.Spec.Containers, cachePaths[0].ContainerName))
-	var group *cacheidentity.GroupFactors
-	if capture.Spec.Group != nil {
-		group = &cacheidentity.GroupFactors{
-			Size:              capture.Spec.Group.Size,
-			WorkerIndex:       capture.Spec.Group.WorkerIndex,
-			LeaderRuntimeHash: runtimeInfo[runtimeInfoLeaderRuntimeHashKey],
-		}
+	info := captureconfig.RuntimeInfo{
+		ModelURIHash:      runtimeInfo[runtimeInfoModelURIHashKey],
+		CommandHash:       runtimeInfo[runtimeInfoCommandHashKey],
+		ArgsHash:          runtimeInfo[runtimeInfoArgsHashKey],
+		RuntimeArgsHash:   runtimeInfo[runtimeInfoRuntimeArgsHashKey],
+		RuntimeEnvHash:    runtimeInfo[runtimeInfoRuntimeEnvHashKey],
+		LeaderRuntimeHash: runtimeInfo[runtimeInfoLeaderRuntimeHashKey],
 	}
-	cacheIdentity, err := cacheidentity.Build(cacheidentity.KernelCacheIdentityFactors{
-		Namespace:            capture.Namespace,
-		WorkloadKind:         capture.Spec.SourceRef.Kind,
-		WorkloadName:         capture.Spec.SourceRef.Name,
-		RuntimeImage:         runtimeImage,
-		ModelURIHash:         runtimeInfo[runtimeInfoModelURIHashKey],
-		CommandHash:          runtimeInfo[runtimeInfoCommandHashKey],
-		ArgsHash:             runtimeInfo[runtimeInfoArgsHashKey],
-		RuntimeArgsHash:      runtimeInfo[runtimeInfoRuntimeArgsHashKey],
-		RuntimeEnvHash:       runtimeInfo[runtimeInfoRuntimeEnvHashKey],
-		RuntimeConfigFactors: runtimeConfigFactors,
-		Group:                group,
-	})
+	cacheIdentity, err := info.Identity(capture.Namespace, capture.Spec.SourceRef.Kind, capture.Spec.SourceRef.Name,
+		findContainer(capturePod.Spec.Containers, cachePaths[0].ContainerName), capture.Spec.Group)
 	if err != nil {
 		return err
 	}

@@ -80,11 +80,11 @@ func TestFailedCaptureReopensForTheNextPod(t *testing.T) {
 	capture := failedTestCapture(kernelCacheCaptureReasonFailed)
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(capture).WithStatusSubresource(capture).Build()
 	first := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "first-pod", Namespace: "team"}}
-	claimed, err := claimCapture(t.Context(), k8sClient, k8sClient, client.ObjectKeyFromObject(capture), first)
+	claimed, err := claimCapture(t.Context(), k8sClient, k8sClient, client.ObjectKeyFromObject(capture), first, nil)
 	require.NoError(t, err)
 	require.Nil(t, claimed, "the Pod that failed does not capture again")
 	second := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "second-pod", Namespace: "team"}}
-	claimed, err = claimCapture(t.Context(), k8sClient, k8sClient, client.ObjectKeyFromObject(capture), second)
+	claimed, err = claimCapture(t.Context(), k8sClient, k8sClient, client.ObjectKeyFromObject(capture), second, nil)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
 	require.Equal(t, v1alpha1.KernelCacheCapturePhaseCapturing, claimed.Status.Phase)

@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - "python/**"
+      - "hack/release-check/**"
       - "!.github/**"
       - "!docs/**"
       - "!**.md"
@@ -64,6 +65,11 @@ jobs:
         run: |
           cd python/storage
           .venv/bin/python -m pytest --cov=localmodelcache_storage --junitxml=/tmp/junit_unit_storage.xml ./test
+
+      # The check of each vLLM release, tested without vLLM.
+      - name: Test the release check
+        working-directory: hack/release-check
+        run: python -m unittest check_vllm_hash_test
 
       - name: Upload unit test results
         if: always()

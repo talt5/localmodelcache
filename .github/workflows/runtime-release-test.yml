@@ -34,6 +34,7 @@ jobs:
       vllm_previous: ${{ steps.pick.outputs.vllm_previous }}
       sglang: ${{ steps.pick.outputs.sglang }}
       runtimes: ${{ steps.matrix.outputs.runtimes }}
+      vllm_hash_passed: ${{ steps.vllm-hash-done.outputs.cache-hit }}
     steps:
       - name: Pick versions
         id: pick
@@ -70,6 +71,15 @@ jobs:
         with:
           path: .release-check-passed
           key: release-check-passed-vllm-${{ steps.pick.outputs.vllm }}
+          lookup-only: true
+
+      - name: Look for an earlier pass of the vLLM hash check
+        id: vllm-hash-done
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .release-check-passed
+          key: release-check-hash-passed-vllm-${{ steps.pick.outputs.vllm }}
           lookup-only: true
 
       - name: Look for an earlier pass of SGLang
@@ -126,6 +136,50 @@ jobs:
             fi
           fi
           exit $status
+
+  vllm-hash:
+    needs: versions
+    # Its pass is its own: it installs 9 GB, and the GPU job that records the release's pass may
+    # not run at all.
+    if: needs.versions.outputs.vllm_hash_passed != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Ask vLLM ${{ needs.versions.outputs.vllm }} which options change its hash
+        env:
+          VLLM: ${{ needs.versions.outputs.vllm }}
+        run: |
+          # vLLM and torch take about 9 GB: install them on the runner's larger disk.
+          sudo mkdir -p /mnt/vllm && sudo chown "$USER" /mnt/vllm
+          python3 -m venv /mnt/vllm/env
+          /mnt/vllm/env/bin/pip install -q --no-cache-dir "vllm==$VLLM"
+          # The runner has no NVIDIA driver: vLLM's CUDA extension loads against an empty one.
+          echo 'void stub(void){}' > "$RUNNER_TEMP/stub.c"
+          gcc -shared -fPIC -o "$RUNNER_TEMP/libcuda.so.1" "$RUNNER_TEMP/stub.c"
+          status=0
+          LD_LIBRARY_PATH="$RUNNER_TEMP" /mnt/vllm/env/bin/python -I hack/release-check/check-vllm-hash.py \
+            hack/release-check/tiny-qwen3 . > "$RUNNER_TEMP/hash.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/hash.txt"
+          {
+            echo "### vLLM $VLLM: options that the kernel cache ignores"
+            echo '```'
+            grep -vE '^(ok|absent) ' "$RUNNER_TEMP/hash.txt" || echo "none changes the hash"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+      - name: Remember the pass
+        if: success() && github.event_name == 'schedule'
+        run: mkdir -p .release-check-passed && touch ".release-check-passed/vllm-hash-${{ needs.versions.outputs.vllm }}"
+
+      - name: Save the pass
+        if: success() && github.event_name == 'schedule'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .release-check-passed
+          key: release-check-hash-passed-vllm-${{ needs.versions.outputs.vllm }}
 
   gpu:
     needs: versions
