@@ -26,6 +26,9 @@ const (
 	// KernelCacheCaptureReasonNoKernels marks a capture of a runtime that wrote nothing that a
 	// kernel cache holds. Capturing it again would find nothing either.
 	KernelCacheCaptureReasonNoKernels = "NoKernels"
+	// KernelCacheCaptureReasonTooLarge marks a capture of a cache larger than
+	// kernelcache.captureSizeLimit. Capturing it again would find as much.
+	KernelCacheCaptureReasonTooLarge = "CacheTooLarge"
 	// KernelCacheCaptureReasonRefused marks a capture whose capture container Kubernetes refused,
 	// such as by a policy against ephemeral containers. It would refuse the capture container of
 	// every Pod of the revision alike.

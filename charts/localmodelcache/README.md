@@ -36,6 +36,7 @@ $ helm install localmodelcache oci://ghcr.io/talt5/charts/localmodelcache --vers
 | localmodelcache.kernelcache.artifactSecurity.cert.trustBundleKey | string | `""` |  |
 | localmodelcache.kernelcache.artifactSecurity.failurePolicy | string | `"reject"` |  |
 | localmodelcache.kernelcache.artifactSecurity.mode | string | `"cert"` |  |
+| localmodelcache.kernelcache.captureSizeLimit | string | `"8Gi"` | The most that the image of a capture may hold, after the files that the capture leaves out, such as model weights. A larger cache fails its capture with `CacheTooLarge`, and the revision does not capture again. `0` means no limit. |
 | localmodelcache.kernelcache.defaultMountType | string | `"oci"` |  |
 | localmodelcache.kernelcache.defaultNodeGroup | string | `""` |  |
 | localmodelcache.kernelcache.defaultSidecarInjection | bool | `true` | Whether the Pods of a Deployment that opts into the kernel cache capture the kernels of a GPU model that has no cache yet. The Deployment's `local.cache.ai/kernelcache-sidecar-injection` annotation overrides it. The name is from the capture sidecar of earlier releases. |

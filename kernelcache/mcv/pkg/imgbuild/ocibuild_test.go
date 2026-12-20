@@ -83,6 +83,73 @@ func TestOCISnapshotLeavesOutWhatAnImageCannotHold(t *testing.T) {
 	}
 }
 
+// The image holds the kernels in SGLang's cache, and none of the data that SGLang keeps beside them,
+// wherever SGLANG_CACHE_DIR points, nor model weights.
+func TestOCISnapshotLeavesOutSGLangData(t *testing.T) {
+	source, destination := t.TempDir(), filepath.Join(t.TempDir(), "snapshot")
+	files := map[string]bool{
+		"nv/ComputeCache/index":                         true,
+		"sglang/deep_gemm/kernel.cubin":                 true,
+		"sglang/triton/hash/kernel.cubin":               true,
+		"sglang/paged_experts/layer_0.bin":              false,
+		"sglang/model_streamer/0123/model.safetensors":  false,
+		"sglang/ple/table.bin":                          false,
+		"own-sglang-cache/paged_experts/layer_0.bin":    false,
+		"own-sglang-cache/deep_gemm/kernel.cubin":       true,
+		"torch_compile_cache/weights/model.safetensors": false,
+		"converted/qwen3-0.6b-q4_k_m.gguf":              false,
+		"converted/model.safetensors.index.json":        true,
+	}
+	for file := range files {
+		require.NoError(t, os.MkdirAll(filepath.Join(source, filepath.Dir(file)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(source, file), []byte("content"), 0o600))
+	}
+
+	unsettled, err := snapshotOCICache(context.Background(), source, destination)
+	require.NoError(t, err)
+	require.Empty(t, unsettled)
+	for file, kept := range files {
+		_, err := os.Lstat(filepath.Join(destination, file))
+		if kept {
+			require.NoError(t, err, file)
+			continue
+		}
+		require.ErrorIs(t, err, os.ErrNotExist, file)
+	}
+	for _, folder := range []string{"sglang/paged_experts", "sglang/model_streamer", "sglang/ple"} {
+		_, err := os.Lstat(filepath.Join(destination, folder))
+		require.ErrorIs(t, err, os.ErrNotExist, folder)
+	}
+}
+
+// A capture stops copying once the files that it takes exceed the size limit, before it fills the
+// disk. The files that it leaves out do not count.
+func TestOCISnapshotStopsAtTheSizeLimit(t *testing.T) {
+	source := t.TempDir()
+	for file, size := range map[string]int{
+		"torch_compile_cache/a/rank_0_0/model": 600,
+		"torch_compile_cache/b/rank_0_0/model": 600,
+		"model_streamer/model.safetensors":     5000,
+		"weights/model.gguf":                   5000,
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Join(source, filepath.Dir(file)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(source, file), make([]byte, size), 0o600))
+	}
+	for limit, fits := range map[int64]bool{0: true, 1200: true, 1199: false, 100: false} {
+		destination := filepath.Join(t.TempDir(), "snapshot")
+		_, err := snapshotOCICacheDirectories(context.Background(), source, destination, nil, nil, &sizeLimit{limit: limit})
+		if fits {
+			require.NoError(t, err, limit)
+			continue
+		}
+		require.ErrorIs(t, err, ErrTooLarge, limit)
+		require.Contains(t, err.Error(), "of "+formatBytes(limit), limit)
+	}
+	require.Equal(t, "8Gi", formatBytes(8<<30))
+	require.Equal(t, "512Mi", formatBytes(512<<20))
+	require.Equal(t, "1199 bytes", formatBytes(1199))
+}
+
 // writeUntilStopped appends to a file without a pause, until the returned function is called. The
 // file is large enough that a copy of it takes longer than a write.
 func writeUntilStopped(t *testing.T, path string) (stop func()) {
@@ -248,7 +315,7 @@ func TestOCISnapshotSelectedTrees(t *testing.T) {
 
 	destination := filepath.Join(t.TempDir(), "snapshot")
 	_, err := snapshotOCICacheDirectories(
-		context.Background(), source, destination, []string{"torch_compile_cache/new-hash"}, nil,
+		context.Background(), source, destination, []string{"torch_compile_cache/new-hash"}, nil, nil,
 	)
 	require.NoError(t, err)
 
@@ -273,7 +340,7 @@ func TestOCISnapshotExcludedTrees(t *testing.T) {
 
 	destination := filepath.Join(t.TempDir(), "snapshot")
 	_, err := snapshotOCICacheDirectories(
-		context.Background(), source, destination, nil, []string{"dummy_cache"},
+		context.Background(), source, destination, nil, []string{"dummy_cache"}, nil,
 	)
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(destination, "included", "kernel.bin"))

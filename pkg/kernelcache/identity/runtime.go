@@ -25,6 +25,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/talt5/localmodelcache/pkg/kernelcache"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/runtimeoptions"
 )
 
@@ -144,8 +145,9 @@ func RuntimeArgsHash(container *corev1.Container) string {
 }
 
 // RuntimeEnvHash identifies the environment and user of a runtime container that can change
-// what it compiles. A variable that the container reads from elsewhere counts by its source,
-// whose content the webhook cannot see. It is empty when there is none.
+// what it compiles, and the caches that the webhook points into the cache path. A variable that
+// the container reads from elsewhere counts by its source, whose content the webhook cannot see.
+// It is empty when there is none.
 func RuntimeEnvHash(pod *corev1.Pod, container *corev1.Container) string {
 	entries := []string{}
 	for _, source := range container.EnvFrom {
@@ -166,6 +168,11 @@ func RuntimeEnvHash(pod *corev1.Pod, container *corev1.Container) string {
 	}
 	if user := runAsUser(pod, container); user != nil {
 		entries = append(entries, "runAsUser="+strconv.FormatInt(*user, 10))
+	}
+	// The webhook points these caches into the cache path, so the cache holds them. A cache captured
+	// before it moved one, or into another folder, lacks what the runtime looks for there.
+	for _, cache := range kernelcache.RuntimeCacheFolders(container) {
+		entries = append(entries, "cacheFolder:"+cache.Env+"="+cache.Folder)
 	}
 	if len(entries) == 0 {
 		return ""

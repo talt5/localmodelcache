@@ -284,7 +284,7 @@ func injectKernelCacheMount(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache, 
 				return err
 			}
 		}
-		kernelcacheutil.PinVLLMCacheRoot(container, cachePath.OCIPath, cachePath.ContainerPath)
+		kernelcacheutil.PinCacheEnvironment(container, cachePath.OCIPath, cachePath.ContainerPath)
 		if err := addKernelCacheVolumeMount(linker, targetMount, false); err != nil {
 			return err
 		}

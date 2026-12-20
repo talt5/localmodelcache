@@ -35,6 +35,13 @@ type ImageBuilder interface {
 	CreateImage(imgName string, cacheDir string) error
 }
 
+// SizeLimitedBuilder creates images of at most a size.
+type SizeLimitedBuilder interface {
+	// LimitSize makes the image of a cache that holds more than limit bytes to pack fail with
+	// ErrTooLarge, before it is pushed. 0 means no limit.
+	LimitSize(limit int64)
+}
+
 var HasApp = utils.HasApp
 
 func New() (ImageBuilder, error) {

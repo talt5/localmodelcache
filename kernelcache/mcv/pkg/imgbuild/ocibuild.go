@@ -45,7 +45,47 @@ import (
 	cachesnapshot "github.com/talt5/localmodelcache/kernelcache/mcv/pkg/snapshot"
 )
 
-type ociBuilder struct{}
+type ociBuilder struct {
+	// sizeLimit is the most bytes that an image may pack, 0 for no limit.
+	sizeLimit int64
+}
+
+func (b *ociBuilder) LimitSize(limit int64) {
+	b.sizeLimit = limit
+}
+
+// sizeLimit counts the bytes that a snapshot copies, and stops it at a limit, before the copy
+// fills the disk.
+type sizeLimit struct {
+	// limit is the most bytes that the snapshot may hold, 0 for no limit.
+	limit  int64
+	copied int64
+}
+
+// take counts a file of size bytes.
+func (s *sizeLimit) take(size int64) error {
+	if s == nil || s.limit <= 0 {
+		return nil
+	}
+	s.copied += size
+	if s.copied > s.limit {
+		return fmt.Errorf("%w of %s", ErrTooLarge, formatBytes(s.limit))
+	}
+	return nil
+}
+
+// formatBytes writes a size as a Kubernetes quantity, as kernelcache.captureSizeLimit takes it.
+func formatBytes(size int64) string {
+	for _, unit := range []struct {
+		suffix string
+		bytes  int64
+	}{{"Ti", 1 << 40}, {"Gi", 1 << 30}, {"Mi", 1 << 20}, {"Ki", 1 << 10}} {
+		if size >= unit.bytes && size%unit.bytes == 0 {
+			return fmt.Sprintf("%d%s", size/unit.bytes, unit.suffix)
+		}
+	}
+	return fmt.Sprintf("%d bytes", size)
+}
 
 func (b *ociBuilder) CreateImage(imageName, cacheDir string) error {
 	_, err := b.CreateImageWithResult(imageName, cacheDir)
@@ -164,7 +204,7 @@ func (b *ociBuilder) createImageWithResult(imageName, cacheDir string, includedD
 	defer CleanupDirs(workDir)
 
 	snapshot := filepath.Join(workDir, "snapshot")
-	unsettled, err := snapshotOCICacheDirectories(ctx, cacheDir, snapshot, includedDirectories, excludedDirectories)
+	unsettled, err := snapshotOCICacheDirectories(ctx, cacheDir, snapshot, includedDirectories, excludedDirectories, &sizeLimit{limit: b.sizeLimit})
 	if err != nil {
 		return nil, fmt.Errorf("snapshot cache: %w", err)
 	}
@@ -205,7 +245,7 @@ func (b *ociBuilder) createImageWithResult(imageName, cacheDir string, includedD
 
 // Snapshot before detection so metadata readers only see private, regular files.
 func snapshotOCICache(ctx context.Context, source, destination string) ([]string, error) {
-	return snapshotOCICacheDirectories(ctx, source, destination, nil, nil)
+	return snapshotOCICacheDirectories(ctx, source, destination, nil, nil, nil)
 }
 
 // settleAttempts is how often a file that changed while it was copied is copied again.
@@ -229,8 +269,9 @@ type cacheFile struct {
 }
 
 // snapshotOCICacheDirectories copies a cache, and returns the files that it left out because the
-// runtime never stopped writing to them.
-func snapshotOCICacheDirectories(ctx context.Context, source, destination string, includedDirectories, excludedDirectories []string) ([]string, error) {
+// runtime never stopped writing to them. It fails with ErrTooLarge once what it copies exceeds the
+// size limit.
+func snapshotOCICacheDirectories(ctx context.Context, source, destination string, includedDirectories, excludedDirectories []string, size *sizeLimit) ([]string, error) {
 	included, err := normalizeCacheDirectories(includedDirectories, "included")
 	if err != nil {
 		return nil, err
@@ -277,7 +318,7 @@ func snapshotOCICacheDirectories(ctx context.Context, source, destination string
 			return nil
 		}
 		file := cacheFile{root: root, path: filepath.FromSlash(relative), relative: relative}
-		reason := cachesnapshot.LeftOut(entry)
+		reason := cachesnapshot.LeftOut(filepath.ToSlash(relative), entry)
 		if linkRoot != nil && entry.Type()&os.ModeSymlink != 0 && !strings.HasPrefix(entry.Name(), ".wh.") {
 			link, err := root.Readlink(file.path)
 			if err != nil {
@@ -298,7 +339,7 @@ func snapshotOCICacheDirectories(ctx context.Context, source, destination string
 		if entry.IsDir() {
 			return os.MkdirAll(filepath.Join(destination, file.path), 0o700)
 		}
-		changed, err := copyCacheFile(file, destination)
+		changed, err := copyCacheFile(file, destination, size)
 		if changed {
 			changing = append(changing, file)
 		}
@@ -315,7 +356,8 @@ func snapshotOCICacheDirectories(ctx context.Context, source, destination string
 		}
 		var unfinished []cacheFile
 		for _, file := range changing {
-			changed, err := copyCacheFile(file, destination)
+			// The first copy counted the file.
+			changed, err := copyCacheFile(file, destination, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -333,9 +375,9 @@ func snapshotOCICacheDirectories(ctx context.Context, source, destination string
 	return unsettled, nil
 }
 
-// copyCacheFile copies a file below the destination. It reports a file that the runtime wrote to
-// meanwhile, and leaves no copy of it.
-func copyCacheFile(file cacheFile, destination string) (changed bool, err error) {
+// copyCacheFile copies a file below the destination, and counts it in size. It reports a file that
+// the runtime wrote to meanwhile, and leaves no copy of it.
+func copyCacheFile(file cacheFile, destination string, size *sizeLimit) (changed bool, err error) {
 	// Root confines path resolution; flags reject a swapped symlink or FIFO.
 	src, err := file.root.OpenFile(file.path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	switch {
@@ -356,6 +398,9 @@ func copyCacheFile(file cacheFile, destination string) (changed bool, err error)
 	}
 	if !before.Mode().IsRegular() {
 		return true, nil
+	}
+	if err := size.take(before.Size()); err != nil {
+		return false, err
 	}
 	target := filepath.Join(destination, filepath.FromSlash(file.relative))
 	dst, err := os.OpenFile(filepath.Clean(target), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)

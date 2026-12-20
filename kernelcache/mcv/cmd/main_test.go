@@ -191,3 +191,11 @@ func TestChangedAfterFlag(t *testing.T) {
 		})
 	}
 }
+
+func TestSizeLimitFlag(t *testing.T) {
+	require.NoError(t, sizeLimitFlag(0, false, ""))
+	require.NoError(t, sizeLimitFlag(1024, true, "oci"))
+	require.ErrorContains(t, sizeLimitFlag(-1, true, "oci"), "must not be negative")
+	require.ErrorContains(t, sizeLimitFlag(1024, false, "oci"), "requires --create")
+	require.ErrorContains(t, sizeLimitFlag(1024, true, "buildah"), "requires --builder oci")
+}

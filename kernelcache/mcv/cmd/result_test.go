@@ -140,6 +140,11 @@ func TestMCVCapturesWhatChangedAfterATime(t *testing.T) {
 	require.Equal(t, imgbuild.CreateStateFailed, result.State)
 	require.Contains(t, result.Message, "127.0.0.1:1")
 
+	code, result = runMCV(t, append(create, "--size-limit", "3")...)
+	require.Equal(t, exitTooLarge, code, "the new file is larger than the limit, and nothing is pushed")
+	require.Equal(t, imgbuild.CreateStateFailed, result.State)
+	require.Contains(t, result.Message, "size limit of 3 bytes")
+
 	code, result = runMCV(t, "--create", "--builder", "oci", "--image", "127.0.0.1:1/cache:test", "--dir", cacheDir, "--changed-after", "yesterday")
 	require.Equal(t, exitDeltaError, code)
 	require.Nil(t, result, "a wrong flag fails before anything runs")

@@ -37,6 +37,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/constants"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
+	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 )
 
 const (
@@ -340,6 +341,43 @@ func TestSidecarForGPUModelsWithoutACache(t *testing.T) {
 			// The linker finds the GPU model, and the controller names the capture of that model.
 			require.Equal(t, kernelCacheLinkerName, pod.Spec.InitContainers[0].Name)
 			require.Equal(t, constants.KernelCacheTargetImage("registry.example:5000", "team", "vllm", "669889f77f"), capturePlan(t, pod).TargetImage)
+		})
+	}
+}
+
+// A Pod that loads the cache of one GPU model and captures for another records the identity that
+// the later Pods of its Deployment look for. The variables that the webhook adds for the cache it
+// mounts do not count: those Pods do not have them yet when the webhook looks for their caches.
+func TestCaptureNextToACacheKeepsTheIdentity(t *testing.T) {
+	for name, test := range map[string]struct {
+		env      []corev1.EnvVar
+		variable string
+		want     string
+	}{
+		"the runtime sets VLLM_CACHE_ROOT": {
+			env: []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}}, variable: "CUDA_CACHE_PATH", want: "/cache/vllm/nv",
+		},
+		"the runtime sets nothing": {variable: "SGLANG_CACHE_DIR", want: "/var/cache/vllm/sglang"},
+		"the runtime puts a cache elsewhere": {
+			env: []corev1.EnvVar{{Name: "CUDA_CACHE_PATH", Value: "/elsewhere/nv"}}, variable: "CUDA_CACHE_PATH", want: "/elsewhere/nv",
+		},
+		"the runtime sets other variables": {
+			env:      []corev1.EnvVar{{Name: "VLLM_USE_DEEP_GEMM", Value: "1"}, {Name: "TRITON_CACHE_AUTOTUNING", Value: "1"}},
+			variable: "TRITON_HOME", want: "/var/cache/vllm/triton",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := newGPUCluster(t)
+			cluster.pod.Spec.Containers[0].Env = test.env
+			cache := cluster.cache(t, "cache-t4", teslaT4)
+			cluster.addNode(t, "holder", "", nil, cache)
+			cluster.addNode(t, gpumodel.Slug(teslaT4), "nvidia.com/gpu", []string{teslaT4})
+			cluster.addNode(t, gpumodel.Slug(nvidiaL4), "nvidia.com/gpu", []string{nvidiaL4})
+
+			pod := cluster.admit(t)
+			require.Equal(t, []string{teslaT4}, offeredModels(t, pod))
+			require.Equal(t, test.want, containerEnvValue(pod.Spec.Containers[0], test.variable))
+			require.Equal(t, cache.Spec.Artifact.Identity.Factors[cacheidentity.RuntimeEnvHashFactor], capturePlan(t, pod).RuntimeInfo.RuntimeEnvHash)
 		})
 	}
 }

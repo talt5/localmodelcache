@@ -89,6 +89,8 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 
 	// Load kernelcache configuration
 	pod.Namespace = req.Namespace
+	// The identity of the Pod's caches comes from the Pod as it was admitted.
+	asAdmitted := pod.DeepCopy()
 	// The kernel cache only saves time, so problems with it never refuse the Pod.
 	kernelCacheConfig, err := m.getKernelCacheConfig(ctx)
 	if err != nil {
@@ -154,13 +156,20 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 	if err == nil && sidecarInjection {
 		if problem := leaderReadinessProblem(resolved); problem != nil {
 			warnings = append(warnings, "kernel cache capture skipped: "+problem.Error())
-		} else if err := m.prepareCapture(ctx, pod, kernelCacheConfig, gpus, mounted); err != nil {
+		} else if err := m.prepareCapture(ctx, pod, kernelCacheConfig, gpus, mounted, asAdmitted); err != nil {
 			logger.Error(err, "Kernel cache capture skipped", "pod", pod.GenerateName, "namespace", req.Namespace)
 			warnings = append(warnings, "kernel cache capture skipped: "+err.Error())
 		}
 	}
 	if err := m.setLinkerUser(ctx, pod); err != nil {
 		return skipped(err)
+	}
+	// The mounts replaced the Pod's containers.
+	admittedIndex, index := findContainerIndex(asAdmitted.Spec.Containers, runtime.Name), findContainerIndex(pod.Spec.Containers, runtime.Name)
+	if admittedIndex >= 0 && index >= 0 {
+		if warning := envFromWarning(&asAdmitted.Spec.Containers[admittedIndex], &pod.Spec.Containers[index]); warning != "" {
+			warnings = append(warnings, warning)
+		}
 	}
 	logger.Info("KernelCache mutation completed", "pod", pod.Name, "namespace", req.Namespace)
 

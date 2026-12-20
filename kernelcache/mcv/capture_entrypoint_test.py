@@ -142,6 +142,31 @@ class CaptureEntrypointTest(unittest.TestCase):
             self.assertEqual(value, command[command.index(flag) + 1], flag)
         self.assertIn("--create", command)
         self.assertNotIn("--delta-from-snapshot", command)
+        self.assertNotIn("--size-limit", command, "a capture without a limit has none")
+
+    def test_capture_passes_the_size_limit(self):
+        with self.capture_of(self.mcv_creates(), sizeLimitBytes=8 << 30) as result:
+            self.assertEqual("Succeeded", result["state"])
+        command = self.commands[0]
+        self.assertEqual(str(8 << 30), command[command.index("--size-limit") + 1])
+        for limit in (0, -1, "8Gi", True):
+            with self.capture_of(self.mcv_creates(), sizeLimitBytes=limit):
+                pass
+            self.assertNotIn("--size-limit", self.commands[0], limit)
+
+    def test_capture_of_a_cache_that_is_too_large_is_not_retried(self):
+        with self.capture_of(
+            self.mcv_fails(
+                capture_entrypoint.MCV_EXIT_TOO_LARGE,
+                "the cache is larger than the capture size limit of 8Gi",
+            ),
+            sizeLimitBytes=8 << 30,
+        ) as result:
+            self.assertEqual("Failed", result["state"])
+            self.assertEqual("CacheTooLarge", result["reason"])
+            self.assertIn("/tmp/vllm", result["message"])
+            self.assertIn("size limit of 8Gi", result["message"])
+        self.assertEqual(1, len(self.commands))
 
     def test_create_retries_a_failed_push(self):
         with self.capture_of(self.mcv_fails(1, "push failed"), self.mcv_creates()) as result:

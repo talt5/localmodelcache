@@ -40,10 +40,6 @@ spec:
               - -c
               - "vllm serve Qwen/Qwen3-4B --tensor-parallel-size 2 --nnodes $(LWS_GROUP_SIZE)
                 --node-rank $(LWS_WORKER_INDEX) --master-addr $(LWS_LEADER_ADDRESS) --port 8000"
-            env:
-              # Optional: captures the kernels that the CUDA driver compiles as well.
-              - name: CUDA_CACHE_PATH
-                value: /var/cache/vllm/nv
             ports:
               - containerPort: 8000
             # Required for capture: vLLM is ready once every node of the group compiled.
@@ -76,9 +72,6 @@ spec:
               - -c
               - "vllm serve Qwen/Qwen3-4B --tensor-parallel-size 2 --nnodes $(LWS_GROUP_SIZE)
                 --node-rank $(LWS_WORKER_INDEX) --master-addr $(LWS_LEADER_ADDRESS) --headless"
-            env:
-              - name: CUDA_CACHE_PATH
-                value: /var/cache/vllm/nv
             # A worker serves nothing and needs no probe.
             resources:
               limits:

@@ -166,8 +166,9 @@ func captureContainer(
 			Namespace: capture.Namespace,
 			SessionID: sessionID,
 		},
-		CachePaths:   plan.CachePaths,
-		ChangedAfter: start.UTC().Format(time.RFC3339Nano),
+		CachePaths:     plan.CachePaths,
+		ChangedAfter:   start.UTC().Format(time.RFC3339Nano),
+		SizeLimitBytes: cfg.CaptureSizeLimitBytes(),
 	})
 	if err != nil {
 		return corev1.EphemeralContainer{}, err

@@ -265,6 +265,67 @@ func TestPodMutatorMountsAMatchingCache(t *testing.T) {
 	require.True(t, patchesSpec(response))
 }
 
+// The webhook cannot read what envFrom sets, and the variables that it sets under env win over the
+// same variables there, so it names them.
+func TestPodMutatorWarnsThatItsVariablesWinOverEnvFrom(t *testing.T) {
+	envFrom := []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "runtime"}}}}
+	fa3Off := corev1.EnvVar{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "0"}
+	for name, test := range map[string]struct {
+		envFrom []corev1.EnvFromSource
+		env     []corev1.EnvVar
+		noCache bool
+		warning string
+	}{
+		"envFrom": {
+			envFrom: envFrom,
+			warning: `kernel cache: container "vllm" takes variables from envFrom, which the webhook cannot read; ` +
+				`its CUDA_CACHE_PATH, TRITON_HOME, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, SGLANG_CACHE_DIR ` +
+				`under env win over the same variables there: set them, and SGLANG_USE_SGL_FA3_KERNEL, under env to choose their values`,
+		},
+		"envFrom, with SGLang's FA3 kernels off": {
+			envFrom: envFrom,
+			env:     []corev1.EnvVar{fa3Off},
+			warning: `kernel cache: container "vllm" takes variables from envFrom, which the webhook cannot read; ` +
+				`its CUDA_CACHE_PATH, TRITON_HOME, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE ` +
+				`under env win over the same variables there: set them under env to choose their values`,
+		},
+		"no envFrom": {},
+		// The webhook sets nothing in a Pod that neither mounts a cache nor captures.
+		"envFrom, without a cache": {envFrom: envFrom, noCache: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newPodMutatorFixture()
+			container := &fixture.pod.Spec.Containers[0]
+			container.Env = append([]corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}}, test.env...)
+			container.EnvFrom = test.envFrom
+			mutator := fixture.mutator(t, enabledKernelCache)
+			if !test.noCache {
+				identified := fixture.pod.DeepCopy()
+				identified.Namespace = "team"
+				identified.Labels[constants.KernelCacheWorkloadLabelKey] = "vllm"
+				identity, err := identityForPod(identified, "hf://Qwen/Qwen3-0.6B")
+				require.NoError(t, err)
+				cache := readyCache("captured", identity)
+				cache.Spec.Artifact.CachePaths[0].ContainerName = ""
+				cache.Spec.Artifact.CachePaths[0].ContainerPath = ""
+				node := kernelCacheNode("node-a", cache, v1alpha1.KernelCacheNodePreparationStateReady)
+				require.NoError(t, mutator.Client.Create(t.Context(), &cache))
+				require.NoError(t, mutator.Client.Create(t.Context(), &node))
+			}
+
+			response := mutator.Handle(t.Context(), podCreateRequest(t, fixture.pod))
+
+			require.True(t, response.Allowed, response.Result)
+			require.Equal(t, !test.noCache, patchesSpec(response), "the Pod mounts the cache")
+			if test.warning == "" {
+				require.Empty(t, response.Warnings)
+				return
+			}
+			require.Equal(t, []string{test.warning}, response.Warnings)
+		})
+	}
+}
+
 // A KernelCache that is being deleted may lose its image at any moment.
 func TestPodMutatorSkipsACacheThatIsBeingDeleted(t *testing.T) {
 	fixture, mutator := mountableFixture(t)

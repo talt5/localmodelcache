@@ -143,9 +143,10 @@ func TestPrepareCapture(t *testing.T) {
 			cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: tc.registryEndpoint}}
 			originalConfig := cfg.DeepCopy()
 			originalEnv := append([]corev1.EnvVar(nil), pod.Spec.Containers[0].Env...)
-			require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+			require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, nil))
 			require.Equal(t, originalConfig, cfg)
-			require.Equal(t, originalEnv, pod.Spec.Containers[0].Env)
+			// The runtime's caches go into the captured path, and its own VLLM_CACHE_ROOT stays.
+			require.Equal(t, append(originalEnv, runtimeCacheEnv(tc.wantContainerPath)...), pod.Spec.Containers[0].Env)
 			require.Equal(t, "runtime", pod.Spec.ServiceAccountName)
 			require.Len(t, pod.Spec.Containers, 1, "the Pod gets no capture container")
 			require.Empty(t, pod.Spec.EphemeralContainers)
@@ -162,7 +163,7 @@ func TestPrepareCapture(t *testing.T) {
 			require.Equal(t, []captureconfig.Volume{{Name: mount.Name}}, plan.Volumes)
 
 			admitted := pod.DeepCopy()
-			require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+			require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, nil))
 			require.Equal(t, admitted, pod, "a second run changes nothing")
 		})
 	}
@@ -173,7 +174,7 @@ func TestPrepareCaptureUsesReplicaSetRevisionIdentity(t *testing.T) {
 	pod := captureTestPod()
 	pod.Namespace = "team"
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example:5000"}}
-	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, nil))
 
 	require.Equal(t, "registry.example:5000/team/kernel-cache-qwen:669889f77f", capturePlan(t, pod).TargetImage)
 	for _, volume := range pod.Spec.Volumes {
@@ -199,7 +200,7 @@ func TestPrepareCaptureConfiguresRegistryAccessForServiceAccountToken(t *testing
 	secrets := make([]string, 0, 2)
 	for range 2 {
 		pod := captureTestPod()
-		require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+		require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, nil))
 		secret := pod.Annotations[registryauth.AccessSecretAnnotation]
 		require.True(t, strings.HasPrefix(secret, registryauth.AccessNamePrefix), secret)
 		var registryVolume *corev1.Volume
@@ -225,7 +226,7 @@ func TestPrepareCaptureSkipsPodWithoutReplicaSetRevision(t *testing.T) {
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example:5000"}}
 	mutator := &PodMutator{Client: fake.NewClientBuilder().Build()}
 
-	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, nil))
 	require.False(t, hasCapturePlan(pod))
 }
 
@@ -247,7 +248,7 @@ func TestPrepareCaptureNeedsAProbeOfTheRuntime(t *testing.T) {
 			pod.Spec.Containers[0].ReadinessProbe, pod.Spec.Containers[0].StartupProbe = test.readiness, test.startup
 			cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example:5000"}}
 			mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).Build()}
-			err := mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil)
+			err := mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, nil)
 			if test.err != "" {
 				require.ErrorContains(t, err, test.err)
 				return
@@ -265,7 +266,7 @@ func TestPrepareCaptureSkipsFloatingImages(t *testing.T) {
 	for _, image := range []string{"vllm/vllm-openai:latest", "vllm/vllm-openai"} {
 		pod := captureTestPod()
 		pod.Spec.Containers[0].Image = image
-		err := mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil)
+		err := mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, nil)
 		require.ErrorContains(t, err, "names no version or digest", image)
 	}
 }
@@ -333,7 +334,7 @@ func TestTerminalCaptureSkipsCaptureWithoutReadyCache(t *testing.T) {
 	pod := captureTestPod()
 	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).WithObjects(capture).Build()}
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
-	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, nil))
 	require.False(t, hasCapturePlan(pod))
 	require.Empty(t, pod.Spec.InitContainers)
 }
@@ -344,7 +345,7 @@ func TestCaptureSkipsPodWithoutModelSource(t *testing.T) {
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
 	mutator := &PodMutator{Client: fake.NewClientBuilder().Build()}
 
-	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, nil))
 	require.False(t, hasCapturePlan(pod))
 }
 
@@ -370,7 +371,7 @@ func TestTerminalCaptureSkipsCaptureWithReadyCompatibilityCache(t *testing.T) {
 	require.Equal(t, kernelCacheMatchCompatibility, selection.matchType)
 
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
-	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, nil))
 	require.False(t, hasCapturePlan(pod))
 }
 
@@ -396,7 +397,7 @@ func TestTerminalCaptureSkipsCaptureWithReadyWorkloadCache(t *testing.T) {
 	require.Equal(t, kernelCacheMatchWorkload, selection.matchType)
 
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
-	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, nil))
 	require.False(t, hasCapturePlan(pod))
 }
 
@@ -411,7 +412,7 @@ func TestNonTerminalCaptureStillPreparesCapture(t *testing.T) {
 	pod := captureTestPod()
 	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).WithObjects(capture).Build()}
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
-	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, nil))
 	require.True(t, hasCapturePlan(pod))
 }
 
@@ -514,7 +515,8 @@ func TestCaptureMountUsesTheRuntimesMount(t *testing.T) {
 	}
 }
 
-// The capture reads the mounted path, so vLLM must write there whatever HOME is.
+// The capture reads the mounted path, so vLLM must write there whatever HOME is, and so must the
+// other caches of the runtime.
 func TestCaptureMountPinsVLLMCacheRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -525,13 +527,20 @@ func TestCaptureMountPinsVLLMCacheRoot(t *testing.T) {
 		{
 			name:      "sets the default path",
 			cachePath: v1alpha1.KernelCachePath{ContainerName: "main", ContainerPath: "/var/cache/vllm", OCIPath: "io.vllm.cache"},
-			wantEnv:   []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/var/cache/vllm"}},
+			wantEnv:   append([]corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/var/cache/vllm"}}, runtimeCacheEnv("/var/cache/vllm")...),
 		},
 		{
 			name:      "keeps the runtime's own value",
 			env:       []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}},
 			cachePath: v1alpha1.KernelCachePath{ContainerName: "main", ContainerPath: "/cache/vllm", OCIPath: "io.vllm.cache"},
-			wantEnv:   []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}},
+			wantEnv:   append([]corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}}, runtimeCacheEnv("/cache/vllm")...),
+		},
+		{
+			name:      "keeps the runtime's own CUDA cache",
+			env:       []corev1.EnvVar{{Name: "CUDA_CACHE_PATH", Value: "/elsewhere/nv"}},
+			cachePath: v1alpha1.KernelCachePath{ContainerName: "main", ContainerPath: "/var/cache/vllm", OCIPath: "io.vllm.cache"},
+			wantEnv: append([]corev1.EnvVar{{Name: "CUDA_CACHE_PATH", Value: "/elsewhere/nv"}, {Name: "VLLM_CACHE_ROOT", Value: "/var/cache/vllm"}},
+				runtimeCacheEnv("/var/cache/vllm")[1:]...),
 		},
 		{
 			name:      "leaves a Triton cache alone",
@@ -580,4 +589,27 @@ func TestDefaultCachePaths(t *testing.T) {
 			}, paths)
 		})
 	}
+}
+
+// The capture's identity comes from the Pod as it was admitted. The webhook may already have
+// pointed the runtime's caches into a cache that it mounted for another GPU model, and the Pods
+// that look for this capture's cache do not have those variables when they look.
+func TestPrepareCaptureTakesTheIdentityOfThePodAsAdmitted(t *testing.T) {
+	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example:5000"}}
+	admitted := captureTestPod()
+	pod := admitted.DeepCopy()
+	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, runtimeCacheEnv("/cache/vllm")...)
+	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).Build()}
+
+	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, admitted))
+	want := runtimeInfoConfig(admitted, &admitted.Spec.Containers[0], "hf://Qwen/Qwen3-0.6B")
+	require.Equal(t, want.RuntimeEnvHash, capturePlan(t, pod).RuntimeInfo.RuntimeEnvHash)
+	require.NotEqual(t, runtimeInfoConfig(pod, &pod.Spec.Containers[0], "hf://Qwen/Qwen3-0.6B").RuntimeEnvHash, want.RuntimeEnvHash,
+		"the variables would change the identity")
+	require.Equal(t, captureTestPod(), admitted, "the Pod as admitted stays as it was")
+
+	// A container that the admitted Pod lacks cannot have its identity.
+	renamed := captureTestPod()
+	renamed.Spec.Containers[0].Name = "other"
+	require.ErrorContains(t, mutator.prepareCapture(context.Background(), captureTestPod(), cfg, podGPUs{}, nil, renamed), "was not in the Pod as admitted")
 }

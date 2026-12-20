@@ -64,6 +64,7 @@ func TestFailedCaptureReopensForTheNextPod(t *testing.T) {
 	require.True(t, isReopenableCapture(failedTestCapture(kernelCacheCaptureReasonFailed)))
 	require.True(t, isReopenableCapture(failedTestCapture(kernelCacheCaptureReasonProducerGone)))
 	require.False(t, isReopenableCapture(failedTestCapture(kernelCacheCaptureReasonNoKernels)))
+	require.False(t, isReopenableCapture(failedTestCapture(kernelCacheCaptureReasonTooLarge)), "the next Pod's cache is as large")
 	manual := failedTestCapture(kernelCacheCaptureReasonFailed)
 	manual.Labels = nil
 	require.False(t, isReopenableCapture(manual))

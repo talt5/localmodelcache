@@ -240,10 +240,12 @@ func TestLeaderWorkerSetPodsCaptureForTheirPlace(t *testing.T) {
 			require.Equal(t, constants.KernelCacheTargetImage("registry.example:5000", "team", "qwen", lwsRevision+"-w1"), plan.TargetImage)
 			require.Equal(t, hash, plan.RuntimeInfo.LeaderRuntimeHash)
 
-			// The webhook never takes part in scheduling.
+			// The webhook never takes part in scheduling. Each node of the group captures the
+			// caches of its own runtime: the CUDA driver's, Triton's and FlashInfer's too.
 			for _, pod := range []*corev1.Pod{leader, worker} {
 				require.Empty(t, pod.Spec.NodeSelector)
 				require.Nil(t, pod.Spec.Affinity)
+				requireRuntimeCacheEnv(t, pod.Spec.Containers[0], "/cache/vllm")
 			}
 		})
 	}
@@ -278,11 +280,15 @@ func TestLeaderWorkerSetPodsMountTheCachesOfTheirPlace(t *testing.T) {
 	require.Empty(t, response.Warnings)
 	require.Equal(t, []string{"team/w0"}, constants.KernelCacheUsageRefs(leader.Annotations))
 	require.False(t, hasCapturePlan(leader))
+	requireRuntimeCacheEnv(t, leader.Spec.Containers[0], "/cache/vllm")
+	// The leader's runtime is what its workers record, as it was admitted.
+	require.Equal(t, leaderRuntimeHash(t, cluster.leader), recordedGroup(t, leader).LeaderRuntimeHash)
 	for index, want := range map[int32]string{1: "team/w1", 2: "team/w2"} {
 		worker, response := cluster.admit(t, cluster.worker(index, nativeWorkerCommand))
 		require.Empty(t, response.Warnings)
 		require.Equal(t, []string{want}, constants.KernelCacheUsageRefs(worker.Annotations), "worker %d", index)
 		require.False(t, hasCapturePlan(worker))
+		requireRuntimeCacheEnv(t, worker.Spec.Containers[0], "/cache/vllm")
 	}
 }
 
@@ -490,4 +496,12 @@ func TestWarningsOfOtherPodsAreNotEvents(t *testing.T) {
 	require.Len(t, response.Warnings, 1)
 	require.Contains(t, response.Warnings[0], "not owned by a Deployment or a LeaderWorkerSet")
 	require.Empty(t, recorder.events)
+}
+
+// requireRuntimeCacheEnv checks that the runtime keeps each of its caches in the cache path.
+func requireRuntimeCacheEnv(t *testing.T, container corev1.Container, root string) {
+	t.Helper()
+	for _, variable := range runtimeCacheEnv(root) {
+		require.Equal(t, variable.Value, containerEnvValue(container, variable.Name), variable.Name)
+	}
 }
