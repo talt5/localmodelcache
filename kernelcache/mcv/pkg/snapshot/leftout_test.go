@@ -52,8 +52,10 @@ func TestLeftOutSaysWhy(t *testing.T) {
 		"latest":                     {fs.ModeSymlink | 0o777, "symbolic link"},
 		"ipc.sock":                   {fs.ModeSocket | 0o600, "not a regular file"},
 		"null":                       {fs.ModeDevice | fs.ModeCharDevice | 0o600, "not a regular file"},
-		"paged_experts":              {fs.ModeDir | 0o700, ""},
-		"ple":                        {fs.ModeDir | 0o700, ""},
+		"paged_experts":              {fs.ModeDir | 0o700, "model data"},
+		"ple":                        {fs.ModeDir | 0o700, "model data"},
+		"model.safetensors":          {0o600, "model weights"},
+		"model.gguf":                 {0o600, "model weights"},
 		"deep_gemm":                  {fs.ModeDir | 0o700, ""},
 		"nv":                         {fs.ModeDir | 0o700, ""},
 	} {
@@ -70,35 +72,40 @@ func TestLeftOutSaysWhy(t *testing.T) {
 	}
 }
 
-// SGLang keeps data next to its kernels in SGLANG_CACHE_DIR, which the kernel cache points at the
-// sglang folder of the cache path. The data folders can take gigabytes, so the capture leaves them
-// out there, and nowhere else.
-func TestLeftOutSGLangData(t *testing.T) {
+// SGLang keeps data next to its kernels in SGLANG_CACHE_DIR: the experts that paged experts keep on
+// disk, the weights that the Run:ai model streamer downloads, and the tables of per-layer
+// embeddings. Each can take gigabytes, and SGLANG_CACHE_DIR can be any folder of the cache path, so
+// the capture leaves out folders of these names at any depth, and model weights anywhere.
+func TestLeftOutModelData(t *testing.T) {
 	for _, test := range []struct {
 		relative string
 		dir      bool
-		leftOut  bool
+		leftOut  string
 	}{
-		{relative: "sglang/paged_experts", dir: true, leftOut: true},
-		{relative: "sglang/model_streamer", dir: true, leftOut: true},
-		{relative: "sglang/ple", dir: true, leftOut: true},
-		{relative: "sglang/ple/", dir: true, leftOut: true},
-		// Other runtimes may use the names at the root of the cache.
-		{relative: "paged_experts", dir: true},
-		{relative: "ple", dir: true},
+		{relative: "sglang/paged_experts", dir: true, leftOut: "model data"},
+		{relative: "sglang/model_streamer", dir: true, leftOut: "model data"},
+		{relative: "sglang/ple", dir: true, leftOut: "model data"},
+		{relative: "sglang/ple/", dir: true, leftOut: "model data"},
+		{relative: "paged_experts", dir: true, leftOut: "model data"},
+		{relative: "cache/sglang-1.0/model_streamer", dir: true, leftOut: "model data"},
+		{relative: "sglang/deep_gemm/ple", dir: true, leftOut: "model data"},
+		{relative: "model_streamer/model-00001-of-00002.safetensors", leftOut: "model weights"},
+		{relative: "weights/Model.SafeTensors", leftOut: "model weights"},
+		{relative: "qwen3-0.6b-q4_k_m.gguf", leftOut: "model weights"},
+		{relative: "GGUF/model.GGUF", leftOut: "model weights"},
+		// The index of the weights is small.
+		{relative: "model.safetensors.index.json"},
 		// SGLang's kernels.
 		{relative: "sglang", dir: true},
 		{relative: "sglang/deep_gemm", dir: true},
 		{relative: "sglang/triton", dir: true},
 		{relative: "sglang/cute_aot", dir: true},
 		{relative: "sglang/rust_extensions", dir: true},
-		// The same names elsewhere are not SGLang's data.
-		{relative: "torch_compile_cache/ple", dir: true},
-		{relative: "other/sglang/ple", dir: true},
-		{relative: "sglang/deep_gemm/paged_experts", dir: true},
-		// Files are not folders of data.
+		{relative: "torch_compile_cache/simple", dir: true},
+		// Files of these names are not folders of data, and folders are not weights.
 		{relative: "sglang/ple"},
 		{relative: "paged_experts"},
+		{relative: "weights.safetensors", dir: true},
 	} {
 		t.Run(test.relative, func(t *testing.T) {
 			mode := fs.FileMode(0o600)
@@ -109,8 +116,8 @@ func TestLeftOutSGLangData(t *testing.T) {
 			entries, err := fs.ReadDir(fstest.MapFS{name: {Mode: mode}}, ".")
 			require.NoError(t, err)
 			reason := LeftOut(test.relative, entries[0])
-			if test.leftOut {
-				require.Contains(t, reason, "data of SGLang")
+			if test.leftOut != "" {
+				require.Contains(t, reason, test.leftOut)
 				return
 			}
 			require.Empty(t, reason)

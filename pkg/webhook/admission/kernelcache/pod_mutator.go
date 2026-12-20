@@ -164,6 +164,13 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 	if err := m.setLinkerUser(ctx, pod); err != nil {
 		return skipped(err)
 	}
+	// The mounts replaced the Pod's containers.
+	admittedIndex, index := findContainerIndex(asAdmitted.Spec.Containers, runtime.Name), findContainerIndex(pod.Spec.Containers, runtime.Name)
+	if admittedIndex >= 0 && index >= 0 {
+		if warning := envFromWarning(&asAdmitted.Spec.Containers[admittedIndex], &pod.Spec.Containers[index]); warning != "" {
+			warnings = append(warnings, warning)
+		}
+	}
 	logger.Info("KernelCache mutation completed", "pod", pod.Name, "namespace", req.Namespace)
 
 	patchedPod, err := json.Marshal(pod)

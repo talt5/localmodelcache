@@ -50,7 +50,10 @@ const (
 	// exitNoKernels reports a cache directory without a cache that mcv can pack. Capturing
 	// the same runtime again would find none either.
 	exitNoKernels = 5
-	version       = "1.0.0" // Application version
+	// exitTooLarge reports a cache directory that holds more to pack than --size-limit.
+	// Capturing the same runtime again would find as much.
+	exitTooLarge = 6
+	version      = "1.0.0" // Application version
 )
 
 func main() {
@@ -91,6 +94,7 @@ func buildRootCommand() *cobra.Command {
 	var timeout int
 	var ociPath string
 	var changedAfter string
+	var sizeLimit int64
 
 	cmd := &cobra.Command{
 		Use:   "mcv",
@@ -109,7 +113,7 @@ and performing hardware compatibility checks.`,
 				os.Exit(exitNormal)
 			}
 			config.SetOCIPath(ociPath)
-			handleRunCommand(imageName, cacheDirName, logLevel, builder, resultPath, snapshotPath, changedAfter, excludedDirectories, createFlag, extractFlag, snapshotFlag, deltaFromSnapshotFlag, baremetalFlag, noGPUFlag, checkCompatFlag, gpuInfoFlag, stubFlag, timeout)
+			handleRunCommand(imageName, cacheDirName, logLevel, builder, resultPath, snapshotPath, changedAfter, excludedDirectories, createFlag, extractFlag, snapshotFlag, deltaFromSnapshotFlag, baremetalFlag, noGPUFlag, checkCompatFlag, gpuInfoFlag, stubFlag, timeout, sizeLimit)
 		},
 	}
 
@@ -117,6 +121,7 @@ and performing hardware compatibility checks.`,
 	cmd.Flags().BoolVar(&versionFlag, "version", false, "Display the version of the application")
 	cmd.Flags().StringVar(&ociPath, "oci-path", "", "Image directory that --create packs the cache into (default: the directory of the detected cache type)")
 	cmd.Flags().StringVar(&changedAfter, "changed-after", "", "Create an image of what changed in the cache directory after this RFC 3339 time, such as the start of the runtime (requires --create --builder oci)")
+	cmd.Flags().Int64Var(&sizeLimit, "size-limit", 0, "Fail --create, before it pushes, when the image would hold more than this many bytes (requires --builder oci; 0 = no limit)")
 	return cmd
 }
 
@@ -152,7 +157,7 @@ func addFlags(cmd *cobra.Command, imageName, cacheDirName, logLevel, builder, re
 	cmd.MarkFlagsMutuallyExclusive("no-gpu", "check-compat")
 }
 
-func handleRunCommand(imageName, cacheDirName, logLevel, builder, resultPath, snapshotPath, changedAfter string, excludedDirectories []string, createFlag, extractFlag, snapshotFlag, deltaFromSnapshotFlag, baremetalFlag, noGPUFlag, checkCompatFlag, gpuInfoFlag, stubFlag bool, timeout int) {
+func handleRunCommand(imageName, cacheDirName, logLevel, builder, resultPath, snapshotPath, changedAfter string, excludedDirectories []string, createFlag, extractFlag, snapshotFlag, deltaFromSnapshotFlag, baremetalFlag, noGPUFlag, checkCompatFlag, gpuInfoFlag, stubFlag bool, timeout int, sizeLimit int64) {
 	// Validate flag combinations
 	if err := validateFlagCombinations(createFlag, extractFlag, snapshotFlag, gpuInfoFlag, checkCompatFlag, imageName, cacheDirName, stubFlag); err != nil {
 		logging.Error(err)
@@ -171,12 +176,16 @@ func handleRunCommand(imageName, cacheDirName, logLevel, builder, resultPath, sn
 		logging.Error(err)
 		os.Exit(exitSnapshotError)
 	}
+	if err := sizeLimitFlag(sizeLimit, createFlag, builder); err != nil {
+		logging.Error(err)
+		os.Exit(exitCreateError)
+	}
 
 	// Configure flags before any operations so --no-gpu works with --create
 	configureBoolFlags(baremetalFlag, noGPUFlag, stubFlag)
 
 	if createFlag {
-		runCreate(imageName, cacheDirName, builder, resultPath, snapshotPath, deltaFromSnapshotFlag, since)
+		runCreate(imageName, cacheDirName, builder, resultPath, snapshotPath, deltaFromSnapshotFlag, since, sizeLimit)
 		return
 	}
 	if snapshotFlag {
@@ -220,6 +229,21 @@ func validateDeltaFlag(deltaFromSnapshotFlag, createFlag bool, builder string) e
 	}
 	if builder != imgbuild.OCI {
 		return errors.New("--delta-from-snapshot requires --builder oci")
+	}
+	return nil
+}
+
+// sizeLimitFlag checks --size-limit, which only the OCI builder applies.
+func sizeLimitFlag(sizeLimit int64, createFlag bool, builder string) error {
+	switch {
+	case sizeLimit < 0:
+		return errors.New("--size-limit must not be negative")
+	case sizeLimit == 0:
+		return nil
+	case !createFlag:
+		return errors.New("--size-limit requires --create")
+	case builder != imgbuild.OCI:
+		return errors.New("--size-limit requires --builder oci")
 	}
 	return nil
 }
@@ -376,7 +400,7 @@ func configureBoolFlags(baremetalFlag, noGPUFlag, stub bool) {
 	}
 }
 
-func runCreate(imageName, cacheDir, builder, resultPath, snapshotPath string, deltaFromSnapshot bool, since time.Time) {
+func runCreate(imageName, cacheDir, builder, resultPath, snapshotPath string, deltaFromSnapshot bool, since time.Time, sizeLimit int64) {
 	// Chroot isolation is used in restricted container environments where creating
 	// a user namespace is not available.
 	if builder != imgbuild.OCI && !strings.EqualFold(os.Getenv("BUILDAH_ISOLATION"), "chroot") {
@@ -403,6 +427,9 @@ func runCreate(imageName, cacheDir, builder, resultPath, snapshotPath string, de
 
 	if err != nil {
 		exitWithFailure(resultPath, "Failed to create builder", err, exitCreateError)
+	}
+	if limited, ok := builderInstance.(imgbuild.SizeLimitedBuilder); ok {
+		limited.LimitSize(sizeLimit)
 	}
 	if deltaFromSnapshot {
 		deltaBuilder, ok := builderInstance.(imgbuild.DeltaImageBuilder)
@@ -443,7 +470,11 @@ func runCreate(imageName, cacheDir, builder, resultPath, snapshotPath string, de
 	}
 	result, err := resultBuilder.CreateImageWithResult(imageName, cacheDir)
 	if err != nil {
-		exitWithFailure(resultPath, "Failed to create the OCI image", err, exitCreateError)
+		exitCode := exitCreateError
+		if errors.Is(err, imgbuild.ErrTooLarge) {
+			exitCode = exitTooLarge
+		}
+		exitWithFailure(resultPath, "Failed to create the OCI image", err, exitCode)
 	}
 	if err := writeCreateResult(resultPath, result); err != nil {
 		logging.Errorf("Failed to write OCI create result: %v", err)
@@ -457,8 +488,11 @@ func runDeltaCreate(resultPath, action string, create func() (*imgbuild.CreateRe
 	result, err := create()
 	if err != nil {
 		exitCode := exitDeltaError
-		if errors.Is(err, imgbuild.ErrNoKernels) {
+		switch {
+		case errors.Is(err, imgbuild.ErrNoKernels):
 			exitCode = exitNoKernels
+		case errors.Is(err, imgbuild.ErrTooLarge):
+			exitCode = exitTooLarge
 		}
 		exitWithFailure(resultPath, action, err, exitCode)
 	}

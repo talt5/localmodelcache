@@ -805,29 +805,42 @@ func TestUserManagedUnchangedCaptureIsRetained(t *testing.T) {
 }
 
 func TestGeneratedFailedCaptureIsRetained(t *testing.T) {
-	deployment, configMap, capture := unchangedCaptureFixture()
-	capture.Status.RuntimeResult[runtimeResultStateKey] = runtimeResultFailedState
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, rbacv1.AddToScheme(scheme))
-	require.NoError(t, v1alpha1.AddToScheme(scheme))
-	require.NoError(t, appsv1.AddToScheme(scheme))
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(deployment, configMap, capture).
-		WithStatusSubresource(capture).
-		Build()
-	reconciler := &KernelCacheCaptureReconciler{Client: k8sClient, Reader: k8sClient}
+	for reason, want := range map[string]string{
+		"":                                  kernelCacheCaptureReasonFailed,
+		kernelCacheCaptureReasonFailed:      kernelCacheCaptureReasonFailed,
+		kernelCacheCaptureReasonNoKernels:   kernelCacheCaptureReasonNoKernels,
+		kernelCacheCaptureReasonTooLarge:    kernelCacheCaptureReasonTooLarge,
+		"SomethingTheControllerDoesNotKnow": kernelCacheCaptureReasonFailed,
+	} {
+		t.Run(reason, func(t *testing.T) {
+			deployment, configMap, capture := unchangedCaptureFixture()
+			capture.Status.RuntimeResult[runtimeResultStateKey] = runtimeResultFailedState
+			if reason != "" {
+				capture.Status.RuntimeResult[runtimeResultReasonKey] = reason
+			}
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			require.NoError(t, rbacv1.AddToScheme(scheme))
+			require.NoError(t, v1alpha1.AddToScheme(scheme))
+			require.NoError(t, appsv1.AddToScheme(scheme))
+			k8sClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(deployment, configMap, capture).
+				WithStatusSubresource(capture).
+				Build()
+			reconciler := &KernelCacheCaptureReconciler{Client: k8sClient, Reader: k8sClient}
 
-	_, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(deployment)})
-	require.NoError(t, err)
+			_, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(deployment)})
+			require.NoError(t, err)
 
-	updated := &v1alpha1.KernelCacheCapture{}
-	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), updated))
-	require.Equal(t, v1alpha1.KernelCacheCapturePhaseFailed, updated.Status.Phase)
-	condition := meta.FindStatusCondition(updated.Status.Conditions, kernelCacheCaptureReadyConditionType)
-	require.NotNil(t, condition)
-	require.Equal(t, kernelCacheCaptureReasonFailed, condition.Reason)
+			updated := &v1alpha1.KernelCacheCapture{}
+			require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), updated))
+			require.Equal(t, v1alpha1.KernelCacheCapturePhaseFailed, updated.Status.Phase)
+			condition := meta.FindStatusCondition(updated.Status.Conditions, kernelCacheCaptureReadyConditionType)
+			require.NotNil(t, condition)
+			require.Equal(t, want, condition.Reason)
+		})
+	}
 }
 
 func unchangedCaptureFixture() (*appsv1.Deployment, *corev1.ConfigMap, *v1alpha1.KernelCacheCapture) {

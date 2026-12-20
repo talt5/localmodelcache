@@ -54,14 +54,18 @@ once the runtime is ready, and it exits after the capture. See [Capture](kernel-
 
 **The kernel cache captures the runtime's other caches.** The webhook points the CUDA driver's,
 Triton's, Inductor's, FlashInfer's and SGLang's caches into the cache path, unless the runtime
-container sets them (see [Settings of the runtime](kernel-cache.md#settings-of-the-runtime)). These
-variables are not part of a cache's identity, so the caches captured before the upgrade keep loading
-and lack the new folders. To capture a workload's caches again, delete its `KernelCache`s and their
-`KernelCacheCapture`s; its next Pod on each GPU model captures. Keep a variable such as
-`CUDA_CACHE_PATH: /var/cache/vllm/nv` that you set under `env`, as the samples did: a variable that you
-set is part of the identity, so removing it makes each GPU model capture again. One of these
-variables that a runtime sets only through `envFrom` is now replaced by the webhook's: set it under
-`env` to keep it.
+container sets them (see [Settings of the runtime](kernel-cache.md#settings-of-the-runtime)). The
+caches that it moves are part of a cache's identity, so the caches captured before the upgrade do not
+fit: each workload's Pods start once without their cache, and the next Pod on each GPU model captures
+the new folders. Pods that started before the upgrade keep their caches. The samples no longer set
+`CUDA_CACHE_PATH: /var/cache/vllm/nv`: drop it from your workloads with the upgrade, since they capture
+once more anyway. One of these variables that a runtime sets only through `envFrom` is now replaced by
+the webhook's, with a warning: set it under `env` to keep it. For vLLM images before 0.11.1, set
+`FLASHINFER_WORKSPACE_BASE: /root`, or FlashInfer downloads its cubins again.
+
+**Captures hold at most 8Gi.** Set `kernelcache.captureSizeLimit` to change it, or to `0` for no
+limit. A larger cache fails its capture with `CacheTooLarge`. Captures also leave out model weights
+(`*.safetensors` and `*.gguf`) and SGLang's data folders wherever they are in the cache path.
 
 **LeaderWorkerSets can use the kernel cache.** See
 [Multi-node serving](kernel-cache.md#multi-node-serving-with-leaderworkerset). The controller's role

@@ -292,6 +292,15 @@ func TestPinCacheEnvironment(t *testing.T) {
 			ociPath:       tritonOCIPath,
 			containerPath: "/cache/triton",
 		},
+		{
+			// Without its FA3 kernels, SGLang needs files that its image keeps in its own cache folder.
+			name:          "leaves SGLang's cache alone when it turns its FA3 kernels off",
+			env:           []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "0"}},
+			ociPath:       defaultOCIPath,
+			containerPath: defaultVLLMCachePath,
+			want: append([]corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "0"}, {Name: vllmCacheRootEnv, Value: defaultVLLMCachePath}},
+				without(defaults(defaultVLLMCachePath), "SGLANG_CACHE_DIR")...),
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -329,7 +338,7 @@ func TestPinCacheEnvironmentLeavesTheseAlone(t *testing.T) {
 	names := make([]string, 0, len(runtimeCacheFolders)+1)
 	names = append(names, vllmCacheRootEnv)
 	for _, cache := range runtimeCacheFolders {
-		names = append(names, cache.env)
+		names = append(names, cache.Env)
 	}
 	require.ElementsMatch(t, names, slices.Collect(maps.Keys(set)))
 }
@@ -340,11 +349,50 @@ func TestRuntimeCacheFoldersAreApart(t *testing.T) {
 	vllmFolders := []string{"torch_compile_cache", "deep_gemm", "flashinfer_autotune_cache", "modelinfos", "assets", "xla_cache"}
 	seen := map[string]bool{}
 	for _, cache := range runtimeCacheFolders {
-		require.NotEmpty(t, cache.folder)
-		require.NotContains(t, cache.folder, "/", cache.env)
-		require.False(t, strings.HasPrefix(cache.folder, "."), cache.env)
-		require.NotContains(t, vllmFolders, cache.folder, cache.env)
-		require.False(t, seen[cache.folder], cache.folder)
-		seen[cache.folder] = true
+		require.NotEmpty(t, cache.Folder)
+		require.NotContains(t, cache.Folder, "/", cache.Env)
+		require.False(t, strings.HasPrefix(cache.Folder, "."), cache.Env)
+		require.NotContains(t, vllmFolders, cache.Folder, cache.Env)
+		require.False(t, seen[cache.Folder], cache.Folder)
+		seen[cache.Folder] = true
+	}
+}
+
+// SGLang reads its switches as true for true, 1, yes, y and on, and as false for false, 0, no, n and
+// off, in any case. The webhook moves SGLang's cache only while the FA3 kernels are surely on.
+func TestRuntimeCacheFoldersFollowSGLangFA3Kernels(t *testing.T) {
+	valueFrom := &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "runtime"}, Key: "fa3"}}
+	for _, test := range []struct {
+		name   string
+		env    []corev1.EnvVar
+		sglang bool
+	}{
+		{name: "not set", sglang: true},
+		{name: "true", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "true"}}, sglang: true},
+		{name: "1", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "1"}}, sglang: true},
+		{name: "YES", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "YES"}}, sglang: true},
+		{name: "y", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "y"}}, sglang: true},
+		{name: "On", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "On"}}, sglang: true},
+		{name: "False", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "False"}}},
+		{name: "0", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "0"}}},
+		{name: "no", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "no"}}},
+		{name: "n", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "n"}}},
+		{name: "OFF", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "OFF"}}},
+		// The webhook cannot read it.
+		{name: "from a ConfigMap", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", ValueFrom: valueFrom}}},
+		// Kubernetes uses the last of two variables of one name.
+		{name: "the last value counts", env: []corev1.EnvVar{
+			{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "0"}, {Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "1"},
+		}, sglang: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			folders := RuntimeCacheFolders(&corev1.Container{Env: test.env})
+			envs := make([]string, 0, len(folders))
+			for _, cache := range folders {
+				envs = append(envs, cache.Env)
+			}
+			require.Equal(t, test.sglang, slices.Contains(envs, "SGLANG_CACHE_DIR"), envs)
+			require.Contains(t, envs, "CUDA_CACHE_PATH")
+		})
 	}
 }

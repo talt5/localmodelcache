@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
@@ -42,10 +43,12 @@ const (
 	DefaultKernelCacheReconcileIntervalSeconds          int64 = 300
 	// DefaultKernelCacheRegistryTokenTTLSeconds is the default lifetime of a
 	// registry ServiceAccount token issued for KernelCache access.
-	DefaultKernelCacheRegistryTokenTTLSeconds   int64 = 600
-	DefaultKernelCacheAbandonedCapturePolicy          = "retain"
-	DefaultKernelCacheArtifactSecurityMode            = "cert"
-	DefaultKernelCacheArtifactSigningProfileRef       = "kernelcache-signer"
+	DefaultKernelCacheRegistryTokenTTLSeconds int64 = 600
+	DefaultKernelCacheAbandonedCapturePolicy        = "retain"
+	// DefaultKernelCacheCaptureSizeLimit is the most that a captured cache may hold by default.
+	DefaultKernelCacheCaptureSizeLimit          = "8Gi"
+	DefaultKernelCacheArtifactSecurityMode      = "cert"
+	DefaultKernelCacheArtifactSigningProfileRef = "kernelcache-signer"
 	// DefaultKernelCacheArtifactTrustBundle is in constants.SystemNamespace, like the signer.
 	DefaultKernelCacheArtifactTrustBundle   = "kernelcache-root-ca"
 	DefaultKernelCacheArtifactSubjectRegexp = "spiffe://localmodelcache/kernelcache-signer"
@@ -81,6 +84,10 @@ type KernelCacheConfig struct {
 	JobTTLSecondsAfterFinished *int32                                `json:"jobTTLSecondsAfterFinished,omitempty"`
 	ReconcileIntervalSeconds   *int64                                `json:"reconcileIntervalSeconds,omitempty"`
 	AbandonedCapturePolicy     string                                `json:"abandonedCapturePolicy,omitempty"`
+	// CaptureSizeLimit is the most that the image of a capture may hold, after the files that the
+	// capture leaves out, such as model weights. A larger cache fails its capture with
+	// CacheTooLarge, and the revision does not capture again. 0 means no limit.
+	CaptureSizeLimit *resource.Quantity `json:"captureSizeLimit,omitempty"`
 	// Registry configures the OCI registry used by capture and prefetch operations.
 	Registry KernelCacheRegistryConfig `json:"registry,omitempty"`
 	// ArtifactSecurity controls signing of completed capture artifacts.
@@ -224,9 +231,21 @@ func (c *KernelCacheArtifactSecurityConfig) ToSecurityConfig() kernelcachetypes.
 	}
 }
 
+// CaptureSizeLimitBytes returns the most that the image of a capture may hold, 0 for no limit.
+func (c *KernelCacheConfig) CaptureSizeLimitBytes() int64 {
+	if c.CaptureSizeLimit == nil {
+		return 0
+	}
+	return c.CaptureSizeLimit.Value()
+}
+
 // DeepCopy returns an independent configuration for one Pod admission.
 func (c *KernelCacheConfig) DeepCopy() *KernelCacheConfig {
 	out := *c
+	if c.CaptureSizeLimit != nil {
+		value := c.CaptureSizeLimit.DeepCopy()
+		out.CaptureSizeLimit = &value
+	}
 	out.CachePaths = append([]v1alpha1.KernelCachePath(nil), c.CachePaths...)
 	if c.JobTTLSecondsAfterFinished != nil {
 		value := *c.JobTTLSecondsAfterFinished
@@ -321,6 +340,13 @@ func NewKernelCacheConfig(configMap *corev1.ConfigMap) (*KernelCacheConfig, erro
 	}
 	if kernelCacheConfig.AbandonedCapturePolicy == "" {
 		kernelCacheConfig.AbandonedCapturePolicy = DefaultKernelCacheAbandonedCapturePolicy
+	}
+	if kernelCacheConfig.CaptureSizeLimit == nil {
+		value := resource.MustParse(DefaultKernelCacheCaptureSizeLimit)
+		kernelCacheConfig.CaptureSizeLimit = &value
+	}
+	if kernelCacheConfig.CaptureSizeLimit.Sign() < 0 {
+		return nil, fmt.Errorf("kernelcache.captureSizeLimit must not be negative, got %q", kernelCacheConfig.CaptureSizeLimit.String())
 	}
 	if kernelCacheConfig.AbandonedCapturePolicy != "retain" && kernelCacheConfig.AbandonedCapturePolicy != "delete" {
 		return nil, errors.New("kernelcache.abandonedCapturePolicy must be retain or delete")

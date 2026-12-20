@@ -101,17 +101,23 @@ the cache path, unless the runtime container sets the variable itself:
 | `TRITON_HOME` | `triton` | Triton's kernels and launchers that are compiled outside vLLM's models. |
 | `TORCHINDUCTOR_CACHE_DIR` | `inductor` | Inductor's cache, for runtimes that do not set their own, such as SGLang before 1.0 with `--enable-torch-compile`. vLLM on GPUs sets its own in its compiled models. |
 | `FLASHINFER_WORKSPACE_BASE` | `flashinfer` | FlashInfer's autotuning, which vLLM 0.35 runs at every start, and its JIT modules and the cubins that it downloads, for images without `flashinfer-jit-cache` and `flashinfer-cubin`. |
-| `SGLANG_CACHE_DIR` | `sglang` | SGLang 1.0's caches: DeepGEMM, CuTe, Triton and its other compiled kernels. The capture leaves out the data that SGLang keeps there too: `sglang/paged_experts`, `sglang/model_streamer` and `sglang/ple`. When you set `SGLANG_CACHE_DIR` to another folder of the cache path yourself, the capture takes them. |
+| `SGLANG_CACHE_DIR` | `sglang` | SGLang 1.0's caches: DeepGEMM, CuTe, Triton and its other compiled kernels. The capture leaves out the data that SGLang keeps there too: folders named `paged_experts`, `model_streamer` or `ple`, wherever they are in the cache path. The webhook does not set it when the container sets `SGLANG_USE_SGL_FA3_KERNEL` to anything but a true value (`true`, `1`, `yes`, `y` or `on`), since SGLang then needs the `kernels.lock` that its image keeps in its own cache folder. |
 
 In a test of vLLM 0.35.0 with Qwen3-14B FP8 on an RTX PRO 4500, a start from a cache with these
 folders was ready in 89 seconds, against 138 from a cache of `VLLM_CACHE_ROOT` alone: FlashInfer's
 autotuning took 0.5 seconds instead of 14, and capturing CUDA graphs 7 instead of 28.
 
+SGLang gains less. In a test of SGLang 1.0.0 with Qwen3-4B on an RTX PRO 4500, the cache held 103 MB,
+nearly all of it the CUDA driver's cache, and a start from it was no faster: capturing CUDA graphs
+took 38 to 48 seconds with it and 38 without it. To keep the CUDA driver's cache out of the images of
+such a runtime, set `CUDA_CACHE_PATH` to a folder outside the cache path, such as `/tmp/nv`.
+
 With the default cache path, the CUDA driver's cache is `/var/cache/vllm/nv`. A variable that the
 container sets, to any value, is kept, and that cache is captured only when it points into the cache path.
 A variable that the container sets only through `envFrom` is not seen: the webhook's value wins, as
-`env` does over `envFrom`, so set it under `env` to keep it. The webhook sets none of these for a
-cache path that you configure for Triton (`io.triton.cache`).
+`env` does over `envFrom`, so set it under `env` to keep it. The webhook warns when it sets variables
+in a container with `envFrom`, and names them. It sets none of these for a cache path that you
+configure for Triton (`io.triton.cache`).
 
 The webhook leaves some variables alone on purpose:
 
@@ -121,8 +127,13 @@ The webhook leaves some variables alone on purpose:
   compiles, instead of in their folders.
 - `XDG_CACHE_HOME` would bring the models that Hugging Face downloads into the cache.
 
-The variables that the webhook adds are not part of the cache's identity, so caches captured before
-keep loading. These runtimes need a setting of their own:
+vLLM images before 0.11.1 download FlashInfer's cubins into `~/.cache/flashinfer` when they are built.
+`FLASHINFER_WORKSPACE_BASE` hides them, and FlashInfer then downloads them again, which fails in an
+air-gapped cluster. Set `FLASHINFER_WORKSPACE_BASE: /root` in the runtime container of these images.
+Later images install the cubins with `flashinfer-cubin`, which the variable does not move.
+
+The caches that the webhook moves, and their folders, are part of the cache's identity: a cache
+captured before it moved one lacks it, and does not fit. These runtimes need a setting of their own:
 
 | Runtime | Variables | Without them |
 | --- | --- | --- |
@@ -221,6 +232,12 @@ $ kubectl get pod qwen-77885694c9-nws4r -o jsonpath='{.status.ephemeralContainer
 {"state":"Succeeded","imageReference":"registry.example/perf/kernel-cache-qwen@sha256:b237…","cacheSizeBytes":32734248,"completedAt":"2026-12-18T03:57:09.252057549Z"}
 ```
 
+The capture leaves out what is not kernels: Hugging Face's downloads, SGLang's data folders, model
+weights (`*.safetensors` and `*.gguf` files), symbolic links and special files. The image holds at
+most `kernelcache.captureSizeLimit` of the rest, 8Gi by default: the capture container stops copying
+a larger cache and fails with `CacheTooLarge`, so a runtime that writes its model into the cache path
+does not fill the node's disk or the registry. `0` means no limit.
+
 The capture container stays in the Pod's spec after it ended, as every ephemeral container does, and
 uses nothing then. It has no resources of its own: it uses what the runtime leaves of the Pod's CPU
 and memory, and counts against no `ResourceQuota` or `LimitRange`. It runs at the lowest CPU
@@ -237,6 +254,7 @@ time per output token were then at most 6% slower, also with the Pod at a limit 
 | `Unchanged`: the runtime wrote nothing new | The next Pod of the revision captures again. |
 | `Failed` with `CaptureFailed` | The next Pod of the revision captures again. |
 | `Failed` with `NoKernels`: nothing a cache can hold | The next Pods do not capture again. See [Settings of the runtime](#settings-of-the-runtime). |
+| `Failed` with `CacheTooLarge`: more than `kernelcache.captureSizeLimit` to pack | The next Pods do not capture again. Move what is not kernels out of the cache path, or raise the limit, then delete the `KernelCacheCapture`. |
 | `Failed` with `CaptureRefused`: Kubernetes refused the capture container | The next Pods do not capture again, since they would be refused alike. |
 
 Each Pod captures once: the next Pod is another replica that has not captured, or a new one.

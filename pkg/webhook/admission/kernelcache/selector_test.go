@@ -424,6 +424,8 @@ func requestedFactors(identity v1alpha1.KernelCacheIdentity) cacheidentity.Kerne
 		ModelURIHash:         identity.Factors[cacheidentity.ModelURIHashFactor],
 		CommandHash:          identity.Factors[cacheidentity.CommandHashFactor],
 		ArgsHash:             identity.Factors[cacheidentity.ArgsHashFactor],
+		RuntimeArgsHash:      identity.Factors[cacheidentity.RuntimeArgsHashFactor],
+		RuntimeEnvHash:       identity.Factors[cacheidentity.RuntimeEnvHashFactor],
 		RuntimeConfigFactors: runtimeConfigFactors(identity.Factors),
 	}
 }

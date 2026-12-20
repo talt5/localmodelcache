@@ -360,12 +360,13 @@ func TestCaptureControllerStartsTheCaptureContainerOfAReadyPod(t *testing.T) {
 	require.Equal(t, captureContainerName(session.ID), container.Name)
 	require.Equal(t, "example/mcv:test", container.Image)
 	require.Equal(t, captureconfig.CaptureConfig{
-		Version:      captureconfig.CurrentVersion,
-		CacheDir:     "/workspace/cache/0",
-		TargetImage:  capture.Spec.TargetImage,
-		Capture:      captureconfig.CaptureIdentity{Name: capture.Name, Namespace: "team", SessionID: session.ID},
-		CachePaths:   testPlan().CachePaths,
-		ChangedAfter: "2026-12-18T10:00:00Z",
+		Version:        captureconfig.CurrentVersion,
+		CacheDir:       "/workspace/cache/0",
+		TargetImage:    capture.Spec.TargetImage,
+		Capture:        captureconfig.CaptureIdentity{Name: capture.Name, Namespace: "team", SessionID: session.ID},
+		CachePaths:     testPlan().CachePaths,
+		ChangedAfter:   "2026-12-18T10:00:00Z",
+		SizeLimitBytes: 8 << 30,
 	}, config)
 	require.Contains(t, container.Env, corev1.EnvVar{Name: captureconfig.CaptureModeEnv, Value: "true"})
 	require.Contains(t, container.Env, corev1.EnvVar{Name: "GOMAXPROCS", Value: captureGOMAXPROCS})
@@ -379,6 +380,18 @@ func TestCaptureControllerStartsTheCaptureContainerOfAReadyPod(t *testing.T) {
 	require.Equal(t, captureCheckInterval, harness.reconcile(t, "pod").RequeueAfter)
 	again, _ := harness.captureContainer(t, "pod")
 	require.Equal(t, container, again, "a second run adds no container")
+}
+
+// The capture container packs at most kernelcache.captureSizeLimit; 0 means no limit.
+func TestCaptureControllerLimitsTheSizeOfTheCapture(t *testing.T) {
+	for limit, want := range map[string]int64{`"512Mi"`: 512 << 20, `"0"`: 0} {
+		t.Run(limit, func(t *testing.T) {
+			harness := newCaptureHarnessWithConfig(t, `{"enabled":true,"mcvImage":"example/mcv:test","artifactSecurity":{"mode":"none"},"captureSizeLimit":`+limit+`}`)
+			harness.reconcilePod(t, "pod", readyStatus(gpumodel.Decision{GPUModel: teslaT4, Identified: true}))
+			_, config := harness.captureContainer(t, "pod")
+			require.Equal(t, want, config.SizeLimitBytes)
+		})
+	}
 }
 
 // The capture starts once the runtime compiled its kernels, which vLLM does before it is ready.
@@ -760,6 +773,10 @@ func TestCaptureContainerResult(t *testing.T) {
 		{
 			name: "no kernels", statuses: terminated(corev1.ContainerStateTerminated{ExitCode: 1, Message: `{"state":"Failed","reason":"NoKernels","message":"no cache"}`}),
 			want: map[string]string{runtimeResultStateKey: runtimeResultFailedState, runtimeResultReasonKey: kernelCacheCaptureReasonNoKernels, runtimeResultMessageKey: "no cache"},
+		},
+		{
+			name: "too large", statuses: terminated(corev1.ContainerStateTerminated{ExitCode: 1, Message: `{"state":"Failed","reason":"CacheTooLarge","message":"9Gi"}`}),
+			want: map[string]string{runtimeResultStateKey: runtimeResultFailedState, runtimeResultReasonKey: kernelCacheCaptureReasonTooLarge, runtimeResultMessageKey: "9Gi"},
 		},
 		{
 			name: "out of memory", statuses: terminated(corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}),

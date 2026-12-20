@@ -39,7 +39,8 @@ func TestCaptureConfigRoundTrip(t *testing.T) {
 			ContainerPath: "/tmp/vllm",
 			OCIPath:       "io.vllm.cache",
 		}},
-		ChangedAfter: "2026-12-18T01:02:03Z",
+		ChangedAfter:   "2026-12-18T01:02:03Z",
+		SizeLimitBytes: 8 << 30,
 	}
 
 	value, err := MarshalCaptureConfig(want)

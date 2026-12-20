@@ -29,6 +29,8 @@ CREATE_RETRY_DELAY_SECONDS = 15
 COMMAND_TERMINATION_TIMEOUT_SECONDS = 10
 # mcv --create found files, but no cache that it can pack.
 MCV_EXIT_NO_KERNELS = 5
+# mcv --create found more than --size-limit to pack.
+MCV_EXIT_TOO_LARGE = 6
 # The most that a message in the status of the KernelCacheCapture holds.
 MAX_MESSAGE_LENGTH = 1024
 # The kubelet keeps at most 4096 bytes of a termination message.
@@ -207,13 +209,19 @@ def create_image(config, deadline):
     cache_paths = config.get("cachePaths") or [{}]
     if isinstance(cache_paths[0], dict) and cache_paths[0].get("ociPath"):
         arguments += ["--oci-path", cache_paths[0]["ociPath"]]
+    size_limit = config.get("sizeLimitBytes")
+    if isinstance(size_limit, int) and not isinstance(size_limit, bool) and size_limit > 0:
+        arguments += ["--size-limit", str(size_limit)]
     for attempt in range(1, CREATE_RETRY_ATTEMPTS + 1):
         try:
             run_mcv(arguments, deadline)
             return
         except subprocess.CalledProcessError as error:
             # A registry can be down for a moment.
-            if error.returncode == MCV_EXIT_NO_KERNELS or attempt == CREATE_RETRY_ATTEMPTS:
+            if (
+                error.returncode in (MCV_EXIT_NO_KERNELS, MCV_EXIT_TOO_LARGE)
+                or attempt == CREATE_RETRY_ATTEMPTS
+            ):
                 raise
             logger.warning(
                 "Creating or pushing the cache image failed; retrying (%s/%s): %s",
@@ -299,6 +307,11 @@ def capture():
         if error.returncode == MCV_EXIT_NO_KERNELS:
             return failure_result(
                 "NoKernels", f"nothing to capture under {runtime_path}: {mcv_failure(error)}"
+            )
+        if error.returncode == MCV_EXIT_TOO_LARGE:
+            return failure_result(
+                "CacheTooLarge",
+                f"the cache under {runtime_path} was not captured: {mcv_failure(error)}",
             )
         return failure_result(
             "CaptureFailed",

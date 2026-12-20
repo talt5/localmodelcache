@@ -83,6 +83,7 @@ const (
 	kernelCacheCaptureReasonUnchanged            = "CacheUnchanged"
 	kernelCacheCaptureReasonFailed               = kernelcacheutil.KernelCacheCaptureReasonFailed
 	kernelCacheCaptureReasonNoKernels            = kernelcacheutil.KernelCacheCaptureReasonNoKernels
+	kernelCacheCaptureReasonTooLarge             = kernelcacheutil.KernelCacheCaptureReasonTooLarge
 	kernelCacheCaptureReasonProducerGone         = kernelcacheutil.KernelCacheCaptureReasonProducerGone
 	kernelCacheCaptureReasonRetryingProducerGone = "RetryingProducerGone"
 	kernelCacheCaptureReasonRetryingFailure      = "RetryingAfterFailure"
@@ -516,7 +517,7 @@ func (r *KernelCacheCaptureReconciler) reconcileCurrentRuntimeResult(ctx context
 		desired.Phase = v1alpha1.KernelCacheCapturePhaseFailed
 		reason := kernelCacheCaptureReasonFailed
 		switch result := capture.Status.RuntimeResult[runtimeResultReasonKey]; result {
-		case kernelCacheCaptureReasonNoKernels, kernelcacheutil.KernelCacheCaptureReasonRefused:
+		case kernelCacheCaptureReasonNoKernels, kernelCacheCaptureReasonTooLarge, kernelcacheutil.KernelCacheCaptureReasonRefused:
 			reason = result
 		}
 		setCaptureCondition(desired, metav1.ConditionFalse, reason, runtimeMessage(capture.Status.RuntimeResult, "kernel cache capture failed"), capture.Generation)

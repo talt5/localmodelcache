@@ -19,7 +19,6 @@ package snapshot
 import (
 	"errors"
 	"io/fs"
-	"path"
 	"path/filepath"
 	"strings"
 
@@ -39,8 +38,10 @@ func LeftOut(relative string, entry fs.DirEntry) string {
 		return "an image layer cannot hold a name that starts with " + whiteoutPrefix
 	case entry.IsDir() && isDownload(entry.Name()):
 		return "it holds downloads of Hugging Face, not kernels"
-	case entry.IsDir() && isSGLangData(relative):
-		return "it holds data of SGLang, not kernels"
+	case entry.IsDir() && isModelData(entry.Name()):
+		return "it holds model data of SGLang, not kernels"
+	case !entry.IsDir() && isWeights(entry.Name()):
+		return "it holds model weights, not kernels"
 	case entry.Type()&fs.ModeSymlink != 0:
 		return "it is a symbolic link"
 	case !entry.IsDir() && !entry.Type().IsRegular():
@@ -56,24 +57,27 @@ func isDownload(directory string) bool {
 		strings.HasPrefix(directory, "datasets--") || strings.HasPrefix(directory, "spaces--")
 }
 
-// sglangData are the folders of SGLANG_CACHE_DIR that hold data rather than kernels: the experts
+// modelData are the folders of SGLANG_CACHE_DIR that hold data rather than kernels: the experts
 // that paged experts keep on disk, the weights that the Run:ai model streamer downloads, and the
 // file-backed tables of Qwen4's per-layer embeddings. Each can take gigabytes.
-var sglangData = []string{"paged_experts", "model_streamer", "ple"}
+var modelData = []string{"paged_experts", "model_streamer", "ple"}
 
-// isSGLangData recognizes the data folders of SGLang's cache in the sglang folder of the cache path,
-// where the kernel cache points SGLANG_CACHE_DIR. The same names elsewhere are not SGLang's.
-func isSGLangData(relative string) bool {
-	parent, name := path.Split(path.Clean(relative))
-	if parent != "sglang/" {
-		return false
-	}
-	for _, data := range sglangData {
-		if name == data {
+// isModelData recognizes the data folders of SGLang's cache by name, at any depth: SGLANG_CACHE_DIR
+// can be any folder of the cache path.
+func isModelData(directory string) bool {
+	for _, data := range modelData {
+		if directory == data {
 			return true
 		}
 	}
 	return false
+}
+
+// isWeights recognizes the files of model weights that runtimes download or convert, which a
+// runtime may write into its cache.
+func isWeights(file string) bool {
+	file = strings.ToLower(file)
+	return strings.HasSuffix(file, ".safetensors") || strings.HasSuffix(file, ".gguf")
 }
 
 // SkipDirectory leaves out a directory that the walk of a cache could not list, and returns the

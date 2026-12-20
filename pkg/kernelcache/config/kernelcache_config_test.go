@@ -64,7 +64,33 @@ func TestNewKernelCacheConfigDefaults(t *testing.T) {
 		g.Expect(*config.JobTTLSecondsAfterFinished).To(gomega.Equal(DefaultKernelCacheJobTTLSeconds))
 		g.Expect(config.ReconcileIntervalSeconds).ToNot(gomega.BeNil())
 		g.Expect(*config.ReconcileIntervalSeconds).To(gomega.Equal(DefaultKernelCacheReconcileIntervalSeconds))
+		g.Expect(config.CaptureSizeLimitBytes()).To(gomega.Equal(int64(8 << 30)))
 	}
+}
+
+// A capture may hold at most captureSizeLimit, a quantity; 0 means no limit.
+func TestNewKernelCacheConfigCaptureSizeLimit(t *testing.T) {
+	for config, want := range map[string]int64{
+		`{"captureSizeLimit":"500Mi"}`: 500 << 20,
+		`{"captureSizeLimit":"2G"}`:    2_000_000_000,
+		`{"captureSizeLimit":"0"}`:     0,
+		`{"captureSizeLimit":0}`:       0,
+		`{"captureSizeLimit":1024}`:    1024,
+	} {
+		t.Run(config, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			parsed, err := NewKernelCacheConfig(&corev1.ConfigMap{Data: map[string]string{KernelCacheConfigKeyName: config}})
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(parsed.CaptureSizeLimitBytes()).To(gomega.Equal(want))
+			copied := parsed.DeepCopy()
+			g.Expect(copied.CaptureSizeLimitBytes()).To(gomega.Equal(want))
+			if parsed.CaptureSizeLimit != nil {
+				g.Expect(copied.CaptureSizeLimit).NotTo(gomega.BeIdenticalTo(parsed.CaptureSizeLimit))
+			}
+		})
+	}
+	_, err := NewKernelCacheConfig(&corev1.ConfigMap{Data: map[string]string{KernelCacheConfigKeyName: `{"captureSizeLimit":"eight"}`}})
+	gomega.NewWithT(t).Expect(err).To(gomega.HaveOccurred())
 }
 
 func TestNewKernelCacheConfigAcceptsCertificateArtifactSecurity(t *testing.T) {
@@ -416,6 +442,11 @@ func TestNewKernelCacheConfigRejectsInvalidValues(t *testing.T) {
 			name:        "invalid registry image policy",
 			config:      `{"registry":{"imagePolicy":"keep"}}`,
 			expectedErr: `kernelcache.registry.imagePolicy must be delete or retain, got "keep"`,
+		},
+		{
+			name:        "negative capture size limit",
+			config:      `{"captureSizeLimit":"-1Gi"}`,
+			expectedErr: `kernelcache.captureSizeLimit must not be negative, got "-1Gi"`,
 		},
 	}
 

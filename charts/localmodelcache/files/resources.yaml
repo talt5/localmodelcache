@@ -676,6 +676,7 @@ data:
           "subjectRegexp": "spiffe://localmodelcache/kernelcache-signer"
         }
       },
+      "captureSizeLimit": "8Gi",
       "abandonedCapturePolicy": "retain",
       "jobTTLSecondsAfterFinished": 600,
       "reconcileIntervalSeconds": 300

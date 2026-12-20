@@ -17,6 +17,7 @@ limitations under the License.
 package identity
 
 import (
+	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -59,8 +60,7 @@ func TestRuntimeEnvHash(t *testing.T) {
 		pod := &corev1.Pod{Spec: corev1.PodSpec{SecurityContext: &corev1.PodSecurityContext{RunAsUser: user}}}
 		return RuntimeEnvHash(pod, &corev1.Container{Env: env})
 	}
-	require.Empty(t, hash(nil))
-	require.Empty(t, hash(nil, corev1.EnvVar{Name: "VLLM_CACHE_ROOT", Value: "/cache"}, corev1.EnvVar{Name: "HF_TOKEN", Value: "token"}),
+	require.Equal(t, hash(nil), hash(nil, corev1.EnvVar{Name: "VLLM_CACHE_ROOT", Value: "/cache"}, corev1.EnvVar{Name: "HF_TOKEN", Value: "token"}),
 		"the cache root and other programs' variables leave caches alone")
 
 	base := hash(nil, corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASHINFER"})
@@ -114,4 +114,34 @@ func TestFactorsSetToTheirDefaultsMatchUnsetOnes(t *testing.T) {
 	}})
 	require.Equal(t, ExtractRuntimeConfigFactors(&corev1.Container{}), explicit)
 	require.Equal(t, "2", ExtractRuntimeConfigFactors(&corev1.Container{Args: []string{"--tensor-parallel-size", "2"}})[TensorParallelSizeFactor])
+}
+
+// The caches that the webhook points into the cache path are part of what a cache holds, so they
+// count by their variable and folder. A cache captured before the webhook moved them does not fit.
+func TestRuntimeEnvHashCountsTheCachesThatTheWebhookMoves(t *testing.T) {
+	hash := func(env ...corev1.EnvVar) string {
+		return RuntimeEnvHash(&corev1.Pod{}, &corev1.Container{Env: env})
+	}
+	moved := hash()
+	require.NotEmpty(t, moved, "the webhook moves every cache of a container that sets none")
+	require.NotEqual(t, moved, hash(corev1.EnvVar{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "0"}))
+
+	// A container that places every cache itself counts only its own variables.
+	own := []corev1.EnvVar{
+		{Name: "CUDA_CACHE_PATH", Value: "/cache/nv"},
+		{Name: "TRITON_HOME", Value: "/cache/triton"},
+		{Name: "TORCHINDUCTOR_CACHE_DIR", Value: "/cache/inductor"},
+		{Name: "FLASHINFER_WORKSPACE_BASE", Value: "/cache/flashinfer"},
+		{Name: "SGLANG_CACHE_DIR", Value: "/cache/sglang"},
+	}
+	entries := make([]string, 0, len(own))
+	for _, variable := range own {
+		entries = append(entries, variable.Name+"="+variable.Value)
+	}
+	sort.Strings(entries)
+	require.Equal(t, HashStrings(entries), hash(own...))
+
+	// One that places one cache itself has the others moved.
+	require.NotEqual(t, moved, hash(own[0]))
+	require.NotEqual(t, hash(own...), hash(own[0]))
 }

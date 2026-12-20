@@ -54,6 +54,9 @@ type CaptureConfig struct {
 	// ChangedAfter is an RFC 3339 time before the runtime started: what changed in the cache
 	// folder after it is the runtime's.
 	ChangedAfter string `json:"changedAfter"`
+	// SizeLimitBytes is the most that the image may hold, after the files that the capture leaves
+	// out. A larger cache fails the capture with CacheTooLarge. 0 means no limit.
+	SizeLimitBytes int64 `json:"sizeLimitBytes,omitempty"`
 }
 
 // CaptureIdentity identifies a capture session.

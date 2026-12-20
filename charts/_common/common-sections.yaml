@@ -96,6 +96,8 @@ localmodelcache:
         trustBundle: ''
         trustBundleKey: ''
         subjectRegexp: 'spiffe://localmodelcache/kernelcache-signer'
+    # -- The most that the image of a capture may hold, after the files that the capture leaves out, such as model weights. A larger cache fails its capture with `CacheTooLarge`, and the revision does not capture again. `0` means no limit.
+    captureSizeLimit: '8Gi'
     abandonedCapturePolicy: 'retain'
     jobTTLSecondsAfterFinished: 600
     reconcileIntervalSeconds: 300

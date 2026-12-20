@@ -80,6 +80,9 @@ func prepareBuildContext(buildType, cacheDir string) (*buildContext, error) {
 // ErrNoKernels reports a cache directory that holds no vLLM, Triton or Habana cache.
 var ErrNoKernels = errors.New("no compiled kernels found")
 
+// ErrTooLarge reports a cache directory that holds more to pack than the size limit.
+var ErrTooLarge = errors.New("the cache is larger than the capture size limit")
+
 // noKernelsError explains a cache directory without a vLLM, Triton or Habana cache. A runtime
 // that compiled nothing there, such as vLLM's CPU build, leaves only metadata behind.
 func noKernelsError(cacheDir string) error {
