@@ -82,7 +82,9 @@ func newPodMutatorFixture() *podMutatorFixture {
 	return &podMutatorFixture{deployment: deployment, replicaSet: replicaSet, pod: pod}
 }
 
-func (f *podMutatorFixture) mutator(t *testing.T, kernelCacheJSON string) *PodMutator {
+// mutator admits the fixture's Pod with these kernel cache settings, in a cluster with the
+// fixture's Deployment and ReplicaSet and the objects given.
+func (f *podMutatorFixture) mutator(t *testing.T, kernelCacheJSON string, objects ...client.Object) *PodMutator {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -93,7 +95,7 @@ func (f *podMutatorFixture) mutator(t *testing.T, kernelCacheJSON string) *PodMu
 		Data:       map[string]string{kernelcacheconfig.KernelCacheConfigKeyName: kernelCacheJSON},
 	}
 	return &PodMutator{
-		Client:    fake.NewClientBuilder().WithScheme(scheme).WithObjects(f.deployment, f.replicaSet).Build(),
+		Client:    fake.NewClientBuilder().WithScheme(scheme).WithObjects(append([]client.Object{f.deployment, f.replicaSet}, objects...)...).Build(),
 		Clientset: k8sfake.NewSimpleClientset(configMap),
 		Decoder:   admission.NewDecoder(scheme),
 	}

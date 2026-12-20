@@ -406,12 +406,22 @@ func TestTerminalCaptureSkipsCaptureWithReadyWorkloadCache(t *testing.T) {
 // an upgrade that counts more of a runtime's settings, or when its KernelCache was deleted or is
 // being deleted. A cache that fits only is not ready yet, and the Pod is left alone.
 func TestCompleteCaptureIsPreparedAgainWhenItsCacheIsOutdated(t *testing.T) {
-	pod := captureTestPod()
-	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	newFixture := func() *podMutatorFixture {
+		fixture := newPodMutatorFixture()
+		fixture.pod.Annotations[constants.KernelCacheSidecarInjectionAnnotationKey] = "true"
+		fixture.pod.Spec.Containers[0].ReadinessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+			HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt(8000)},
+		}}
+		return fixture
+	}
+	identified := newFixture().pod
+	identified.Namespace = "team"
+	identified.Labels[constants.KernelCacheWorkloadLabelKey] = "vllm"
+	requested, err := identityForPod(identified, identified.Annotations[constants.KernelCacheModelURIAnnotationKey])
 	require.NoError(t, err)
 	before := requested.DeepCopy()
 	before.Footprints.CompatibilityFootprint = cacheidentity.HashStrings([]string{"before the upgrade"})
-	ref := &v1alpha1.NamespacedName{Namespace: "test", Name: "qwen-cache"}
+	ref := &v1alpha1.NamespacedName{Namespace: "team", Name: "vllm-cache"}
 	kernelCache := func(deleting bool) client.Object {
 		cache := &v1alpha1.KernelCache{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Namespace: ref.Namespace}}
 		if deleting {
@@ -437,11 +447,11 @@ func TestCompleteCaptureIsPreparedAgainWhenItsCacheIsOutdated(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			capture := &v1alpha1.KernelCacheCapture{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: "qwen-kcc-669889f77f", Namespace: "test",
+					Name: constants.KernelCacheCaptureRevisionName("vllm", "669889f77f", ""), Namespace: "team",
 					Labels: map[string]string{constants.KernelCacheCaptureGeneratedLabelKey: "true"},
 				},
 				Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
-					Kind: workload.KindDeployment, Name: "qwen",
+					Kind: workload.KindDeployment, Name: "vllm",
 				}},
 				Status: v1alpha1.KernelCacheCaptureStatus{
 					Phase:          v1alpha1.KernelCacheCapturePhaseComplete,
@@ -456,14 +466,15 @@ func TestCompleteCaptureIsPreparedAgainWhenItsCacheIsOutdated(t *testing.T) {
 			if test.kernelCache != nil {
 				objects = append(objects, test.kernelCache)
 			}
-			pod := captureTestPod()
-			mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).WithObjects(objects...).Build()}
-			cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
-			require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
-			require.Equal(t, test.want, hasCapturePlan(pod))
-			if !test.want {
-				require.Equal(t, captureTestPod().Spec, pod.Spec, "the Pod is left alone")
-			}
+			fixture := newFixture()
+			mutator := fixture.mutator(t, `{"enabled": true, "artifactSecurity": {"mode": "none"}, "registry": {"endpoint": "registry.example"}}`, objects...)
+
+			response := mutator.Handle(t.Context(), podCreateRequest(t, fixture.pod))
+
+			require.True(t, response.Allowed, response.Result)
+			require.Empty(t, response.Warnings)
+			// No cache fits the Pod, so it changes only when it captures.
+			require.Equal(t, test.want, patchesSpec(response))
 		})
 	}
 }
