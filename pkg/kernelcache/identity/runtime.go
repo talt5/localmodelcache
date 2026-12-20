@@ -85,9 +85,15 @@ var serveOnlyFlags = map[string]int{
 // looks for the caches.
 var runtimeEnvPrefixes = []string{"VLLM_", "SGLANG_", "TORCH_", "TORCHINDUCTOR_", "TRITON_", "CUDA_", "FLASHINFER_"}
 
-// runtimeEnvNames name the user: torch names some of its caches after the user, and the keys of
-// vLLM's compiled models differ between users.
-var runtimeEnvNames = map[string]bool{"USER": true, "LOGNAME": true, "HOME": true}
+// runtimeEnvNames name the user, since torch names some of its caches after the user and the keys
+// of vLLM's compiled models differ between users, and the variables of Hugging Face's offline
+// mode: with it, vLLM replaces a model ID such as Qwen/Qwen3-4B with the path of the model in
+// the Hugging Face cache, and that path is part of the keys of its compiled models.
+var runtimeEnvNames = map[string]bool{
+	"USER": true, "LOGNAME": true, "HOME": true,
+	"HF_HUB_OFFLINE": true, "TRANSFORMERS_OFFLINE": true,
+	"HF_HOME": true, "HF_HUB_CACHE": true, "HUGGINGFACE_HUB_CACHE": true, "XDG_CACHE_HOME": true,
+}
 
 // VLLM_CACHE_ROOT only moves the cache, and the webhook mounts the cache where it points.
 const vllmCacheRootEnv = "VLLM_CACHE_ROOT"

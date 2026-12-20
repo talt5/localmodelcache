@@ -127,6 +127,37 @@ jobs:
           fi
           exit $status
 
+  vllm-hash:
+    needs: versions
+    if: contains(needs.versions.outputs.runtimes, 'vllm')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Ask vLLM ${{ needs.versions.outputs.vllm }} which options change its hash
+        env:
+          VLLM: ${{ needs.versions.outputs.vllm }}
+        run: |
+          # vLLM and torch take about 9 GB: install them on the runner's larger disk.
+          sudo mkdir -p /mnt/vllm && sudo chown "$USER" /mnt/vllm
+          python3 -m venv /mnt/vllm/env
+          /mnt/vllm/env/bin/pip install -q --no-cache-dir "vllm==$VLLM"
+          # The runner has no NVIDIA driver: vLLM's CUDA extension loads against an empty one.
+          echo 'void stub(void){}' > "$RUNNER_TEMP/stub.c"
+          gcc -shared -fPIC -o "$RUNNER_TEMP/libcuda.so.1" "$RUNNER_TEMP/stub.c"
+          status=0
+          LD_LIBRARY_PATH="$RUNNER_TEMP" /mnt/vllm/env/bin/python -I hack/release-check/check-vllm-hash.py \
+            hack/release-check/tiny-qwen3 . > "$RUNNER_TEMP/hash.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/hash.txt"
+          {
+            echo "### vLLM $VLLM: options that the kernel cache ignores"
+            echo '```'
+            grep -vE '^(ok|absent) ' "$RUNNER_TEMP/hash.txt" || echo "none changes the hash"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
   gpu:
     needs: versions
     # Runs only once the repository variable GPU_RUNNER_LABEL names a GPU runner.

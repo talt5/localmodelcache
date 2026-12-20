@@ -85,6 +85,12 @@ when it was made without an NVIDIA GPU, on the [CPU model](#cpu-models).
   the runtime's default, such as `--tensor-parallel-size 1`.
 - Every `VLLM_*`, `TORCH_*`, `TORCHINDUCTOR_*`, `TRITON_*`, `CUDA_*`, `FLASHINFER_*` and
   `SGLANG_*` variable counts, and so do `USER`, `LOGNAME`, `HOME` and the user that the Pod sets.
+- So do the variables of Hugging Face's offline mode and cache: `HF_HUB_OFFLINE`,
+  `TRANSFORMERS_OFFLINE`, `HF_HOME`, `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE` and `XDG_CACHE_HOME`.
+  In offline mode vLLM replaces a model ID, such as `Qwen/Qwen3-4B`, with the model's path in the
+  Hugging Face cache, and keys its compiled models by that path.
+- The daily release check asks each new vLLM release whether it hashes any of the options that do not
+  count, and fails if it does (`hack/release-check/check-vllm-hash.py`).
 - The image must name a version tag or a digest. A Pod with a `latest` or untagged image is not
   captured, because no Pod could tell which image its cache was made with.
 

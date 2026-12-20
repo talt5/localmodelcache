@@ -52,6 +52,12 @@ once the runtime is ready, and it exits after the capture. See [Capture](kernel-
   kubectl delete validatingwebhookconfiguration kernelcachecapture.local.cache.ai
   ```
 
+**Hugging Face's offline mode is part of a cache's identity.** A runtime container that sets
+`HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, `HF_HOME`, `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE` or
+`XDG_CACHE_HOME` captures once more after the upgrade, since vLLM keys its compiled models by the
+model's path in offline mode. Other workloads keep their caches. See
+[the kernel cache](kernel-cache.md#opt-in-a-deployment).
+
 **LeaderWorkerSets can use the kernel cache.** See
 [Multi-node serving](kernel-cache.md#multi-node-serving-with-leaderworkerset). The controller's role
 gains `get` on StatefulSets and `get`, `list` and `watch` on LeaderWorkerSets. The caches of

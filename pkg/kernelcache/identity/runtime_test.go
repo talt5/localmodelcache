@@ -71,6 +71,10 @@ func TestRuntimeEnvHash(t *testing.T) {
 		"vLLM keys its compiled models by user")
 	require.NotEqual(t, base, hash(nil, corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASHINFER"},
 		corev1.EnvVar{Name: "VLLM_API_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{Key: "key"}}}))
+	for _, name := range []string{"HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "XDG_CACHE_HOME"} {
+		require.NotEqual(t, base, hash(nil, corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASHINFER"}, corev1.EnvVar{Name: name, Value: "1"}),
+			"%s decides the path that vLLM keys its compiled models by, in offline mode", name)
+	}
 }
 
 func TestNormalizeRuntimeImage(t *testing.T) {
