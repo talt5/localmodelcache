@@ -101,16 +101,18 @@ the cache path, unless the runtime container sets the variable itself:
 | `TRITON_HOME` | `triton` | Triton's kernels and launchers that are compiled outside vLLM's models. |
 | `TORCHINDUCTOR_CACHE_DIR` | `inductor` | Inductor's cache, for runtimes that do not set their own, such as SGLang before 1.0 with `--enable-torch-compile`. vLLM on GPUs sets its own in its compiled models. |
 | `FLASHINFER_WORKSPACE_BASE` | `flashinfer` | FlashInfer's autotuning, which vLLM 0.35 runs at every start, and its JIT modules and the cubins that it downloads, for images without `flashinfer-jit-cache` and `flashinfer-cubin`. |
-| `SGLANG_CACHE_DIR` | `sglang` | SGLang 1.0's caches: DeepGEMM, CuTe, Triton and its other compiled kernels. The capture leaves out the data that SGLang keeps there too: folders named `paged_experts`, `model_streamer` or `ple`, wherever they are in the cache path. The webhook does not set it when the container sets `SGLANG_USE_SGL_FA3_KERNEL` to anything but a true value (`true`, `1`, `yes`, `y` or `on`), since SGLang then needs the `kernels.lock` that its image keeps in its own cache folder. |
+| `SGLANG_CACHE_DIR` | `sglang` | SGLang 1.0's caches: DeepGEMM, CuTe, Triton and its other compiled kernels. The capture leaves out the data that SGLang keeps there too: folders named `paged_experts`, `model_streamer` or `ple`, wherever they are in the cache path. The webhook does not set it when the container sets `SGLANG_USE_SGL_FA3_KERNEL` to anything but a true value (`true`, `1`, `yes`, `y` or `on`), since SGLang then needs the `kernels.lock` that its image keeps in its own cache folder. Such a Pod gets no kernel cache: its capture fails with `NoKernels`, since SGLang's compiled kernels stay in that folder. |
 
 In a test of vLLM 0.35.0 with Qwen3-14B FP8 on an RTX PRO 4500, a start from a cache with these
 folders was ready in 89 seconds, against 138 from a cache of `VLLM_CACHE_ROOT` alone: FlashInfer's
 autotuning took 0.5 seconds instead of 14, and capturing CUDA graphs 7 instead of 28.
 
-SGLang gains less. In a test of SGLang 1.0.0 with Qwen3-4B on an RTX PRO 4500, the cache held 103 MB,
-nearly all of it the CUDA driver's cache, and a start from it was no faster: capturing CUDA graphs
-took 38 to 48 seconds with it and 38 without it. To keep the CUDA driver's cache out of the images of
-such a runtime, set `CUDA_CACHE_PATH` to a folder outside the cache path, such as `/tmp/nv`.
+SGLang gains less. In tests of SGLang 1.0.0 on an RTX PRO 4500, the cache held 103 MB with Qwen3-4B
+and 97 MB with Qwen3-14B FP8, nearly all of it the CUDA driver's cache, and a start from it was no
+faster. For Qwen3-4B, capturing CUDA graphs took 38 to 48 seconds with it and 38 without it; for
+Qwen3-14B FP8, 128 seconds with it and 118 to 120 without it. To keep the CUDA driver's cache out of
+the images of such a runtime, set `CUDA_CACHE_PATH` to a folder outside the cache path, such as
+`/tmp/nv`.
 
 With the default cache path, the CUDA driver's cache is `/var/cache/vllm/nv`. A variable that the
 container sets, to any value, is kept, and that cache is captured only when it points into the cache path.
