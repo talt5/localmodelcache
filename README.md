@@ -70,22 +70,24 @@ volumes:
 
 ## Compatibility
 
-For v0.6.0.
+For v0.7.0.
 
 | Dependency | Works with | Tested |
 | --- | --- | --- |
 | Kubernetes | 1.35 or later | 1.35 (kind and k3s) |
-| OpenShift | 4.22 or later | 5.0 (OpenShift Local), only the deletion of kernel cache images |
-| vLLM | Any version for the model cache, 0.23 or later for the kernel cache | 0.35.0 |
-| SGLang | Any version for the model cache, 1.0 or later for the kernel cache | No |
+| OpenShift | 4.22 or later | 5.0 (OpenShift Local, one node without a GPU): the kernel cache with a stand-in runtime under `restricted-v2` and `anyuid`, LeaderWorkerSets, and the upgrade from v0.6.0 |
+| vLLM | Any version for the model cache, 0.23 or later for the kernel cache | 0.35.0: one GPU, two GPUs with tensor, pipeline or data parallelism, and two nodes |
+| SGLang | Any version for the model cache, 1.0 or later for the kernel cache | 1.0.0, one GPU |
+| LeaderWorkerSet | Optional, v1.1.0 or later, for the kernel cache of multi-node groups. With Ray, the workers are cached only in groups of 2 nodes | v1.1.0, with vLLM's multi-node mode and with Ray 2.61.0 |
+| KAI Scheduler | Optional. The kernel cache adds no node selector, affinity or GPU request to Pods | v0.19.2, with GPU fractions |
 | cert-manager | 1.x, one that supports your Kubernetes version | v1.17.0, which is in the air-gapped bundle |
 | Helm | 3 or later | 4.2 |
 | Registry for kernel cache images | Any OCI registry. It must allow deletion, unless `imagePolicy` is `retain` | Distribution (`registry:2`), the integrated registry of OpenShift |
-| Nodes | amd64 or arm64, but amd64 only for the kernel cache and the air-gapped bundle | Both |
-| GPU for the kernel cache | NVIDIA, with a driver for the CUDA version of the runtime's image: 13.2 for vLLM 0.35.0, 13.0 for SGLang 1.0.0 | T4, L4 |
+| Nodes | amd64 or arm64, but amd64 only for the air-gapped bundle | Both, the kernel cache on arm64 only without a GPU |
+| GPU for the kernel cache | NVIDIA, with a driver for the CUDA version of the runtime's image: 13.2 for vLLM 0.35.0, 13.0 for SGLang 1.0.0 | T4, L4, RTX PRO 4500 (whole and split by MIG), RTX PRO 6000 |
 
-Also not tested: several GPUs for one Pod, AMD and Intel GPUs, KAI Scheduler, OpenShift with several
-nodes, Quay and Harbor.
+Also not tested: more than two GPUs for one Pod, groups of more than two nodes, AMD and Intel GPUs,
+OpenShift with a GPU or with several nodes, Quay and Harbor.
 
 ## Documentation
 
