@@ -52,6 +52,12 @@ once the runtime is ready, and it exits after the capture. See [Capture](kernel-
   kubectl delete validatingwebhookconfiguration kernelcachecapture.local.cache.ai
   ```
 
+**Deleting a namespace deletes the images of its caches.** Before, it could hang for ten minutes and
+leave them in the registry. **Action required** if your registry has a CA of its own: create the
+ConfigMap that `kernelcache.registry.caConfigMapRef` names in the controller's namespace too, since a
+namespace that is being deleted loses its own. Without it, the controller leaves the images, and its
+log names them. OpenShift's registry needs nothing. See [Turn it on](kernel-cache.md#turn-it-on).
+
 **The kernel cache captures the runtime's other caches.** The webhook points the CUDA driver's,
 Triton's, Inductor's, FlashInfer's and SGLang's caches into the cache path, unless the runtime
 container sets them (see [Settings of the runtime](kernel-cache.md#settings-of-the-runtime)). The
