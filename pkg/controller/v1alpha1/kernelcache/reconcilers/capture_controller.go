@@ -172,7 +172,14 @@ func (r *KernelCacheCaptureControllerReconciler) reconcileCapturePod(
 	if session := capture.Status.ActiveSession; session != nil && session.PodName == pod.Name && !isTerminalCapture(capture) {
 		return r.followCapture(ctx, pod, plan, capture, cfg)
 	}
-	if !mayCapture(capture, pod) {
+	outdated, wait, err := r.outdatedCapture(ctx, capture, pod, plan)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !mayCapture(capture, pod, outdated != "") {
+		if wait && !hasCaptureContainer(pod) {
+			return ctrl.Result{RequeueAfter: captureCheckInterval}, nil
+		}
 		return ctrl.Result{}, nil
 	}
 	worker := resolved.Group != nil && resolved.Group.WorkerIndex > 0
@@ -192,7 +199,10 @@ func (r *KernelCacheCaptureControllerReconciler) reconcileCapturePod(
 		// Another Pod captures. This one takes over if that capture fails.
 		return ctrl.Result{RequeueAfter: captureCheckInterval}, nil
 	}
-	claimed, err := claimCapture(ctx, r.Client, r.Reader, client.ObjectKeyFromObject(capture), pod)
+	claimed, err := claimCapture(ctx, r.Client, r.Reader, client.ObjectKeyFromObject(capture), pod, func(current *v1alpha1.KernelCacheCapture) (string, error) {
+		reason, _, err := r.outdatedCapture(ctx, current, pod, plan)
+		return reason, err
+	})
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -203,16 +213,59 @@ func (r *KernelCacheCaptureControllerReconciler) reconcileCapturePod(
 }
 
 // mayCapture reports whether the Pod may capture: it has not captured yet, and the capture has no
-// result yet, or its last session failed or found nothing new in another Pod. A Pod captures once,
-// so that the Pods of a revision whose captures fail or find nothing do not take turns.
-func mayCapture(capture *v1alpha1.KernelCacheCapture, pod *corev1.Pod) bool {
+// result yet, or its last session failed or found nothing new in another Pod, or its cache is
+// outdated. A Pod captures once, so that the Pods of a revision whose captures fail or find
+// nothing do not take turns.
+func mayCapture(capture *v1alpha1.KernelCacheCapture, pod *corev1.Pod, outdated bool) bool {
 	if hasCaptureContainer(pod) {
 		return false
 	}
-	if !isTerminalCapture(capture) {
+	if !isTerminalCapture(capture) || outdated {
 		return true
 	}
 	return isReopenableCapture(capture) && failedCapturePod(capture) != pod.Name
+}
+
+// outdatedCapture returns why the cache of a complete capture no longer serves the Pod, which
+// then captures it again, or nothing. Either its KernelCache was deleted, or the Pod's plan
+// captures a cache of another identity, such as after an upgrade that counts more of a runtime's
+// settings: the Pods of the revision look for that identity, and no cache has it. It reports wait
+// while the KernelCache is being deleted, since that deletes its image, which capturing again may
+// push anew.
+func (r *KernelCacheCaptureControllerReconciler) outdatedCapture(ctx context.Context, capture *v1alpha1.KernelCacheCapture, pod *corev1.Pod, plan captureconfig.Plan) (string, bool, error) {
+	artifact := capture.Status.Artifact
+	if capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] != "true" ||
+		capture.Status.Phase != v1alpha1.KernelCacheCapturePhaseComplete || artifact == nil || len(plan.CachePaths) == 0 {
+		return "", false, nil
+	}
+	if ref := capture.Status.KernelCacheRef; ref != nil {
+		kernelCache := &v1alpha1.KernelCache{}
+		err := r.Reader.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, kernelCache)
+		switch {
+		case apierrors.IsNotFound(err):
+			return fmt.Sprintf("KernelCache %s was deleted", ref.Name), false, nil
+		case err != nil:
+			return "", false, err
+		case kernelCache.DeletionTimestamp != nil:
+			return "", true, nil
+		}
+	}
+	if !planFits(capture, pod, plan) {
+		return fmt.Sprintf("the cache that Pod %s captured does not fit it", failedCapturePod(capture)), false, nil
+	}
+	return "", false, nil
+}
+
+// planFits reports whether a complete capture's artifact has the identity of the cache that a
+// Pod's plan captures. A Pod whose identity cannot be built captures nothing that another Pod could
+// find, so its plan fits any.
+func planFits(capture *v1alpha1.KernelCacheCapture, pod *corev1.Pod, plan captureconfig.Plan) bool {
+	container := findContainer(pod.Spec.Containers, plan.CachePaths[0].ContainerName)
+	if container == nil {
+		return true
+	}
+	identity, err := plan.RuntimeInfo.Identity(capture.Namespace, capture.Spec.SourceRef.Kind, capture.Spec.SourceRef.Name, container, capture.Spec.Group)
+	return err != nil || identity.Footprints == capture.Status.Artifact.Identity.Footprints
 }
 
 // followCapture starts the capture container of the Pod's session, keeps its registry token

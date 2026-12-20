@@ -130,7 +130,7 @@ func (r *KernelCacheReconciler) reconcileCaptureKernelCache(ctx context.Context,
 }
 
 // kernelCacheWasDeleted reports whether someone deleted the KernelCache that the capture made.
-// It stays deleted. Deleting the capture as well makes the next Pod of the revision capture again.
+// It is not created again: the next Pod of the revision that loads no cache captures again.
 func (r *KernelCacheReconciler) kernelCacheWasDeleted(ctx context.Context, capture *v1alpha1.KernelCacheCapture, key types.NamespacedName) (bool, error) {
 	ref := capture.Status.KernelCacheRef
 	if ref == nil || ref.Namespace != key.Namespace || ref.Name != key.Name {
@@ -146,7 +146,7 @@ func (r *KernelCacheReconciler) kernelCacheWasDeleted(ctx context.Context, captu
 	}
 	if r.Recorder != nil {
 		r.Recorder.Eventf(capture, nil, corev1.EventTypeNormal, "KernelCacheDeleted", "CreateKernelCache",
-			"KernelCache %s was deleted and is not created again; delete this capture as well to capture the revision again", key.Name)
+			"KernelCache %s was deleted and is not created again; the next Pod of the revision that loads no cache captures again", key.Name)
 	}
 	return true, nil
 }

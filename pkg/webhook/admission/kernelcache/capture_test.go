@@ -27,6 +27,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -398,6 +400,86 @@ func TestTerminalCaptureSkipsCaptureWithReadyWorkloadCache(t *testing.T) {
 	cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
 	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
 	require.False(t, hasCapturePlan(pod))
+}
+
+// A complete capture is captured again when its cache does not fit the Pod anymore, such as after
+// an upgrade that counts more of a runtime's settings, or when its KernelCache was deleted or is
+// being deleted. A cache that fits only is not ready yet, and the Pod is left alone.
+func TestCompleteCaptureIsPreparedAgainWhenItsCacheIsOutdated(t *testing.T) {
+	pod := captureTestPod()
+	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	require.NoError(t, err)
+	before := requested.DeepCopy()
+	before.Footprints.CompatibilityFootprint = cacheidentity.HashStrings([]string{"before the upgrade"})
+	ref := &v1alpha1.NamespacedName{Namespace: "test", Name: "qwen-cache"}
+	kernelCache := func(deleting bool) client.Object {
+		cache := &v1alpha1.KernelCache{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Namespace: ref.Namespace}}
+		if deleting {
+			cache.Finalizers = []string{"test/keep"}
+			cache.DeletionTimestamp = ptr.To(metav1.Now())
+		}
+		return cache
+	}
+	for name, test := range map[string]struct {
+		identity    v1alpha1.KernelCacheIdentity
+		ref         *v1alpha1.NamespacedName
+		kernelCache client.Object
+		manual      bool
+		want        bool
+	}{
+		"the cache fits":                   {identity: requested, ref: ref, kernelCache: kernelCache(false)},
+		"a capture that you made":          {identity: *before, ref: ref, kernelCache: kernelCache(false), manual: true},
+		"the cache has no KernelCache yet": {identity: requested},
+		"the cache does not fit":           {identity: *before, ref: ref, kernelCache: kernelCache(false), want: true},
+		"its KernelCache was deleted":      {identity: requested, ref: ref, want: true},
+		"its KernelCache is being deleted": {identity: requested, ref: ref, kernelCache: kernelCache(true), want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			capture := &v1alpha1.KernelCacheCapture{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "qwen-kcc-669889f77f", Namespace: "test",
+					Labels: map[string]string{constants.KernelCacheCaptureGeneratedLabelKey: "true"},
+				},
+				Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{
+					Kind: workload.KindDeployment, Name: "qwen",
+				}},
+				Status: v1alpha1.KernelCacheCaptureStatus{
+					Phase:          v1alpha1.KernelCacheCapturePhaseComplete,
+					Artifact:       &v1alpha1.KernelCacheArtifact{Identity: test.identity},
+					KernelCacheRef: test.ref,
+				},
+			}
+			if test.manual {
+				capture.Labels = nil
+			}
+			objects := []client.Object{capture}
+			if test.kernelCache != nil {
+				objects = append(objects, test.kernelCache)
+			}
+			pod := captureTestPod()
+			mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).WithObjects(objects...).Build()}
+			cfg := &kernelcacheconfig.KernelCacheConfig{MCVImage: "example/mcv:test", Registry: kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: "registry.example"}}
+			require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil))
+			require.Equal(t, test.want, hasCapturePlan(pod))
+			if !test.want {
+				require.Equal(t, captureTestPod().Spec, pod.Spec, "the Pod is left alone")
+			}
+		})
+	}
+}
+
+// The webhook and the controller compare a capture's artifact with the identity of the cache that
+// a Pod's plan captures, which must be the identity that the Pod looks for.
+func TestThePlanCapturesTheIdentityThatThePodLooksFor(t *testing.T) {
+	pod := captureTestPod()
+	pod.Spec.Containers[0].Args = []string{"--tensor-parallel-size", "2", "--max-loras", "4"}
+	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASHINFER"})
+	modelURI := pod.Annotations[constants.KernelCacheModelURIAnnotationKey]
+	requested, err := identityForPod(pod, modelURI)
+	require.NoError(t, err)
+	planned, err := runtimeInfoConfig(pod, &pod.Spec.Containers[0], modelURI).Identity(pod.Namespace, workload.KindDeployment, "qwen", &pod.Spec.Containers[0], nil)
+	require.NoError(t, err)
+	require.Equal(t, requested, planned)
 }
 
 func TestNonTerminalCaptureStillPreparesCapture(t *testing.T) {

@@ -34,6 +34,7 @@ jobs:
       vllm_previous: ${{ steps.pick.outputs.vllm_previous }}
       sglang: ${{ steps.pick.outputs.sglang }}
       runtimes: ${{ steps.matrix.outputs.runtimes }}
+      vllm_hash_passed: ${{ steps.vllm-hash-done.outputs.cache-hit }}
     steps:
       - name: Pick versions
         id: pick
@@ -70,6 +71,15 @@ jobs:
         with:
           path: .release-check-passed
           key: release-check-passed-vllm-${{ steps.pick.outputs.vllm }}
+          lookup-only: true
+
+      - name: Look for an earlier pass of the vLLM hash check
+        id: vllm-hash-done
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .release-check-passed
+          key: release-check-hash-passed-vllm-${{ steps.pick.outputs.vllm }}
           lookup-only: true
 
       - name: Look for an earlier pass of SGLang
@@ -129,7 +139,9 @@ jobs:
 
   vllm-hash:
     needs: versions
-    if: contains(needs.versions.outputs.runtimes, 'vllm')
+    # Its pass is its own: it installs 9 GB, and the GPU job that records the release's pass may
+    # not run at all.
+    if: needs.versions.outputs.vllm_hash_passed != 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
@@ -157,6 +169,17 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit $status
+
+      - name: Remember the pass
+        if: success() && github.event_name == 'schedule'
+        run: mkdir -p .release-check-passed && touch ".release-check-passed/vllm-hash-${{ needs.versions.outputs.vllm }}"
+
+      - name: Save the pass
+        if: success() && github.event_name == 'schedule'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .release-check-passed
+          key: release-check-hash-passed-vllm-${{ needs.versions.outputs.vllm }}
 
   gpu:
     needs: versions

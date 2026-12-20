@@ -1,0 +1,7 @@
+{
+  "backend": "tokenizers",
+  "eos_token": "<|im_end|>",
+  "model_max_length": 2048,
+  "pad_token": "<|endoftext|>",
+  "tokenizer_class": "TokenizersBackend"
+}

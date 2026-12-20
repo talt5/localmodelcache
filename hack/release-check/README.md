@@ -12,8 +12,10 @@ The workflow `.github/workflows/runtime-release-test.yml` runs it daily and on d
   models. Each option in `serveOnlyFlags` (`pkg/kernelcache/identity/runtime.go`) must leave vLLM's
   config hash as it is, and each factor's `Default` in `factors.go` must be vLLM's default; otherwise
   the kernel cache would mount caches that vLLM ignores. It builds the configuration as `vllm serve`
-  does, for `tiny-qwen3/`, so it needs vLLM installed but no GPU. `untested` marks an option whose
-  value vLLM checks against the model, such as `--reasoning-parser`. Runs on a normal runner.
+  does, for `tiny-qwen3/`, so it needs vLLM installed but no GPU. Its tokenizer has the
+  `<think>` tokens that `--reasoning-parser deepseek_r1` looks for. `untested` marks an option whose
+  value vLLM refuses for the model. The check fails when it finds no options or defaults in the
+  code. Runs on a normal runner, once for each vLLM release.
 - `run-runtime-test.sh RUNTIME VERSION`: the path a pod takes with the kernel cache.
   1. Snapshot the empty cache with `mcv --snapshot`.
   2. Cold start of the runtime's own image with a tiny dummy-weights model

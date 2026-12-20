@@ -22,9 +22,10 @@ pkg/kernelcache/identity/factors.go when they are set to their Default. Both are
 safe only while vLLM agrees. For each serve-only option that this vLLM has, it
 builds vLLM's configuration as `vllm serve` does, with the option set to a value
 other than its default, and compares vLLM's own config hash with the one built
-without it. For each factor with a Default, it compares that Default with vLLM's.
-It prints one line for each and exits 1 when an option changes the hash or a
-default differs.
+without it. For each factor with a Default, an option or an environment
+variable, it compares that Default with vLLM's. It prints one line for each and
+exits 1 when an option changes the hash or a default differs, and when it finds
+none of them in the code.
 
 It needs no GPU: without one it pretends to have an NVIDIA GPU of compute
 capability 12.0, which only decides defaults that depend on the GPU.
@@ -67,14 +68,45 @@ def repo_items(repo):
     block = re.search(
         r"var serveOnlyFlags = map\[string\]int\{(.*?)\n\}", runtime, re.S
     )
-    serve_only = re.findall(r'"(--[a-z0-9-]+)":\s*-?\d', block.group(1))
+    serve_only = (
+        re.findall(r'"(--[a-z0-9-]+)":\s*-?\d', block.group(1)) if block else []
+    )
     factors_go = (repo / "pkg/kernelcache/identity/factors.go").read_text()
     defaults = []
     for aliases, default in re.findall(
         r'OptionAliases:\s*\[\]string\{([^}]*)\}[^\n]*?Default:\s*"([^"]*)"', factors_go
     ):
         defaults.append((re.findall(r'"(--[a-z0-9-]+)"', aliases)[0], default))
-    return serve_only, defaults
+    env_defaults = re.findall(
+        r'EnvironmentName:\s*"([A-Z0-9_]+)"[^\n]*?Default:\s*"([^"]*)"', factors_go
+    )
+    # A check that finds nothing to ask passes whatever vLLM does: the code it reads moved.
+    for found, what in (
+        (serve_only, "serve-only options in runtime.go"),
+        (defaults, "option defaults in factors.go"),
+        (env_defaults, "environment defaults in factors.go"),
+    ):
+        if not found:
+            sys.exit(f"found no {what}: update repo_items to the code")
+    return serve_only, defaults, env_defaults
+
+
+def env_default(name):
+    """Returns vLLM's value of an environment variable that is not set, or MISSING."""
+    import vllm.envs
+
+    getter = vllm.envs.environment_variables.get(name)
+    if getter is None:
+        return MISSING
+    saved = os.environ.pop(name, None)
+    try:
+        return getter()
+    finally:
+        if saved is not None:
+            os.environ[name] = saved
+
+
+MISSING = object()
 
 
 def pretend_gpu():
@@ -185,7 +217,7 @@ def main():
     )
     cli.add_argument("repo", nargs="?", default=".")
     opts = cli.parse_args()
-    serve_only, defaults = repo_items(pathlib.Path(opts.repo))
+    serve_only, defaults, env_defaults = repo_items(pathlib.Path(opts.repo))
 
     os.environ.setdefault("VLLM_LOGGING_LEVEL", "ERROR")
     import vllm
@@ -232,7 +264,7 @@ def main():
             continue
         except Exception as error:
             # vLLM checks some values against the model, such as a reasoning parser's
-            # tokens, which the test model lacks.
+            # tokens: tiny-qwen3's tokenizer has those of deepseek_r1.
             report("untested", "serve-only option", flag, f"{error!r}"[:160])
             continue
         report(
@@ -245,6 +277,13 @@ def main():
             continue
         state = "ok" if same_default(ours, action.default) else "DIFFERENT"
         report(state, "factor default", flag, f"ours {ours!r}, vLLM {action.default!r}")
+    for name, ours in env_defaults:
+        theirs = env_default(name)
+        if theirs is MISSING:
+            report("absent", "factor default", name)
+            continue
+        state = "ok" if same_default(ours, theirs) else "DIFFERENT"
+        report(state, "factor default", name, f"ours {ours!r}, vLLM {theirs!r}")
     if problems:
         print(f"\n{len(problems)} problems: " + ", ".join(problems))
         return 1
