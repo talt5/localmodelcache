@@ -21,11 +21,11 @@ The cache identity leaves out the options in serveOnlyFlags
 pkg/kernelcache/identity/factors.go when they are set to their Default. Both are
 safe only while vLLM agrees. For each serve-only option that this vLLM has, it
 builds vLLM's configuration as `vllm serve` does, with the option set to a value
-other than its default, and compares vLLM's own config hash with the one built
-without it. For each factor with a Default, an option or an environment
-variable, it compares that Default with vLLM's. It prints one line for each and
-exits 1 when an option changes the hash or a default differs, and when it finds
-none of them in the code.
+other than its default, or to each of its choices, and compares vLLM's own config
+hash with the one built without it. For each factor with a Default, an option or
+an environment variable, it compares that Default with vLLM's. It prints one line
+for each and exits 1 when an option changes the hash or a default differs, and
+when it finds none of them in the code.
 
 It needs no GPU: without one it pretends to have an NVIDIA GPU of compute
 capability 12.0, which only decides defaults that depend on the GPU.
@@ -161,9 +161,12 @@ def serve_parser():
 def config_hash(parser, argv):
     from vllm.engine.arg_utils import AsyncEngineArgs
 
-    with contextlib.redirect_stderr(io.StringIO()):
+    # Argparse prints what it refuses, and vLLM logs while it builds the configuration, at
+    # the level of the --log-level it is given: none of it belongs in the report.
+    quiet = io.StringIO()
+    with contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
         args = parser.parse_args(argv)
-    config = AsyncEngineArgs.from_cli_args(args).create_engine_config()
+        config = AsyncEngineArgs.from_cli_args(args).create_engine_config()
     if hasattr(config, "compile_factors"):
         from vllm.config.utils import hash_factors
 
@@ -179,27 +182,52 @@ def option_actions(parser):
     return actions
 
 
-def value_for(flag, action):
-    """Returns the arguments that set the option to something other than its default."""
+def values_for(flag, action):
+    """Returns the arguments that set the option to each value to try other than its default."""
     if flag in VALUES:
-        return [flag] + VALUES[flag]
+        return [[flag] + VALUES[flag]]
     if action.nargs == 0:
         if action.default is True:
             negative = [o for o in action.option_strings if o.startswith("--no-")]
-            return negative[:1] or None
-        return [flag]
+            return [negative[:1]] if negative else []
+        return [[flag]]
     if action.choices:
-        for choice in action.choices:
-            if choice != action.default:
-                return [flag, str(choice)]
-        return None
+        # Each of them: one can resolve to the default, as --dtype bfloat16 does for a
+        # bfloat16 model, and hide another that changes the hash.
+        return [[flag, str(c)] for c in action.choices if c != action.default]
     if isinstance(action.default, bool):
-        return [flag, str(not action.default).lower()]
+        return [[flag, str(not action.default).lower()]]
     if isinstance(action.default, int) or action.type is int:
-        return [flag, str((action.default or 6) + 1)]
+        return [[flag, str((action.default or 6) + 1)]]
     if isinstance(action.default, float) or action.type is float:
-        return [flag, str((action.default or 1.0) / 2)]
-    return [flag, "lmc-check"]
+        return [[flag, str((action.default or 1.0) / 2)]]
+    return [[flag, "lmc-check"]]
+
+
+def probe(values, changes_hash):
+    """Tries an option with each of its values. Returns the state to report and its detail:
+    HASHED with the values that change the hash, REFUSED with those that vLLM refuses, ok
+    with those it hashes as the default, and untested when it can check none of them."""
+    hashed, refused, same, untested = [], [], [], []
+    for argv in values:
+        value = " ".join(argv[1:])
+        try:
+            (hashed if changes_hash(argv) else same).append(value)
+        except SystemExit:
+            # The option takes values of another kind now: give it one in VALUES.
+            refused.append(value)
+        except Exception as error:
+            # vLLM checks some values against the model, such as a reasoning parser's
+            # tokens: tiny-qwen3's tokenizer has those of deepseek_r1.
+            untested.append(f"{value}: {error!r}"[:160])
+    if hashed:
+        return "HASHED", ", ".join(hashed)
+    if refused:
+        return "REFUSED", "vLLM refused " + ", ".join(refused)
+    if same:
+        detail = ", ".join(same)
+        return "ok", detail + ("; untested " + "; ".join(untested) if untested else "")
+    return "untested", "; ".join(untested)
 
 
 def same_default(ours, theirs):
@@ -245,31 +273,16 @@ def main():
         if action is None:
             report("absent", "serve-only option", flag)
             continue
-        argv = value_for(flag, action)
-        if argv is None:
+        values = values_for(flag, action)
+        if not values:
             report(
                 "skipped", "serve-only option", flag, "no value other than its default"
             )
             continue
-        try:
-            changed = config_hash(parser, base + argv) != base_hash
-        except SystemExit:
-            # The option takes values of another kind now: give it one in VALUES.
-            report(
-                "REFUSED",
-                "serve-only option",
-                flag,
-                f"vLLM refused {' '.join(argv[1:])}",
-            )
-            continue
-        except Exception as error:
-            # vLLM checks some values against the model, such as a reasoning parser's
-            # tokens: tiny-qwen3's tokenizer has those of deepseek_r1.
-            report("untested", "serve-only option", flag, f"{error!r}"[:160])
-            continue
-        report(
-            "HASHED" if changed else "ok", "serve-only option", flag, " ".join(argv[1:])
+        state, detail = probe(
+            values, lambda argv: config_hash(parser, base + argv) != base_hash
         )
+        report(state, "serve-only option", flag, detail)
     for flag, ours in defaults:
         action = actions.get(flag)
         if action is None:
