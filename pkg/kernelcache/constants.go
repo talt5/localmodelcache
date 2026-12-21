@@ -35,6 +35,7 @@ const (
 	KernelCacheCaptureReasonRefused  = "CaptureRefused"
 	RegistryInsecureEnv              = "MCV_REGISTRY_INSECURE"
 	RuntimeResultSourcePodNameKey    = "sourcePodName"
+	RuntimeResultSourcePodUIDKey     = "sourcePodUID"
 	RuntimeResultCaptureSessionIDKey = "captureSessionID"
 )
 

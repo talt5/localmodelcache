@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"reflect"
 	"strconv"
 	"strings"
@@ -68,6 +69,7 @@ const (
 	runtimeResultCompletedAtKey                  = "completedAt"
 	runtimeResultCacheSizeBytesKey               = "cacheSizeBytes"
 	runtimeResultSourcePodNameKey                = kernelcacheutil.RuntimeResultSourcePodNameKey
+	runtimeResultSourcePodUIDKey                 = kernelcacheutil.RuntimeResultSourcePodUIDKey
 	runtimeResultCaptureSessionIDKey             = kernelcacheutil.RuntimeResultCaptureSessionIDKey
 	runtimeResultSucceededState                  = "Succeeded"
 	runtimeResultUnchangedState                  = "Unchanged"
@@ -301,7 +303,8 @@ func (r *KernelCacheCaptureReconciler) shouldDeleteGeneratedCapture(
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: capture.Namespace, Name: active.PodName}, pod); err != nil && !apierrors.IsNotFound(err) {
 		return false, err
 	}
-	if pod.Name != "" && pod.DeletionTimestamp == nil && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+	if pod.Name != "" && producedBy(capture, pod) && pod.DeletionTimestamp == nil &&
+		pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
 		return false, nil
 	}
 
@@ -497,6 +500,9 @@ func (r *KernelCacheCaptureReconciler) reconcileCurrentRuntimeResult(ctx context
 		setCaptureCondition(desired, metav1.ConditionFalse, kernelCacheCaptureReasonPushing, runtimeMessage(capture.Status.RuntimeResult, "cache image is being pushed"), capture.Generation)
 	case runtimeResultSucceededState:
 		err := r.completeCaptureStatus(ctx, desired, capture)
+		if isReadFailure(err) {
+			return err
+		}
 		if err != nil {
 			desired.Phase = v1alpha1.KernelCacheCapturePhaseFailed
 			reason := kernelCacheCaptureReasonInvalidResult
@@ -830,7 +836,7 @@ func (r *KernelCacheCaptureReconciler) capturePod(ctx context.Context, capture *
 		}
 		return nil, err
 	}
-	if pod.DeletionTimestamp != nil {
+	if pod.DeletionTimestamp != nil || replacesProducer(result, pod) {
 		return nil, nil
 	}
 	if workload.RecordedName(pod) != capture.Spec.SourceRef.Name {
@@ -856,6 +862,17 @@ func (r *KernelCacheCaptureReconciler) capturePod(ctx context.Context, capture *
 		return nil, errors.New("capture Pod ownership chain does not match sourceRef")
 	}
 	return pod, nil
+}
+
+// isReadFailure reports whether an error says that the API server could not be read, and nothing
+// about what was read. A missing object is an answer.
+func isReadFailure(err error) bool {
+	if err == nil || apierrors.IsNotFound(err) {
+		return false
+	}
+	var status apierrors.APIStatus
+	var network net.Error
+	return errors.As(err, &status) || errors.As(err, &network) || errors.Is(err, context.Canceled)
 }
 
 // revisionLabel returns the label that names the revision of a Pod of a workload of the kind.

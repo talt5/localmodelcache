@@ -434,6 +434,7 @@ func TestCaptureControllerRecordsTheResultOfTheCaptureContainer(t *testing.T) {
 		runtimeResultCachePathsKey:       string(cachePaths),
 		runtimeResultRuntimeInfoKey:      string(runtimeInfo),
 		runtimeResultSourcePodNameKey:    "pod",
+		runtimeResultSourcePodUIDKey:     "pod",
 		runtimeResultCaptureSessionIDKey: capture.Status.ActiveSession.ID,
 		runtimeResultStartedAtKey:        capture.Status.RuntimeResult[runtimeResultStartedAtKey],
 	}, result)

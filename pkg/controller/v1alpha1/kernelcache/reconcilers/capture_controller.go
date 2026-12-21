@@ -169,7 +169,7 @@ func (r *KernelCacheCaptureControllerReconciler) reconcileCapturePod(
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: captureName}, capture); err != nil {
 		return ctrl.Result{}, err
 	}
-	if session := capture.Status.ActiveSession; session != nil && session.PodName == pod.Name && !isTerminalCapture(capture) {
+	if capture.Status.ActiveSession != nil && producedBy(capture, pod) && !isTerminalCapture(capture) {
 		return r.followCapture(ctx, pod, plan, capture, cfg)
 	}
 	outdated, wait, err := r.outdatedCapture(ctx, capture, pod, plan)
@@ -223,7 +223,7 @@ func mayCapture(capture *v1alpha1.KernelCacheCapture, pod *corev1.Pod, outdated 
 	if !isTerminalCapture(capture) || outdated {
 		return true
 	}
-	return isReopenableCapture(capture) && failedCapturePod(capture) != pod.Name
+	return isReopenableCapture(capture) && !producedBy(capture, pod)
 }
 
 // outdatedCapture returns why the cache of a complete capture no longer serves the Pod, which
@@ -364,7 +364,7 @@ func (r *KernelCacheCaptureControllerReconciler) recordCaptureResult(ctx context
 			current.Status.RuntimeResult[runtimeResultStateKey] != runtimeResultCapturingState {
 			return nil
 		}
-		status, err := captureResultStatus(result, plan, active, current.Status.RuntimeResult[runtimeResultStartedAtKey])
+		status, err := captureResultStatus(result, plan, active, current.Status.RuntimeResult)
 		if err != nil {
 			return err
 		}
