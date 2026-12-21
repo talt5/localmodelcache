@@ -453,6 +453,44 @@ func TestCaptureControllerRecordsTheResultOfTheCaptureContainer(t *testing.T) {
 	require.Equal(t, completed.Status, harness.capture(t, capture.Name).Status)
 }
 
+// Policy engines such as Kyverno replace the tag of an image with its digest after the webhook saw
+// the Pod. The Pods that look for the cache still name the tag, so its identity must too, or none
+// would find it.
+func TestCaptureKeepsTheImageThatThePodWasAdmittedWith(t *testing.T) {
+	const admitted = "vllm/vllm-openai:v0.35.0"
+	image := "registry.example/team/cache@sha256:" + strings.Repeat("a", 64)
+	harness := newCaptureHarness(t)
+	addPod := func(name string) {
+		pod := harness.capturePod(t, name, readyStatus(gpumodel.Decision{GPUModel: teslaT4, Identified: true}))
+		plan := testPlan()
+		plan.RuntimeInfo.RuntimeImage = admitted
+		value, err := captureconfig.MarshalPlan(plan)
+		require.NoError(t, err)
+		pod.Spec.InitContainers[0].Env = []corev1.EnvVar{{Name: captureconfig.PlanEnv, Value: value}}
+		pod.Spec.Containers[0].Image = admitted + "@sha256:" + strings.Repeat("d", 64)
+		harness.addPod(t, pod)
+		harness.reconcile(t, name)
+	}
+	addPod("first")
+	harness.endCapture(t, "first", corev1.ContainerStateTerminated{Message: `{"state":"Succeeded","imageReference":"` + image + `"}`})
+	harness.reconcile(t, "first")
+	reconciler := &KernelCacheCaptureReconciler{Client: harness.Client, Reader: harness.Client}
+	_, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "team", Name: "model"}})
+	require.NoError(t, err)
+
+	capture := harness.capture(t, "model-kcc-669889f77f-tesla-t4")
+	require.Equal(t, v1alpha1.KernelCacheCapturePhaseComplete, capture.Status.Phase)
+	asAdmitted := harness.pod(t, "first").Spec.Containers[0]
+	asAdmitted.Image = admitted
+	want, err := testPlan().RuntimeInfo.Identity("team", capture.Spec.SourceRef.Kind, "model", &asAdmitted, nil)
+	require.NoError(t, err)
+	require.Equal(t, want, capture.Status.Artifact.Identity)
+
+	addPod("second")
+	container, _ := harness.captureContainer(t, "second")
+	require.Nil(t, container, "the cache fits the next Pod")
+}
+
 // A capture container whose image is in another repository than the capture's does not complete
 // the capture.
 func TestCaptureReconcilerRefusesAnImageOfAnotherRepository(t *testing.T) {

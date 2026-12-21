@@ -697,6 +697,7 @@ func TestPrepareCaptureTakesTheIdentityOfThePodAsAdmitted(t *testing.T) {
 	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, admitted))
 	want := runtimeInfoConfig(admitted, &admitted.Spec.Containers[0], "hf://Qwen/Qwen3-0.6B")
 	require.Equal(t, want.RuntimeEnvHash, capturePlan(t, pod).RuntimeInfo.RuntimeEnvHash)
+	require.Equal(t, admitted.Spec.Containers[0].Image, capturePlan(t, pod).RuntimeInfo.RuntimeImage)
 	require.NotEqual(t, runtimeInfoConfig(pod, &pod.Spec.Containers[0], "hf://Qwen/Qwen3-0.6B").RuntimeEnvHash, want.RuntimeEnvHash,
 		"the variables would change the identity")
 	require.Equal(t, captureTestPod(), admitted, "the Pod as admitted stays as it was")

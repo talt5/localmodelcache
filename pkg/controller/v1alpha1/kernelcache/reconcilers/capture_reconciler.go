@@ -91,6 +91,7 @@ const (
 	kernelCacheCaptureReasonRetryingProducerGone = "RetryingProducerGone"
 	kernelCacheCaptureReasonRetryingFailure      = "RetryingAfterFailure"
 	kernelCacheCaptureReasonInvalidResult        = "InvalidRuntimeResult"
+	runtimeInfoRuntimeImageKey                   = cacheidentity.RuntimeImageFactor
 	runtimeInfoCommandHashKey                    = cacheidentity.CommandHashFactor
 	runtimeInfoArgsHashKey                       = cacheidentity.ArgsHashFactor
 	runtimeInfoModelURIHashKey                   = cacheidentity.ModelURIHashFactor
@@ -797,6 +798,7 @@ func (r *KernelCacheCaptureReconciler) completeCaptureStatus(ctx context.Context
 		return errors.New("capture container image is required")
 	}
 	info := captureconfig.RuntimeInfo{
+		RuntimeImage:      runtimeInfo[runtimeInfoRuntimeImageKey],
 		ModelURIHash:      runtimeInfo[runtimeInfoModelURIHashKey],
 		CommandHash:       runtimeInfo[runtimeInfoCommandHashKey],
 		ArgsHash:          runtimeInfo[runtimeInfoArgsHashKey],

@@ -72,6 +72,9 @@ type CaptureIdentity struct {
 // RuntimeInfo identifies the runtime as the webhook saw it, and goes into the identity of the
 // captured cache.
 type RuntimeInfo struct {
+	// RuntimeImage is the runtime container's image. The running Pod can name another reference to
+	// it: policy engines such as Kyverno replace a tag with its digest after the webhook.
+	RuntimeImage string `json:"runtimeImage,omitempty"`
 	// CommandHash identifies the runtime container command.
 	CommandHash string `json:"commandHash,omitempty"`
 	// ArgsHash identifies the runtime container arguments.
