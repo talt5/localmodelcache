@@ -73,6 +73,11 @@ const (
 	failedVerificationRetryDelay = 10 * time.Minute
 )
 
+// storageErrorRetry brings back a KernelCache with the reason StorageError. Most of its causes are
+// outside of what the controller watches: a job namespace that is missing, a quota or a policy that
+// refuses its Jobs, or an API server that did not answer.
+var storageErrorRetry = ctrl.Result{RequeueAfter: time.Minute}
+
 func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	kernelCache := &v1alpha1.KernelCache{}
 	if err := r.Get(ctx, req.NamespacedName, kernelCache); err != nil {
@@ -157,19 +162,19 @@ func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	if err := r.checkNamespace(ctx, config.JobNamespace); err != nil {
-		return ctrl.Result{}, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, len(readyNodes.Items), reasonStorageError, err.Error(), mountType)
+		return storageErrorRetry, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, len(readyNodes.Items), reasonStorageError, err.Error(), mountType)
 	}
 	r.prefetchAuthorizationMutex.Lock()
 	prefetchAccessReady, err := r.reconcilePrefetchServiceAccountAccess(ctx, kernelCache, config)
 	r.prefetchAuthorizationMutex.Unlock()
 	if err != nil {
-		return ctrl.Result{}, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, len(readyNodes.Items), reasonStorageError, err.Error(), mountType)
+		return storageErrorRetry, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, len(readyNodes.Items), reasonStorageError, err.Error(), mountType)
 	}
 	if !prefetchAccessReady {
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	if err := r.ensureKernelCacheArtifactPrefetchJobs(ctx, kernelCache, nodeGroup, readyNodes, config); err != nil {
-		return ctrl.Result{}, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, len(readyNodes.Items), reasonStorageError, err.Error(), mountType)
+		return storageErrorRetry, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, len(readyNodes.Items), reasonStorageError, err.Error(), mountType)
 	}
 	needsRequeue, runtimeErr := r.ensureRuntimeImagePrefetchJobs(ctx, kernelCache, nodeGroup, readyNodes, config)
 	if runtimeErr != nil {
@@ -181,7 +186,7 @@ func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	aggregate, err := r.aggregateKernelCacheStatus(ctx, kernelCache, readyNodes)
 	if err != nil {
-		return ctrl.Result{}, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, len(readyNodes.Items), reasonStorageError, err.Error(), mountType)
+		return storageErrorRetry, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, len(readyNodes.Items), reasonStorageError, err.Error(), mountType)
 	}
 	if err := r.updateStatusWithCounts(ctx, kernelCache, aggregate.State, aggregate.NodeCount, aggregate.NodesReady, aggregate.NodesPreparing, aggregate.NodesError, aggregate.Reason, aggregate.Message, mountType); err != nil {
 		return ctrl.Result{}, err
