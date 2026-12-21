@@ -160,6 +160,7 @@ A `LocalModelNamespaceCache` with `pvcRef` reports in its `Ready` condition. The
 | LWS is installed after LocalModelCache | LeaderWorkerSets work. The controller watches them only once it restarts. Until then, when the last one in a namespace is deleted, it may keep the registry access it gave there. |
 | `local.cache.ai/kernelcache-sidecar-injection` is not `true` or `false` | The Pod starts without the kernel cache. |
 | A policy engine replaces the tag of the runtime's image with its digest after the webhook, as Kyverno's `verifyImages` does | The cache counts the image that the Pod was created with, so later Pods load it. |
+| A workload whose identity changed, such as by an upgrade, compiles the same files as before | The image is the same, and each identity has its own `KernelCache` for it. The registry keeps the image until the last of them is deleted. |
 | The Pod has a volume of its own at a parent of the cache path, such as `/var/cache` | The Pod starts without the kernel cache. |
 | The registry of the cache does not answer | The Pod starts without the kernel cache: the node would have to reach the registry before the Pod starts. Right after a node reboots, Pods skip it until the registry answers. |
 | The runtime compiles nothing into the cache path | The capture fails with `no compiled kernels found`. |

@@ -121,6 +121,9 @@ func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if !config.Enabled {
 		return ctrl.Result{}, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStatePending, 0, reasonFeatureDisabled, "kernel cache is disabled in "+constants.LocalModelConfigMapName, mountType)
 	}
+	if err := r.reconcileCaptureKernelCacheRef(ctx, kernelCache); err != nil {
+		return ctrl.Result{}, err
+	}
 	verification, err := r.reconcileArtifactVerification(ctx, kernelCache, config)
 	if err != nil {
 		return ctrl.Result{}, err

@@ -462,6 +462,48 @@ func requireRecordedEvent(t *testing.T, events <-chan string) string {
 	}
 }
 
+// A runtime that compiles the same files again gives the same image. When the identity changed since,
+// such as by an upgrade, the capture gets a KernelCache of its own next to the one that has the image.
+func TestSameImageForAnotherIdentityGetsItsOwnKernelCache(t *testing.T) {
+	reconciler, k8sClient, capture, request := newCaptureNodeGroupHarness(t, "", "gpu", "", []v1alpha1.KernelCacheNodeGroup{
+		{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}, Spec: v1alpha1.KernelCacheNodeGroupSpec{NodeSelector: map[string]string{"role": "gpu"}}},
+	}, nil)
+	reconcile := func() {
+		t.Helper()
+		_, err := reconciler.Reconcile(t.Context(), request)
+		require.NoError(t, err)
+	}
+	reconcile()
+	earlier := &v1alpha1.KernelCache{}
+	require.NoError(t, k8sClient.Get(t.Context(), request.NamespacedName, earlier))
+
+	// The next Pod captures again.
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), capture))
+	capture.Status.KernelCacheRef = nil
+	capture.Status.Artifact.Identity.Footprints.CompatibilityFootprint = "sha256:" + strings.Repeat("b", 64)
+	require.NoError(t, k8sClient.Status().Update(t.Context(), capture))
+	require.Equal(t, []ctrl.Request{request}, reconciler.enqueueKCForCompletedKCC(t.Context(), capture))
+	reconcile()
+	reconcile()
+
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), capture))
+	require.NotNil(t, capture.Status.KernelCacheRef)
+	require.NotEqual(t, earlier.Name, capture.Status.KernelCacheRef.Name)
+	own := &v1alpha1.KernelCache{}
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: capture.Status.KernelCacheRef.Name}, own))
+	require.Equal(t, *capture.Status.Artifact, own.Spec.Artifact)
+
+	// Deleting either brings neither back.
+	for _, kernelCache := range []*v1alpha1.KernelCache{earlier, own} {
+		require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(kernelCache), kernelCache))
+		kernelCache.Finalizers = nil
+		require.NoError(t, k8sClient.Update(t.Context(), kernelCache))
+		require.NoError(t, k8sClient.Delete(t.Context(), kernelCache))
+		require.NoError(t, reconciler.reconcileCaptureKernelCache(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(kernelCache)}))
+		require.True(t, apierrors.IsNotFound(k8sClient.Get(t.Context(), client.ObjectKeyFromObject(kernelCache), kernelCache)))
+	}
+}
+
 func newCaptureNodeGroupHarness(
 	t *testing.T,
 	nodeName string,
@@ -515,7 +557,7 @@ func newCaptureNodeGroupHarness(
 	for index := range groups {
 		objects = append(objects, &groups[index])
 	}
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(capture).Build()
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(capture, &v1alpha1.KernelCache{}).Build()
 	reconciler := &KernelCacheReconciler{Client: k8sClient, Reader: k8sClient}
 	request := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: capture.Namespace, Name: generatedKernelCacheName(capture.Name, image)}}
 	return reconciler, k8sClient, capture, request

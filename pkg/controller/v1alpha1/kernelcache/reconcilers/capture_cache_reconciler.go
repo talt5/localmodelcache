@@ -19,6 +19,7 @@ package reconcilers
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -67,6 +68,10 @@ func (r *KernelCacheReconciler) reconcileCaptureKernelCache(ctx context.Context,
 	capture, err := r.findCompletedCapture(ctx, req.NamespacedName)
 	if err != nil || capture == nil {
 		return err
+	}
+	if ref := capture.Status.KernelCacheRef; ref != nil && ref.Name != req.Name {
+		// The capture has its KernelCache, under the other of its names.
+		return nil
 	}
 
 	mountType, err := captureMountType(config)
@@ -162,7 +167,7 @@ func (r *KernelCacheReconciler) findCompletedCapture(ctx context.Context, key ty
 		if !isCaptureComplete(capture) {
 			continue
 		}
-		if generatedKernelCacheName(capture.Name, capture.Status.Artifact.ImageReference) == key.Name {
+		if generatedKernelCacheName(capture.Name, capture.Status.Artifact.ImageReference) == key.Name || artifactKernelCacheName(capture) == key.Name {
 			return capture, nil
 		}
 	}
@@ -211,6 +216,15 @@ func generatedKernelCacheName(captureName, imageReference string) string {
 	}
 	sum := sha256.Sum256([]byte(imageReference))
 	return fmt.Sprintf("%s-%x", strings.TrimRight(prefix, "-."), sum[:12])
+}
+
+// artifactKernelCacheName returns the name of a capture's KernelCache when the usual one is taken: a
+// runtime that compiles the same files again gives the same image, also for another identity, such
+// as after an upgrade, and the artifact of the KernelCache that has the image cannot change.
+func artifactKernelCacheName(capture *v1alpha1.KernelCacheCapture) string {
+	// Marshalling an artifact cannot fail, and sorts its factors.
+	artifact, _ := json.Marshal(capture.Status.Artifact)
+	return generatedKernelCacheName(capture.Name, string(artifact))
 }
 
 func (r *KernelCacheReconciler) captureNodeGroup(
@@ -294,10 +308,15 @@ func captureMountType(config *kernelcacheconfig.KernelCacheConfig) (v1alpha1.Ker
 	}
 }
 
+// reconcileCaptureKernelCacheRef links the capture that made a KernelCache to it. When a later
+// capture gave the same image for another identity, it creates that one's KernelCache.
 func (r *KernelCacheReconciler) reconcileCaptureKernelCacheRef(ctx context.Context, kernelCache *v1alpha1.KernelCache) error {
 	capture, err := r.findCompletedCapture(ctx, client.ObjectKeyFromObject(kernelCache))
-	if err != nil || capture == nil {
+	if err != nil || capture == nil || capture.Status.KernelCacheRef != nil {
 		return err
+	}
+	if !reflect.DeepEqual(*capture.Status.Artifact, kernelCache.Spec.Artifact) {
+		return r.reconcileCaptureKernelCache(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: capture.Namespace, Name: artifactKernelCacheName(capture)}})
 	}
 	return r.setCaptureKernelCacheRef(ctx, capture, kernelCache)
 }
