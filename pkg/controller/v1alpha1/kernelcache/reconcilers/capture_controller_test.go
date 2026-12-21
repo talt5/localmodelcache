@@ -997,6 +997,43 @@ func TestCaptureControllerRemovesTokenRequesterBinding(t *testing.T) {
 	}
 }
 
+// The webhook takes the opt-in annotations in any case, so the controller must too: it would else
+// take away the registry access that the captures of these workloads need.
+func TestCaptureControllerReadsTheOptInInAnyCase(t *testing.T) {
+	for name, test := range map[string]struct {
+		supported, capture string
+		needsAccess        bool
+	}{
+		"opted in":             {supported: "True", needsAccess: true},
+		"capture turned on":    {supported: "TRUE", capture: "True", needsAccess: true},
+		"capture turned off":   {supported: "true", capture: "False"},
+		"opted out":            {supported: "False"},
+		"not a value it knows": {supported: "yes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service := optedInDeployment("service", "team")
+			service.Spec.Template.Annotations[constants.KernelCacheSupportedAnnotationKey] = test.supported
+			if test.capture != "" {
+				service.Spec.Template.Annotations[constants.KernelCacheSidecarInjectionAnnotationKey] = test.capture
+			}
+			binding := &rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: registryauth.TokenRequesterRole, Namespace: "team",
+					Labels: map[string]string{registryauth.TokenRequesterManagedLabel: "true"},
+				},
+				RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: registryauth.TokenRequesterRole},
+			}
+			harness := newCaptureHarnessWithConfig(t, `{"enabled":true,"defaultSidecarInjection":true,"registry":{"endpoint":"registry.example",`+
+				`"auth":{"type":"serviceAccountToken","pushRoleRef":{"kind":"ClusterRole","name":"pusher"},"pullRoleRef":{"kind":"ClusterRole","name":"puller"}}}}`, binding, service)
+			_, err := harness.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(service)})
+			require.NoError(t, err)
+			err = harness.Get(t.Context(), client.ObjectKeyFromObject(binding), binding)
+			require.Equal(t, test.needsAccess, err == nil, "binding: %v", err)
+			require.Equal(t, test.supported != "False" && test.supported != "yes", kernelCacheDeployment(service))
+		})
+	}
+}
+
 func TestTokenRequesterBindingRequestsEnqueueWorkloadsInNamespace(t *testing.T) {
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
