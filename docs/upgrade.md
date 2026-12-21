@@ -1,5 +1,20 @@
 # Upgrade
 
+## From v0.7.0 to v0.7.1
+
+The CRDs do not change.
+
+**S3 and Azure sources take only their own folder.** `s3://bucket/models/llama` also downloaded
+`models/llama-instruct`, and every other name that starts with the same text, into the model's folder.
+Now it takes the object of that name or the folder, as `gs://` sources do. A source that relies on
+the start of a name, such as `s3://bucket/models/llama-`, finds no model: name the folder. The models
+that are on the nodes stay as they are. To drop the extra files, delete the cache and create it again.
+
+**A policy that pins image digests costs one more capture.** Where a policy engine replaces the tag of
+the runtime's image with its digest after LocalModelCache admits the Pod, as Kyverno's `verifyImages`
+does by default, captured caches never loaded. They now do, once captured again: delete the
+`KernelCache`s of these workloads after the upgrade, and the next Pod of each captures.
+
 ## From v0.6 to v0.7
 
 Upgrade the CRD chart first, then `localmodelcache`.
