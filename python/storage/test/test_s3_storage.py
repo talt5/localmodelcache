@@ -404,6 +404,34 @@ def test_target_startswith_parent_folder_name(mock_storage):
     mock_boto3_bucket.objects.filter.assert_called_with(Prefix="test/artifacts/model")
 
 
+@pytest.mark.parametrize("path", ["models/llama", "models/llama/"])
+@mock.patch("boto3.resource")
+def test_leaves_out_folders_with_a_longer_name(mock_storage, path):
+    # given
+    names = [
+        "models/llama/config.json",
+        "models/llama/weights/model.safetensors",
+        "models/llama-instruct/config.json",
+        "models/llama.md",
+    ]
+    mock_boto3_bucket = create_mock_boto3_bucket(mock_storage, [])
+    mock_boto3_bucket.objects.filter.side_effect = lambda Prefix: [
+        create_mock_obj(name) for name in names if name.startswith(Prefix)
+    ]
+
+    # when
+    Storage._download_s3(f"s3://foo/{path}", "dest_path")
+
+    # then
+    assert get_call_args(mock_boto3_bucket.download_file.call_args_list) == [
+        ("models/llama/config.json", "dest_path/config.json"),
+        (
+            "models/llama/weights/model.safetensors",
+            "dest_path/weights/model.safetensors",
+        ),
+    ]
+
+
 @mock.patch("boto3.resource")
 def test_file_name_preservation(mock_storage):
     # given

@@ -86,7 +86,7 @@ _PVC_PREFIX = "/mnt/pvc"
 _HF_PREFIX = "hf://"
 _MS_PREFIX = "modelscope://"
 _OCI_PREFIX = "oci://"
-_GIT_RE = r"https://.+\.git"
+_GIT_RE = r"^https://.+\.git/?$"
 _SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
 _SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "proxy-authorization"}
 
@@ -390,6 +390,16 @@ def _should_download(
             return False
 
     return True
+
+
+def _is_at_path(name: str, path: str) -> bool:
+    """Tell whether an object is the one at a path or in the folder there.
+
+    An object store lists every name that starts with the path: the listing of
+    models/llama also holds the files of models/llama-instruct.
+    """
+    folder = path.rstrip("/")
+    return not folder or name == folder or name.startswith(folder + "/")
 
 
 def _parse_patterns_from_env(env_var_name: str) -> Optional[List[str]]:
@@ -986,6 +996,9 @@ class Storage(object):
             bucket = s3.Bucket(bucket_name)
 
             for obj in bucket.objects.filter(Prefix=bucket_path):
+                if not _is_at_path(obj.key, bucket_path):
+                    continue
+
                 if obj.key.endswith("/") or obj.size == 0:
                     logger.debug("Skipping: %s", obj.key)
                     continue
@@ -1207,7 +1220,7 @@ class Storage(object):
         try:
             bucket = storage_client.bucket(bucket_name)
             prefix = bucket_path
-            if not prefix.endswith("/"):
+            if prefix and not prefix.endswith("/"):
                 prefix = prefix + "/"
             blobs = bucket.list_blobs(prefix=prefix)
             file_count = 0
@@ -1445,6 +1458,8 @@ class Storage(object):
                 blobs = []
                 logger.info("Listing blobs with prefix: %s", prefix)
                 async for blob in container_client.list_blobs(name_starts_with=prefix):
+                    if not _is_at_path(blob.name, prefix):
+                        continue
                     logger.info("Found blob: %s (%d bytes)", blob.name, blob.size)
                     if blob.size > 0:
                         relative_path = blob.name.replace(prefix, "", 1).lstrip("/")
@@ -1949,6 +1964,9 @@ class Storage(object):
 
         headers_json = os.getenv(host_uri + _HEADERS_SUFFIX, "{}")
         headers = json.loads(headers_json)
+        # The file is written as it arrives, so a server must not compress it on the way.
+        if not any(name.lower() == "accept-encoding" for name in headers):
+            headers["Accept-Encoding"] = "identity"
 
         try:
             response = _pinned_http_get(
