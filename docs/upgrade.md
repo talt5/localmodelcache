@@ -12,8 +12,9 @@ that are on the nodes stay as they are. To drop the extra files, delete the cach
 
 **A policy that pins image digests costs one more capture.** Where a policy engine replaces the tag of
 the runtime's image with its digest after LocalModelCache admits the Pod, as Kyverno's `verifyImages`
-does by default, captured caches never loaded. They now do, once captured again: delete the
-`KernelCache`s of these workloads after the upgrade, and the next Pod of each captures.
+does by default, captured caches never loaded. They do now: the next Pod of each of these workloads
+captures once more, and the Pods after it load that cache. The `KernelCache`s that these workloads
+captured before are of no more use, and you can delete them.
 
 ## From v0.6 to v0.7
 
