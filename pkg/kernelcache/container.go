@@ -152,7 +152,8 @@ var runtimeCacheFolders = []CacheFolder{
 	{Env: "CUTE_DSL_CACHE_DIR", Folder: "cutedsl"},
 	// cuTile's kernels, which some of FlashInfer's are, ~/.cache/cutile-python by default.
 	{Env: "CUDA_TILE_CACHE_DIR", Folder: "cutile"},
-	// FlashAttention 4's kernels, which vLLM uses on Blackwell GPUs, under /tmp by default.
+	// FlashAttention 4's kernels, which vLLM uses on data-center Blackwell GPUs and for some models on
+	// Hopper GPUs, under /tmp by default.
 	{Env: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Folder: "flashattention", Switch: "FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED"},
 	// Humming's kernels, ~/.humming/cache by default. vLLM prefers them for quantized models on
 	// Hopper GPUs. Its locks stay in HUMMING_TMP_DIR.

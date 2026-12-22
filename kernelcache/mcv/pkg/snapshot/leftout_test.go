@@ -60,9 +60,23 @@ func TestLeftOutSaysWhy(t *testing.T) {
 		"nv":                         {fs.ModeDir | 0o700, ""},
 		"tilelang":                   {fs.ModeDir | 0o700, ""},
 		".triton":                    {fs.ModeDir | 0o700, ""},
-		".staging":                   {fs.ModeDir | 0o700, "TileLang keeps unfinished kernels"},
 		"kernel.cubin":               {0o600, ""},
-		"kernel_tmp.cubin":           {0o600, "Humming had not finished"},
+		"template.o":                 {0o600, ""},
+		"tmp3f1c.o":                  {0o600, ""},
+		"kernel.tmpl":                {0o600, ""},
+		".stagings":                  {fs.ModeDir | 0o700, ""},
+
+		// What the libraries write before they rename it: TileLang, SGLang, Humming, FlashAttention,
+		// QuACK, Triton and b12x.
+		".staging":                 {fs.ModeDir | 0o700, "had not finished"},
+		".staging-5f1c":            {fs.ModeDir | 0o700, "had not finished"},
+		"sm100.tmp-5f1c":           {fs.ModeDir | 0o700, "had not finished"},
+		".9d3c.tmp.o":              {0o600, "had not finished"},
+		"kernel_tmp.cubin":         {0o600, "had not finished"},
+		".9d3c.41.tmp.o":           {0o600, "had not finished"},
+		"9d3c.o.tmp.41":            {0o600, "had not finished"},
+		"launcher.so.tmp.pid_41_7": {0o600, "had not finished"},
+		".9d3c.json.x7a.tmp":       {0o600, "had not finished"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			entries, err := fs.ReadDir(fstest.MapFS{name: {Mode: test.mode}}, ".")

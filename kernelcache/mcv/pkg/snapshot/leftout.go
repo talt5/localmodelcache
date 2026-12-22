@@ -20,6 +20,7 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	logging "github.com/sirupsen/logrus"
@@ -27,14 +28,6 @@ import (
 
 // whiteoutPrefix starts the names with which an image layer deletes files of the layers below it.
 const whiteoutPrefix = ".wh."
-
-// stagingFolder is where TileLang writes a kernel before it moves it into its cache. A process that
-// ends early leaves parts of one there.
-const stagingFolder = ".staging"
-
-// unfinishedKernel is the file that Humming compiles a kernel into before it renames it. A process
-// that ends early leaves it there.
-const unfinishedKernel = "kernel_tmp.cubin"
 
 // LeftOut says why a capture leaves an entry out of a cache, or returns "" for an entry that it
 // takes. relative is the entry's path in the cache, with slashes. The snapshot and the image both
@@ -46,10 +39,8 @@ func LeftOut(relative string, entry fs.DirEntry) string {
 		return "an image layer cannot hold a name that starts with " + whiteoutPrefix
 	case entry.IsDir() && isDownload(entry.Name()):
 		return "it holds downloads of Hugging Face, not kernels"
-	case entry.IsDir() && entry.Name() == stagingFolder:
-		return "TileLang keeps unfinished kernels there"
-	case !entry.IsDir() && entry.Name() == unfinishedKernel:
-		return "Humming had not finished this kernel"
+	case isUnfinished(entry.Name()):
+		return "the runtime had not finished it"
 	case entry.IsDir() && isModelData(entry.Name()):
 		return "it holds model data of SGLang, not kernels"
 	case !entry.IsDir() && isWeights(entry.Name()):
@@ -60,6 +51,18 @@ func LeftOut(relative string, entry fs.DirEntry) string {
 		return "it is not a regular file"
 	}
 	return ""
+}
+
+// unfinished matches the names that the libraries write to before they rename the result into their
+// cache: the folders .staging of TileLang and .staging-<uuid> of SGLang, kernel_tmp.cubin of Humming,
+// and names with "tmp" after a dot, such as .<key>.<pid>.tmp.o of FlashAttention, <key>.o.tmp.<pid>
+// of QuACK and <file>.tmp.pid_<pid>_<uuid> of Triton.
+var unfinished = regexp.MustCompile(`^\.staging(-|$)|^kernel_tmp\.cubin$|\.tmp([.-]|$)`)
+
+// isUnfinished recognizes what no library would load. The runtime may be writing it, and one that
+// ended early leaves it there.
+func isUnfinished(name string) bool {
+	return unfinished.MatchString(name)
 }
 
 // isDownload recognizes the directories of Hugging Face's cache. When HF_HOME is below the cache
