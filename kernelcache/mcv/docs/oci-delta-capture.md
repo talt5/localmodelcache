@@ -116,6 +116,7 @@ The snapshot and the image leave out, with a warning in the log of `--create`:
 - the directories of Hugging Face's cache (`huggingface`, `models--*`, `datasets--*`, `spaces--*`), which hold downloads and not kernels
 - files and directories that MCV cannot read
 - files that the runtime is still writing to after a minute
+- what a library writes before it renames it into its cache: folders named `.staging` or `.staging-*`, `kernel_tmp.cubin`, and names with `tmp` after a dot, such as `<key>.o.tmp.<pid>`
 
 The OCI staging path can resolve absolute cache symlinks when `MCV_CACHE_LINK_ROOT` is set. The link target must remain inside that allowed root. Links outside the root are left out.
 

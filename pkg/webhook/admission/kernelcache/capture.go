@@ -82,7 +82,9 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 		capture = finished[0]
 	}
 	if capture != nil {
-		if len(capture.Spec.CachePaths) > 0 {
+		// The spec of a capture that the controller made has the paths of the first Pod that
+		// captured. An earlier release may have admitted that Pod, and resolved them otherwise.
+		if len(capture.Spec.CachePaths) > 0 && capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] != "true" {
 			updatedConfig.CachePaths = append([]v1alpha1.KernelCachePath(nil), capture.Spec.CachePaths...)
 		}
 		if capture.Spec.TargetImage != "" && gpumodel.TargetOf(capture.Spec.GPUModel, capture.Spec.CPUModel).Name() == "" {
@@ -96,10 +98,7 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 		}
 		updatedConfig.CachePaths[index].ContainerName = containerName
 		containerIndex := findContainerIndex(pod.Spec.Containers, containerName)
-		containerPath, err := kernelcacheutil.ResolveContainerPath(
-			&pod.Spec.Containers[containerIndex],
-			updatedConfig.CachePaths[index].ContainerPath,
-		)
+		containerPath, err := resolveCachePath(&pod.Spec, &pod.Spec.Containers[containerIndex], updatedConfig.CachePaths[index])
 		if err != nil {
 			return err
 		}
@@ -131,7 +130,7 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 		return fmt.Errorf("container %q needs a readinessProbe: the capture starts once the runtime is ready, after it compiled its kernels", container.Name)
 	}
 	if len(updatedConfig.CachePaths) == 0 {
-		if updatedConfig.CachePaths, err = defaultCachePaths(container); err != nil {
+		if updatedConfig.CachePaths, err = defaultCachePaths(&pod.Spec, container); err != nil {
 			return err
 		}
 	}
@@ -165,7 +164,13 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 		return failedCaptures(finished)
 	}
 	mutatedPod := pod.DeepCopy()
+	linker := ensureLinker(mutatedPod, &mutatedPod.Spec.Containers[containerIndex], cfg)
 	for _, cachePath := range updatedConfig.CachePaths {
+		if index := findContainerIndex(pod.Spec.Containers, cachePath.ContainerName); index >= 0 {
+			if err := homeCacheOf(&pod.Spec, &pod.Spec.Containers[index]).prepareParent(linker, cachePath.ContainerPath); err != nil {
+				return err
+			}
+		}
 		volume, err := ensureCaptureMount(&mutatedPod.Spec, cachePath, cfg.CacheFolders())
 		if err != nil {
 			return err
@@ -191,7 +196,6 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 	if err != nil {
 		return err
 	}
-	linker := ensureLinker(mutatedPod, &mutatedPod.Spec.Containers[containerIndex], cfg)
 	linker.Env = append(linker.Env, corev1.EnvVar{Name: captureconfig.PlanEnv, Value: value})
 	*pod = *mutatedPod
 	return nil
@@ -358,8 +362,8 @@ func runtimeInfoConfig(pod *corev1.Pod, container *corev1.Container, modelURI st
 
 // defaultCachePaths returns the default cache path for the runtime container.
 // Triton cache discovery is not inferred; it must be configured explicitly.
-func defaultCachePaths(container *corev1.Container) ([]v1alpha1.KernelCachePath, error) {
-	containerPath, err := kernelcacheutil.ResolveContainerPath(container, "")
+func defaultCachePaths(podSpec *corev1.PodSpec, container *corev1.Container) ([]v1alpha1.KernelCachePath, error) {
+	containerPath, err := resolveCachePath(podSpec, container, v1alpha1.KernelCachePath{})
 	if err != nil {
 		return nil, err
 	}
@@ -385,6 +389,7 @@ func ensureCaptureMount(podSpec *corev1.PodSpec, cachePath v1alpha1.KernelCacheP
 		return captureconfig.Volume{}, fmt.Errorf("cache container %q was not found", cachePath.ContainerName)
 	}
 	container := &podSpec.Containers[containerIndex]
+	home := homeCacheOf(podSpec, container)
 	kernelcacheutil.PinCacheEnvironment(container, caches, cachePath.OCIPath, cachePath.ContainerPath)
 	for _, existing := range container.VolumeMounts {
 		// A second volume at the same folder, spelled in another way, would hide what the runtime
@@ -398,7 +403,7 @@ func ensureCaptureMount(podSpec *corev1.PodSpec, cachePath v1alpha1.KernelCacheP
 			}
 			return captureconfig.Volume{Name: existing.Name, SubPath: existing.SubPath}, nil
 		}
-		if strings.HasPrefix(cachePath.ContainerPath, strings.TrimSuffix(existing.MountPath, "/")+"/") {
+		if !home.holds(existing, cachePath.ContainerPath) && strings.HasPrefix(cachePath.ContainerPath, strings.TrimSuffix(existing.MountPath, "/")+"/") {
 			return captureconfig.Volume{}, fmt.Errorf("capture path %q overlaps mount %q; configure an exact cache mount", cachePath.ContainerPath, existing.MountPath)
 		}
 	}

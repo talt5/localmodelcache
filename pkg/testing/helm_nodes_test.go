@@ -30,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
 
+	"github.com/talt5/localmodelcache/pkg/constants"
 	"github.com/talt5/localmodelcache/pkg/localmodelcache"
 )
 
@@ -55,21 +56,31 @@ func renderNodes(t *testing.T, helm string, sets ...string) (*appsv1.DaemonSet, 
 	return agent, config
 }
 
-// Download Jobs run on the nodes of the agent, so they need the same tolerations.
-func TestChartGivesDownloadJobsTheTolerationsOfTheNodeAgent(t *testing.T) {
+// The controller sets the affinity and tolerations of the agent from the LocalModelNodeGroups, and
+// the tolerations also from the settings. Server-side apply refuses an upgrade if the chart sets them
+// too. Nor does the chart render a node selector without a cluster to look at: a GitOps tool would
+// put it back each time that the controller removes it.
+func TestChartLeavesThePlacementOfTheNodeAgentToTheController(t *testing.T) {
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		t.Skip("helm is not installed")
 	}
-	agent, config := renderNodes(t, helm)
-	require.Empty(t, agent.Spec.Template.Spec.Tolerations)
+	_, config := renderNodes(t, helm)
 	require.Empty(t, config.Tolerations)
 
 	tolerations := "localmodelcache.localmodelnode.controller.tolerations[0]"
-	agent, config = renderNodes(t, helm, tolerations+".key=nvidia.com/gpu", tolerations+".operator=Exists", tolerations+".effect=NoSchedule")
-	want := []corev1.Toleration{{Key: "nvidia.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
-	require.Equal(t, want, agent.Spec.Template.Spec.Tolerations)
-	require.Equal(t, want, config.Tolerations)
+	sets := []string{tolerations + ".key=nvidia.com/gpu", tolerations + ".operator=Exists", tolerations + ".effect=NoSchedule"}
+	_, config = renderNodes(t, helm, sets...)
+	require.Equal(t, []corev1.Toleration{{Key: "nvidia.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}, config.Tolerations)
+
+	untyped := map[string]any{}
+	require.True(t, findObject(t, renderInNamespace(t, helm, "localmodelcache", sets...), "DaemonSet", constants.NodeAgentDaemonSetName, &untyped))
+	template, _ := untyped["spec"].(map[string]any)["template"].(map[string]any)
+	spec, _ := template["spec"].(map[string]any)
+	require.NotEmpty(t, spec)
+	for _, field := range []string{"affinity", "tolerations", "nodeSelector"} {
+		require.NotContains(t, spec, field)
+	}
 }
 
 // Downloads go to the path of the node group's volume, and the agent looks for them in its own.

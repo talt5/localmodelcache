@@ -244,6 +244,10 @@ func TestLeftOutFoldersAreThoseOfTheCapture(t *testing.T) {
 		prefixes = append(prefixes, string(match[1]))
 	}
 	require.ElementsMatch(t, leftOutPrefixes, prefixes)
+	unfinished := regexp.MustCompile("unfinished = regexp\\.MustCompile\\(`([^`]+)`").FindSubmatch(source)
+	require.NotNil(t, unfinished)
+	// The other names that it matches start with a dot, or are Humming's.
+	require.Equal(t, `^\.staging(-|$)|^kernel_tmp\.cubin$|`+unfinishedFolderPattern.String(), string(unfinished[1]))
 }
 
 // Helm refuses the same names as the controller, from the chart's schema.

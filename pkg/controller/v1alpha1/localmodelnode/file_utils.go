@@ -26,6 +26,8 @@ import (
 )
 
 type FileSystemInterface interface {
+	// removeModel removes the folder of a model. What it cannot remove is left in the staging folder
+	// of removedModel, so that it passes neither for the model nor for a download of it.
 	removeModel(modelName string) error
 	hasModelFolder(modelName string) (bool, error)
 	getModelFolders() ([]os.DirEntry, error)
@@ -61,6 +63,11 @@ type stagedProgress struct {
 // Workloads mount only the models folder, so they never see a model that is half downloaded.
 const stagingFolder = ".partial"
 
+// removedModel returns the name of the staging folder in which a model is removed.
+func removedModel(modelName string) string {
+	return modelName + ".deleted"
+}
+
 type FileSystemHelper struct {
 	modelsRootFolder  string
 	stagingRootFolder string
@@ -79,8 +86,22 @@ func getModelFolder(rootFolderName string, modelName string) string {
 }
 
 func (f *FileSystemHelper) removeModel(modelName string) error {
-	path := getModelFolder(f.modelsRootFolder, modelName)
-	return os.RemoveAll(path)
+	folder := getModelFolder(f.modelsRootFolder, modelName)
+	// An empty folder may belong to root, when the kubelet made it, and only its owner can move it.
+	if err := os.Remove(folder); err == nil || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	removed := getModelFolder(f.stagingRootFolder, removedModel(modelName))
+	if err := os.RemoveAll(removed); err != nil {
+		return err
+	}
+	if _, err := f.ensureStagingRootFolderExists(); err != nil {
+		return err
+	}
+	if err := os.Rename(folder, removed); err != nil {
+		return err
+	}
+	return os.RemoveAll(removed)
 }
 
 func (f *FileSystemHelper) getModelFolders() ([]os.DirEntry, error) {
@@ -117,25 +138,35 @@ func (f *FileSystemHelper) ensureModelRootFolderExists() error {
 // prepareStaging creates the staging folder with the permissions of the cache root, as the kubelet
 // would for a subPath, but owned by the node agent, which can then rename it.
 func (f *FileSystemHelper) prepareStaging(modelName string) error {
-	info, err := os.Stat(filepath.Dir(f.modelsRootFolder))
-	if err != nil {
-		return err
-	}
-	perm := info.Mode().Perm()
 	folder := getModelFolder(f.stagingRootFolder, modelName)
 	if err := os.RemoveAll(folder); err != nil {
 		return err
 	}
-	for _, dir := range []string{f.stagingRootFolder, folder} {
-		if err := os.Mkdir(dir, perm); err != nil && !errors.Is(err, fs.ErrExist) {
-			return err
-		}
-		// The umask may have taken some of the permissions.
-		if err := os.Chmod(dir, perm); err != nil {
-			return err
-		}
+	perm, err := f.ensureStagingRootFolderExists()
+	if err != nil {
+		return err
 	}
-	return nil
+	return makeFolder(folder, perm)
+}
+
+// ensureStagingRootFolderExists creates the folder of the staging folders with the permissions of
+// the cache root, and returns those.
+func (f *FileSystemHelper) ensureStagingRootFolderExists() (fs.FileMode, error) {
+	info, err := os.Stat(filepath.Dir(f.modelsRootFolder))
+	if err != nil {
+		return 0, err
+	}
+	perm := info.Mode().Perm()
+	return perm, makeFolder(f.stagingRootFolder, perm)
+}
+
+// makeFolder creates a folder, if it is not there, and sets its permissions, of which the umask may
+// take some.
+func makeFolder(folder string, perm fs.FileMode) error {
+	if err := os.Mkdir(folder, perm); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return os.Chmod(folder, perm)
 }
 
 func (f *FileSystemHelper) hasStagedModel(modelName string) (bool, error) {

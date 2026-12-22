@@ -142,13 +142,6 @@
       ]
     },
     {
-      "reason": "Kernels. Pull request #72 adds them.",
-      "variables": [
-        "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR",
-        "HUMMING_CACHE_DIR"
-      ]
-    },
-    {
       "reason": "Kernels, but the library compiles again when it finds them in a copied folder (apache-tvm-ffi, tried with vLLM 0.35.0).",
       "variables": [
         "TVM_FFI_CACHE_DIR"

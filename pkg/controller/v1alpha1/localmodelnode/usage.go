@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -92,6 +93,15 @@ func (c *LocalModelNodeReconciler) recordUsage(ctx context.Context, localModelNo
 		}
 	}
 
+	onNode := sets.New[string]()
+	for i := range localModelNode.Spec.LocalModels {
+		onNode.Insert(localModelNode.Spec.LocalModels[i].StorageKey())
+	}
+	known := onNode.Clone()
+	for _, use := range localModelNode.Status.ModelUsage {
+		known.Insert(use.StorageKey)
+	}
+
 	seen := sets.New[types.UID]()
 	waiting := map[string][]*corev1.Pod{}
 	for i := range pods.Items {
@@ -105,7 +115,7 @@ func (c *LocalModelNodeReconciler) recordUsage(ctx context.Context, localModelNo
 			if volume.PersistentVolumeClaim == nil {
 				continue
 			}
-			folder, err := c.folderOfClaim(ctx, pod, volume.PersistentVolumeClaim.ClaimName, roots)
+			folder, err := c.folderOfClaim(ctx, pod, volume.PersistentVolumeClaim.ClaimName, roots, known)
 			if err != nil {
 				errs = append(errs, err)
 				continue
@@ -131,10 +141,6 @@ func (c *LocalModelNodeReconciler) recordUsage(ctx context.Context, localModelNo
 	}
 
 	complete := len(errs) == 0
-	onNode := sets.New[string]()
-	for i := range localModelNode.Spec.LocalModels {
-		onNode.Insert(localModelNode.Spec.LocalModels[i].StorageKey())
-	}
 	usage := nextUsage(localModelNode.Status.ModelUsage, counts, pending, onNode, complete, now)
 	if !equality.Semantic.DeepEqual(usage, localModelNode.Status.ModelUsage) || localModelNode.Status.UsageObservedTime == nil {
 		localModelNode.Status.ModelUsage = usage
@@ -241,6 +247,30 @@ func nextFound(previous []v1alpha1.FoundModel, unlisted, inUse sets.Set[string],
 	return next
 }
 
+// withUndeleted returns the found folders to report when some may not have been deleted: those that
+// the node agent keeps, and those of its last report that it no longer keeps but that are still on
+// the disk.
+func withUndeleted(localModelNode *v1alpha1.LocalModelNode, previous []v1alpha1.FoundModel) []v1alpha1.FoundModel {
+	next := slices.Clone(localModelNode.Status.FoundModels)
+	reported := sets.New[string]()
+	for i := range next {
+		reported.Insert(next[i].StorageKey)
+	}
+	for i := range localModelNode.Spec.LocalModels {
+		reported.Insert(localModelNode.Spec.LocalModels[i].StorageKey())
+	}
+	for _, found := range previous {
+		folder, err := fsHelper.hasModelFolder(found.StorageKey)
+		left, leftErr := fsHelper.hasStagedModel(removedModel(found.StorageKey))
+		gone := !folder && !left && err == nil && leftErr == nil
+		if !gone && !reported.Has(found.StorageKey) {
+			next = append(next, found)
+		}
+	}
+	slices.SortFunc(next, func(a, b v1alpha1.FoundModel) int { return cmp.Compare(a.StorageKey, b.StorageKey) })
+	return next
+}
+
 // nextCheck returns when the node agent looks at its node again: after the regular interval, or
 // when the grace period of a folder it found ends, if that is sooner.
 func nextCheck(found []v1alpha1.FoundModel, now time.Time) time.Duration {
@@ -255,7 +285,10 @@ func nextCheck(found []v1alpha1.FoundModel, now time.Time) time.Duration {
 
 // folderOfClaim returns the model folder that a claim of a Pod exposes. A claim that is missing or
 // not bound yet exposes none for now, and is looked up again.
-func (c *LocalModelNodeReconciler) folderOfClaim(ctx context.Context, pod *corev1.Pod, claimName string, roots []string) (claimFolder, error) {
+//
+// Model folders are below the roots, the paths of the node groups. The known models of the node
+// are found below any path, since their node group may have been deleted.
+func (c *LocalModelNodeReconciler) folderOfClaim(ctx context.Context, pod *corev1.Pod, claimName string, roots []string, known sets.Set[string]) (claimFolder, error) {
 	key := podClaim{pod: pod.UID, claim: claimName}
 	if folder, ok := c.claimFolders[key]; ok {
 		return folder, nil
@@ -283,11 +316,26 @@ func (c *LocalModelNodeReconciler) folderOfClaim(ctx context.Context, pod *corev
 			break
 		}
 	}
+	if !folder.ok {
+		folder = knownFolder(nodePath, known)
+	}
 	if c.claimFolders == nil {
 		c.claimFolders = map[podClaim]claimFolder{}
 	}
 	c.claimFolders[key] = folder
 	return folder, nil
+}
+
+// knownFolder returns the folder of a known model that a node path is, or is inside of. Storage
+// keys are hashes, so nothing else has their names.
+func knownFolder(nodePath string, known sets.Set[string]) claimFolder {
+	names := strings.Split(nodePath, "/")
+	for i := 1; i < len(names); i++ {
+		if names[i-1] == "models" && known.Has(names[i]) {
+			return claimFolder{storageKey: names[i], ok: true}
+		}
+	}
+	return claimFolder{}
 }
 
 // nodeGroupRoots returns the node paths of the node groups, under which the model folders are.

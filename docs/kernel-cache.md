@@ -77,11 +77,11 @@ LeaderWorkerSet: `KernelCacheSkipped` when the Pod starts without its cache or d
 `KernelCacheWarning` for the others. See them in `kubectl describe deployment <name>`, or list them
 with `kubectl get events --field-selector reason=KernelCacheSkipped`.
 
-The cache is the runtime container's `VLLM_CACHE_ROOT`, or `/var/cache/vllm` when it sets none.
-In that case the webhook sets `VLLM_CACHE_ROOT` to `/var/cache/vllm`, so vLLM writes there
-whatever `HOME` the image or the platform gives it. vLLM's own default, `~/.cache/vllm`, does not
-work on OpenShift: images run there with `HOME=/` and often cannot enter `/root`. A Pod whose own
-`VLLM_CACHE_ROOT` differs from the one its cache was captured with gets the cache at its own.
+The cache is the runtime container's `VLLM_CACHE_ROOT`. When it sets none, the webhook sets it: to
+`.cache/vllm` in the [`HOME` that the container sets](#a-cache-in-home), or else to `/var/cache/vllm`.
+The `HOME` that the image or the platform gives does not count: OpenShift runs images with `HOME=/`,
+and they often cannot enter `/root`. A Pod whose own `VLLM_CACHE_ROOT` differs from the one its cache
+was captured with gets the cache at its own.
 
 A cache fits a Pod with the same image, model, options, environment and user, because vLLM keys
 its compiled kernels by all of them. It loads only on the [GPU model](#gpu-models) it was made on, or
@@ -93,8 +93,8 @@ or its `KernelCache` was deleted, the next Pod of the revision that loads no cac
   `--served-model-name` or `--gpu-memory-utilization`, do not count. Neither do options set to
   the runtime's default, such as `--tensor-parallel-size 1`.
 - Every `VLLM_*`, `TORCH_*`, `TORCHINDUCTOR_*`, `TRITON_*`, `CUDA_*`, `FLASHINFER_*`, `TILELANG_*`,
-  `CUTE_DSL_*` and `SGLANG_*` variable counts, and so do `USER`, `LOGNAME`, `HOME` and the user that
-  the Pod sets.
+  `CUTE_DSL_*`, `FLASH_ATTENTION_*`, `HUMMING_*` and `SGLANG_*` variable counts, and so do
+  `FA_LOG_LEVEL`, `USER`, `LOGNAME`, `HOME` and the user that the Pod sets.
 - So do the variables of Hugging Face's offline mode and cache, `HF_HUB_OFFLINE`,
   `TRANSFORMERS_OFFLINE`, `HF_HOME`, `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE` and `XDG_CACHE_HOME`,
   when the runtime serves a model ID such as `Qwen/Qwen3-4B`. In offline mode vLLM replaces the ID
@@ -110,6 +110,58 @@ or its `KernelCache` was deleted, the next Pod of the revision that loads no cac
   count, and fails if it does (`hack/release-check/check-vllm-hash.py`).
 - The image must name a version tag or a digest. A Pod with a `latest` or untagged image is not
   captured, because no Pod could tell which image its cache was made with.
+
+## A cache in HOME
+
+When the runtime container sets `HOME` under `env`, the cache path is `.cache/vllm` in it, which is
+vLLM's own default. Only the cache path moves: everything else in `HOME` stays as it is. The cache
+follows `HOME` where the runtime can still write to the rest of `.cache`:
+
+| The runtime container | Cache path |
+| --- | --- |
+| runs as root with `runAsUser: 0` | `$HOME/.cache/vllm` |
+| has an `emptyDir` at `$HOME/.cache`, or at `$HOME` or a parent of it | `$HOME/.cache/vllm` |
+| has another volume inside `$HOME/.cache`, such as a claim at `$HOME/.cache/huggingface` | `$HOME/.cache/vllm` |
+| has none of these | `/var/cache/vllm` |
+
+The reason is that Kubernetes mounts the cache there, and the container runtime makes the folders that a
+mount lacks as root. Where the image has no `$HOME/.cache`, a user other than root could then write
+nothing else to it, and vLLM could not download a model. The webhook cannot see which user the image or
+OpenShift gives the container. So on OpenShift, or for an image with a user of its own, add an
+`emptyDir`:
+
+```yaml
+containers:
+  - name: vllm
+    env:
+      - {name: HOME, value: /home/app}
+    volumeMounts:
+      - {name: home-cache, mountPath: /home/app/.cache}
+volumes:
+  - name: home-cache
+    emptyDir: {}
+```
+
+It hides the files that the image has in that folder, such as a model.
+
+The cache path also stays `/var/cache/vllm` when:
+
+- a variable, the command or a volume of the container uses `/var/cache/vllm` or a folder in it, such
+  as `CUDA_CACHE_PATH: /var/cache/vllm/nv`;
+- `HOME` comes from `valueFrom` or another variable, or the container also sets `XDG_CACHE_HOME`, which
+  vLLM prefers to `HOME`;
+- the volume at `$HOME` or `$HOME/.cache` is not an `emptyDir`, since the folder that the mount needs
+  would stay in it;
+- an init container also mounts the `emptyDir` at `$HOME`, since it may not expect a `.cache` there.
+
+The cache works the same at both paths. A `KernelCacheWarning` event says why it stays where you may look
+for the kernels in `HOME`: when the container has a volume at `$HOME`, at `$HOME/.cache` or in
+`$HOME/.cache/vllm`, and when the webhook cannot read `HOME`.
+
+The webhook does not see a `HOME` that the container sets only through `envFrom`. A cache stays at the
+path that it was captured with, and moves when it is captured again. A Pod that cannot have it there
+gets it at `/var/cache/vllm`. To keep the cache path there with any `HOME`, set
+`VLLM_CACHE_ROOT: /var/cache/vllm`.
 
 ## Settings of the runtime
 
@@ -127,6 +179,8 @@ the cache path, unless the runtime container sets the variable itself:
 | `TILELANG_CACHE_DIR` | `tilelang` | TileLang's kernels, such as those of vLLM 0.34 for DeepSeek V4 and later. |
 | `CUTE_DSL_CACHE_DIR` | `cutedsl` | The CuTeDSL kernels of functions with `@cute.jit`. See [Kernels that no cache can hold](#kernels-that-no-cache-can-hold) for the others. |
 | `CUDA_TILE_CACHE_DIR` | `cutile` | cuTile's kernels, which FlashInfer 0.7 uses. |
+| `FLASH_ATTENTION_CUTE_DSL_CACHE_DIR` | `flashattention` | FlashAttention 4's kernels, which vLLM uses on data-center Blackwell GPUs, such as the B200, and for some models on Hopper GPUs, but not on RTX PRO GPUs. FlashAttention writes them to disk only when `FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED` is `1`, so the webhook sets that too, unless the container sets either variable itself. |
+| `HUMMING_CACHE_DIR` | `humming` | Humming's kernels, which vLLM 0.32 and later prefer for quantized models on Hopper GPUs, such as the H100. |
 | `TRTLLM_DG_CACHE_DIR` | `trtllm_dg` | The DeepGEMM kernels that FlashInfer 0.7 compiles with `nvcc` for FP8 models on Hopper GPUs, such as the H100 and H200. vLLM 0.35 uses them for models in block-scaled FP8, as those of Qwen and DeepSeek are. |
 | `B12X_COMPILE_CACHE_DIR` | `b12x` | The kernels of b12x, a part of FlashInfer that vLLM 0.35 uses on RTX PRO GPUs. |
 | `QUACK_CACHE_DIR` | `quack` | The kernels of QuACK's own functions. SGLang 1.0 can multiply matrices with them on RTX PRO GPUs, for language models only when `SGLANG_USE_QUACK_SWIGLU_GEMM` is `1`. |
@@ -148,6 +202,10 @@ kernels that vLLM 0.34.0 warms up for DeepSeek V4.1 Flash took 32 seconds on 4 C
 from a captured cache 0.5. In the same way, one of SGLang 1.0.1's own kernels took 13 seconds to
 compile and 0.6 to load, and one that vLLM 0.35.0 compiles for MiniMax M3 took 27 seconds and less than
 0.1.
+
+In another test without a GPU, on 4 CPUs, compiling three attention kernels of FlashAttention 4 took 13
+seconds with vLLM 0.34.0, and compiling the 56 kernels that Humming picks for two FP8 layers on an H100
+took 57. Loading them from a kept cache took less than 1 second each.
 
 SGLang gains less. In tests of SGLang 1.0.0 on an RTX PRO 4500, the cache held 103 MB with Qwen3-4B
 and 97 MB with Qwen3-14B FP8, nearly all of it the CUDA driver's cache, and a start from it was no
@@ -180,6 +238,10 @@ Pod captures once more after you set one.
 
 On OpenShift, vLLM on CPUs does not start without a `TRITON_CACHE_DIR` that it can write to, because
 `HOME` is `/`. The webhook sets it in the Pods that use the kernel cache. Set it yourself in others.
+
+Humming keeps its locks under `HOME`, with or without the kernel cache. Where `HOME` cannot be written,
+as on OpenShift when nothing sets it, vLLM fails with `Permission denied: '/.humming'` once it uses a
+kernel of Humming. Set `HUMMING_TMP_DIR` to a folder that it can write to, such as `/tmp/humming`.
 
 ### Add a cache
 
@@ -223,13 +285,13 @@ files. After the next start, the `KernelCacheUsed` or `KernelCacheIgnored` event
 
 Some kernels are compiled again at every start, because the library never writes them to disk:
 
-- vLLM's CuTeDSL kernels that use `cute.compile`. In vLLM 0.34 these are kernels of DeepSeek V4 and
-  later on Blackwell GPUs (`FusedWoAKernel` and `SwapABDecodeKernel`), and count in
-  `JIT kernel warmup finished in`. In the test above, they took 22 seconds with CuTeDSL 4.8.0. On
-  Hopper GPUs, vLLM uses neither.
+- vLLM's own CuTeDSL kernels that use `cute.compile`, unlike those of FlashAttention 4. In vLLM 0.34
+  these are kernels of DeepSeek V4 and later on data-center Blackwell GPUs (`FusedWoAKernel` and
+  `SwapABDecodeKernel`), and count in `JIT kernel warmup finished in`. In the test above, they took 22
+  seconds with CuTeDSL 4.8.0. On Hopper GPUs, vLLM uses neither.
 - Kernels that a runtime keeps outside the cache path, with a path that no variable moves.
 
-The webhook does not move `HOME` or `XDG_CACHE_HOME` to catch every library at once. That would hide the
+The webhook does not change `HOME` or `XDG_CACHE_HOME` to catch every library at once. That would hide the
 models and tokens that the runtime looks for under `~/.cache/huggingface`, and bring downloads into the
 cache.
 
@@ -522,8 +584,9 @@ loads on the GPU or CPU model that it names.
 A Pod that cannot use or capture a cache starts without it, with an admission warning. Reasons
 include:
 
-- a volume of its own at a parent of the cache path, such as `/var/cache`, or a volume other than
-  an `emptyDir` at the cache path itself, such as a PersistentVolumeClaim;
+- a volume of its own at a parent of the cache path, such as `/var/cache`, unless it is an `emptyDir`
+  that holds a [cache in `HOME`](#a-cache-in-home), or a volume other than an `emptyDir` at the cache
+  path itself, such as a PersistentVolumeClaim;
 - an invalid `local.cache.ai/kernelcache-supported` or `local.cache.ai/kernelcache-sidecar-injection`
   value;
 - an image without a version tag or digest, for capture;
@@ -546,8 +609,9 @@ out the files and directories that it still cannot read, and its log says `Skipp
 
 The capture also leaves out symbolic links, sockets and other special files, names that start with
 `.wh.`, and the models that Hugging Face downloads when `HF_HOME` is under the cache path. A file
-that the runtime writes to gets a minute to settle before it is left out. The capture container's log
-names them after `Left out of the cache image`.
+that the runtime writes to gets a minute to settle before it is left out, and the temporary files of a
+compilation that has not finished are always left out, such as `<key>.o.tmp.<pid>`. The capture
+container's log names them after `Left out of the cache image`.
 
 If the runtime's image has a non-root user of its own, set `runAsUser` to its UID, except on
 OpenShift. The webhook cannot see the image's user, and a capture container with another UID captures

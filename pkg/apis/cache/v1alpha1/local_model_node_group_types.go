@@ -38,10 +38,16 @@ type LocalModelNodeGroupSpec struct {
 	Eviction *LocalModelEviction `json:"eviction,omitempty"`
 	// Used to create PersistentVolumes for download Jobs and for workloads. It must be a local or
 	// hostPath volume. Workloads get a hostPath volume of the model's folder. The nodes that match
-	// nodeAffinity are the nodes of the group.
+	// nodeAffinity are the nodes of the group, and the node agent runs on them.
 	PersistentVolumeSpec corev1.PersistentVolumeSpec `json:"persistentVolumeSpec"`
 	// Used to create PersistentVolumeClaims for download Jobs and for workloads.
 	PersistentVolumeClaimSpec corev1.PersistentVolumeClaimSpec `json:"persistentVolumeClaimSpec"`
+	// Tolerations let the node agent and the download Jobs run on the tainted nodes of the group.
+	// They add to those of the other groups and of the chart's node agent settings. One that is not
+	// valid is left out, with a Warning event on the group. The operators Gt and Lt are not supported.
+	// +optional
+	// +listType=atomic
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 }
 
 // LocalModelEviction decides which models leave a node of the group to make room for another.

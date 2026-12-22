@@ -28,14 +28,20 @@ Two rules explain most of what follows:
 | One cache of a source is pinned and another is not | The model goes to every node of the groups where it is pinned, and both caches show its state there. |
 | A cache is in several node groups and a node is in more than one of them | The cache counts in the first group in its `nodeGroups` that the node is in, under that group's limit and policy. |
 | A node joins a group | It downloads the group's pinned models. The others come when Pods there need them. |
-| A node matches a group's `nodeAffinity` but has no node agent | Nothing downloads there. Its models stay `ModelDownloadPending`, and Pods that need them wait. The agent runs only on nodes labelled `local.cache.ai/node=worker`, unless you changed its `nodeSelector`. |
-| A node leaves a group, for example it loses its label | The caches stop listing it. It keeps the models it holds for that group until their caches are deleted or no longer name the group, since Pods that started before may still read them. If it also loses the node agent's label, the agent stops there and nothing deletes the files. |
+| A node of a group has a taint that neither the group's `tolerations` nor the chart's tolerate | It gets no node agent, so nothing downloads there. Its models stay `ModelDownloadPending`, and Pods that need them wait. |
+| A node leaves a group, for example it loses its label | The caches stop listing it. It keeps the models it holds for that group until their caches are deleted or no longer name the group, since Pods that started before may still read them, and finishes the downloads that run. It drops the models it does not have, unless a Pod there waits for them. The node agent stays until the last model is gone from the disk, whatever taints the node gets from its next owner. |
+| ... and someone deletes the models from its disk by hand | The agent finds them missing, the controller drops them, and the agent leaves. |
+| ... and the agent cannot delete a model, for example files that a download container with its own `runAsUser` wrote | The agent stays, logs an error and tries again. The `LocalModelNode` lists the model in `status.modelStatus` or `status.foundModels` until nothing of it is left. Its folder is not taken for a complete model again. |
+| A group's `nodeAffinity` has a term that is not valid, or its `tolerations` an entry that is not | The controller leaves it out, and the rest of the group and the other groups work. An `InvalidNodeAffinity` or `InvalidTolerations` event on the group names it. |
+| A group's `tolerations` use the operator `Gt` or `Lt` | They count as not valid: the API server refuses these operators unless the cluster turns them on. |
+| A group has no `nodeAffinity` | It has no nodes. |
 | A node is `NotReady` | The caches show `NodeNotReady` there for the models it needs and has not downloaded. Models already downloaded stay `ModelDownloaded`, since the files outlive the outage, and the others stay `ModelOnDemand`. |
 | A node is deleted from the cluster | The controller deletes its `LocalModelNode` and its download Jobs. Its files stay on its disk. |
 | The node registers again with its disk | Its new `LocalModelNode` lists the complete model folders the agent finds on the disk in `status.foundModels`. The controller takes back those of the caches of the node's groups, which count toward `storageLimit` again and are not evicted while the agent lists them. The agent deletes the other folders ten minutes after it found them, once no Pod uses them. |
 | ... and a pinned model reaches it before its agent reports | The pinned model may download next to found models that Pods already use, and the node then holds more than `storageLimit` until those Pods stop. |
 | A cache names a node group that does not exist | A `LocalModelNamespaceCache` is refused. A `LocalModelCache` is accepted, and the controller skips the group until it is created. |
-| A node group is deleted while caches name it | The caches go on with their other groups. Its nodes keep the models they hold for it until the caches are deleted or no longer name it. |
+| A node group is deleted while caches name it | The caches go on with their other groups. Its nodes keep the models they hold for it, and their node agents, until the caches are deleted or no longer name it. |
+| The last node group is deleted, or there never was one | The node agent runs on no node, apart from those that still hold models. |
 
 ## Room on a node
 
@@ -86,7 +92,7 @@ Two rules explain most of what follows:
 | The image pull Secret of an `oci://` cache is missing or not valid | `ModelDownloadError`, without a Job. |
 | The ServiceAccount of the credentials is missing | The agent logs it and starts the Job with the credentials it found. The download fails if the source needs them. |
 | The CA bundle ConfigMap is missing | The download Pod waits in `ContainerCreating`. |
-| The download Pod cannot be scheduled, for example on a tainted node | The model stays `ModelDownloadPending`. The agent's tolerations apply to the download Jobs too. |
+| The download Pod cannot be scheduled, for example on a tainted node | The model stays `ModelDownloadPending`. The tolerations of the node groups and of the chart apply to the download Jobs too. |
 | A download stops halfway, because its Pod was killed or the node rebooted | The partial files stay in `<hostPath>/.partial`, where no workload mounts them. A retry of the Job's Pod writes into the same folder, and a new Job starts from an empty one. |
 | The node agent restarts during a download | The Job goes on, and the agent moves the model into place once it succeeds. |
 | The agent is down when a download ends | It moves the model into place when it returns, while the Job still exists. Once the Job has expired, the copy is removed and the model downloads again. |
@@ -163,6 +169,9 @@ A `LocalModelNamespaceCache` with `pvcRef` reports in its `Ready` condition. The
 | A workload whose identity changed, such as by an upgrade, compiles the same files as before | The image is the same, and each identity has its own `KernelCache` for it. The registry keeps the image until the last of them is deleted. |
 | A node leaves the cluster while it pulls a kernel cache, or the pull hangs | The other kernel caches go on. The prefetch Job ends after two hours, and a new one tries again if the node still needs the cache. |
 | The Pod has a volume of its own at a parent of the cache path, such as `/var/cache` | The Pod starts without the kernel cache. |
+| The container sets `HOME`, and the cache fits there | The cache path is `$HOME/.cache/vllm`. See [A cache in HOME](kernel-cache.md#a-cache-in-home). |
+| The container sets `HOME`, and could no longer write to the rest of `$HOME/.cache`, or uses `/var/cache/vllm` itself | The cache path stays `/var/cache/vllm`. If the container has a volume at `HOME`, a `KernelCacheWarning` event says why. |
+| A cache was captured in `HOME`, and a Pod with the same `HOME` lacks the `emptyDir` there | The Pod gets the cache at `/var/cache/vllm`. |
 | The registry of the cache does not answer | The Pod starts without the kernel cache: the node would have to reach the registry before the Pod starts. Right after a node reboots, Pods skip it until the registry answers. |
 | The runtime compiles nothing into the cache path | The capture fails with `no compiled kernels found`. The next Pod of the revision captures again. |
 | The container is ready before the runtime compiles, for example because its probe always passes | The capture finds nothing, with an event on the Pod. The next Pod captures again, as early. |

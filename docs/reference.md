@@ -72,6 +72,14 @@ Events of a `LocalModelCache` are in the `default` namespace.
 | `Evicted` | Normal | `Removed from node <node> to make room for <models> (LocalModelNodeGroup <group>, policy <policy>)`, or `Removed from node <node> to bring it within the storageLimit <limit> of LocalModelNodeGroup <group> (policy <policy>)`. |
 | `WaitingForSpace` | Warning | `No room on node <node> within the storageLimit <limit> of LocalModelNodeGroup <group>`, followed by the reason. See [A model waits for room](troubleshooting.md#a-model-waits-for-room-waitingforspace). |
 
+The controller records these events while it places the node agent. Those of a `LocalModelNodeGroup` are
+in the `default` namespace.
+
+| Object | Reason | Type | Message |
+| --- | --- | --- | --- |
+| `LocalModelNodeGroup` | `InvalidNodeAffinity` | Warning | `The node agent is placed without what is not valid:`, followed by each term of the group's `nodeAffinity` that the API server would refuse, and why. |
+| `LocalModelNodeGroup`, or the DaemonSet of the node agent for the chart's `tolerations` | `InvalidTolerations` | Warning | The same for each entry of `tolerations`. The download Jobs run without them too. |
+
 The events of the kernel cache:
 
 | Object | Reason | Type | When |
@@ -82,7 +90,7 @@ The events of the kernel cache:
 | `KernelCache` | `ImageRetained` | Normal | The `KernelCache` was deleted, and its image stays, because another `KernelCache` uses it, or a capture that has no `KernelCache` yet. The message names it. |
 | `KernelCache` | `ImageDeletionFailed` | Warning | The `KernelCache` was deleted, and its image is still in the registry. The message says why. See [Troubleshooting](troubleshooting.md#a-kernelcache-stays-terminating-or-its-image-stays-in-the-registry). |
 | Deployment or LeaderWorkerSet | `KernelCacheSkipped` | Warning | A Pod starts without a kernel cache, or does not capture one. The message says why. |
-| Deployment or LeaderWorkerSet | `KernelCacheWarning` | Warning | The Pod gets its kernel cache, but a setting of its container can keep it from fitting: a model ID in offline mode without a commit, or variables from `envFrom` that the webhook overrides. Or an entry of `kernelcache.runtimeCaches` has no effect. |
+| Deployment or LeaderWorkerSet | `KernelCacheWarning` | Warning | The Pod gets its kernel cache, but a setting of its container can keep it from fitting: a model ID in offline mode without a commit, or variables from `envFrom` that the webhook overrides. Or the cache is not in the volume that the container has at `HOME`, or an entry of `kernelcache.runtimeCaches` has no effect. |
 | `KernelCacheCapture` | `InvalidRequestedNodeGroup`, `ProducerNodePending`, `AmbiguousNodeGroup`, `NoMatchingNodeGroup`, `InvalidDefaultNodeGroup` | Warning | The capture cannot tell which `KernelCacheNodeGroup` its cache belongs to. |
 | `KernelCacheCapture` | `CaptureNotUsed` | Warning | The capture was not created by the controller for its revision, so no Pod captures into it. |
 | `KernelCacheCapture` | `KernelCacheDeleted` | Normal | Its `KernelCache` was deleted, and the controller does not create it again. |
@@ -111,7 +119,7 @@ The kubelet records `FailedMount` on a Pod that waits for its model to download.
 
 | Key | On | Effect |
 | --- | --- | --- |
-| `local.cache.ai/node: worker` | Node | The node agent runs there, by default. The sample node groups select it. |
+| `local.cache.ai/node: worker` | Node | The node groups in the samples select it. It has no meaning of its own: a node group can select any label. |
 | `local.cache.ai/pinned: "true"` | Cache | The model goes to every node of the cache's groups and is never evicted. |
 | `local.cache.ai/models: enabled` | Namespace | A `LocalModelCache` without `namespaceSelector` creates its claims there. |
 | `local.cache.ai/s3-endpoint`, `s3-region`, `s3-usehttps`, `s3-verifyssl`, `s3-usevirtualbucket`, `s3-useaccelerate`, `s3-useanoncredential`, `s3-cabundle`, `s3-cabundle-configmap` | Secret | S3 settings of the credentials. |
@@ -129,7 +137,7 @@ and `storageKey`. Values longer than 63 characters are shortened and end with a 
 | Shared-PVC import Job | `<cache>-import`, shortened for long names, in the cache's namespace. |
 | `LocalModelNode` | The node's name. |
 | Controller and webhooks | Deployment `localmodelcache-controller-manager`, in `localmodelcache`. |
-| Node agent | DaemonSet `localmodelcache-node-agent`, in `localmodelcache`. |
+| Node agent | DaemonSet `localmodelcache-node-agent`, in `localmodelcache`. The controller sets its node affinity and tolerations from the node groups. |
 | Kernel cache agent | DaemonSet `localmodelcache-kernelcache-agent`, in `localmodelcache`. |
 | Settings | ConfigMap `localmodelcache-config`, in `localmodelcache`. See [Install](install.md#settings). |
 
@@ -139,6 +147,7 @@ and `storageKey`. Values longer than 63 characters are shortened and end with a 
 | --- | --- |
 | `<hostPath>/models/<storage key>` | A complete model. The claims of the cache are rooted here. |
 | `<hostPath>/.partial/<storage key>` | A download in progress. It moves to `models/` once its Job succeeds. |
+| `<hostPath>/.partial/<storage key>.deleted` | A model that the node agent deletes. |
 
 `<hostPath>` is `localmodelcache.localmodelnode.controller.hostPath`, `/mnt/models` by default and
 `/var/mnt/models` on OpenShift. It must be the path of the node groups' volumes.

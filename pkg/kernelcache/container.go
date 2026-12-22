@@ -31,8 +31,9 @@ import (
 const (
 	vllmCacheRootEnv = "VLLM_CACHE_ROOT"
 	// defaultVLLMCachePath is where the webhook mounts the cache, and points vLLM to, when the
-	// runtime sets no VLLM_CACHE_ROOT. It is not vLLM's own default under HOME: images often
-	// make /root 0700, which keeps out the non-root UID that OpenShift runs them as.
+	// runtime sets no VLLM_CACHE_ROOT, and no HOME that the cache can follow. It is not vLLM's own
+	// default under the HOME of the image: images often make /root 0700, which keeps out the
+	// non-root UID that OpenShift runs them as.
 	defaultVLLMCachePath = "/var/cache/vllm"
 	defaultOCIPath       = "io.vllm.cache"
 	tritonOCIPath        = "io.triton.cache"
@@ -97,6 +98,36 @@ func ResolveContainerPath(container *corev1.Container, requested string) (string
 	return defaultVLLMCachePath, nil
 }
 
+// SetsCacheRoot reports whether a container has VLLM_CACHE_ROOT, which decides its cache path.
+func SetsCacheRoot(container *corev1.Container) bool {
+	return hasEnv(container, vllmCacheRootEnv)
+}
+
+// DefaultPathUse returns what of a container names a folder of the default cache path, which the
+// webhook makes: a variable, a volume, or its command. It is empty when nothing does.
+func DefaultPathUse(container *corev1.Container) string {
+	for _, env := range container.Env {
+		if strings.Contains(env.Value, defaultVLLMCachePath) {
+			return "variable " + env.Name
+		}
+	}
+	for _, mount := range container.VolumeMounts {
+		if strings.HasPrefix(path.Clean(mount.MountPath)+"/", defaultVLLMCachePath+"/") {
+			return "volume " + mount.Name
+		}
+	}
+	if slices.ContainsFunc(slices.Concat(container.Command, container.Args), func(argument string) bool { return strings.Contains(argument, defaultVLLMCachePath) }) {
+		return "command"
+	}
+	return ""
+}
+
+// IsVLLMCache reports whether an OCI cache path, or the default one if it is empty, holds the
+// cache of vLLM, whose folder the webhook sets.
+func IsVLLMCache(ociPath string) bool {
+	return ociPath == "" || ociPath == defaultOCIPath
+}
+
 // ResolveConsumerContainerPath resolves where a Pod that uses a cache needs it. vLLM reads its
 // cache from VLLM_CACHE_ROOT, so a runtime that sets its own gets the vLLM cache there, whatever
 // path the Pod that captured it used. Otherwise the recorded path applies.
@@ -138,10 +169,17 @@ var runtimeCacheFolders = []CacheFolder{
 	// and later with it.
 	{Env: "TILELANG_CACHE_DIR", Folder: "tilelang"},
 	// The kernels of functions decorated with CuTeDSL's cute.jit, under /tmp by default. What
-	// cute.compile compiles, as most of vLLM's CuTeDSL kernels, is never written to disk.
+	// cute.compile compiles, as most of vLLM's CuTeDSL kernels, is never written to disk, unless the
+	// library does so itself, as FlashAttention 4 does.
 	{Env: "CUTE_DSL_CACHE_DIR", Folder: "cutedsl"},
 	// cuTile's kernels, which some of FlashInfer's are, ~/.cache/cutile-python by default.
 	{Env: "CUDA_TILE_CACHE_DIR", Folder: "cutile"},
+	// FlashAttention 4's kernels, which vLLM uses on data-center Blackwell GPUs and for some models on
+	// Hopper GPUs, under /tmp by default.
+	{Env: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Folder: "flashattention", Set: map[string]string{"FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED": "1"}},
+	// Humming's kernels, ~/.humming/cache by default. vLLM prefers them for quantized models on
+	// Hopper GPUs. Its locks stay in HUMMING_TMP_DIR.
+	{Env: "HUMMING_CACHE_DIR", Folder: "humming"},
 	// The DeepGEMM kernels that FlashInfer compiles with nvcc for FP8 models on Hopper GPUs,
 	// ~/.tensorrt_llm by default. vLLM's and SGLang's own DeepGEMM have caches of their own.
 	{Env: "TRTLLM_DG_CACHE_DIR", Folder: "trtllm_dg"},
@@ -248,8 +286,9 @@ func movesCache(container *corev1.Container, cacheEnv string) bool {
 // mounts, so that the capture takes them and later Pods load them. Without VLLM_CACHE_ROOT, vLLM
 // derives its cache from HOME, which the image or the platform sets (OpenShift runs images with
 // HOME=/), and would write beside the mount; the other caches live under HOME or /tmp. A variable
-// that the container sets itself, to any value, is kept. One that it sets only through envFrom is
-// not seen, and the value set here wins, as env does over envFrom.
+// that the container sets itself, to any value, is kept, and a cache that it places itself is not
+// turned on either. One that it sets only through envFrom is not seen, and the value set here wins,
+// as env does over envFrom.
 func PinCacheEnvironment(container *corev1.Container, caches []CacheFolder, ociPath, containerPath string) {
 	if ociPath != defaultOCIPath {
 		return

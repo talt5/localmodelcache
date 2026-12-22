@@ -214,6 +214,17 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Setup the controller that runs the node agent on the nodes of the node groups.
+	setupLog.Info("Setting up node agent controller")
+	if err = (&localmodelcontroller.NodeAgentReconciler{
+		Client:   mgr.GetClient(),
+		Recorder: mgr.GetEventRecorder("localmodelcache-controller"),
+		Log:      ctrl.Log.WithName("v1alpha1Controllers").WithName("NodeAgent"),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "v1alpha1Controllers", "NodeAgent")
+		os.Exit(1)
+	}
+
 	// Setup KernelCache capture identity and status controllers.
 	setupLog.Info("Setting up v1alpha1 KernelCache capture controller")
 	if err = (&kernelcachecontroller.KernelCacheCaptureControllerReconciler{

@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
@@ -42,6 +43,12 @@ func cacheOptions() (cache.Options, error) {
 			&corev1.ConfigMap{}: {Namespaces: map[string]cache.Config{
 				constants.SystemNamespace: {
 					FieldSelector: fields.OneTermEqualSelector("metadata.name", constants.LocalModelConfigMapName),
+				},
+			}},
+			// The controller may read no other DaemonSet.
+			&appsv1.DaemonSet{}: {Namespaces: map[string]cache.Config{
+				constants.SystemNamespace: {
+					FieldSelector: fields.OneTermEqualSelector("metadata.name", constants.NodeAgentDaemonSetName),
 				},
 			}},
 		},

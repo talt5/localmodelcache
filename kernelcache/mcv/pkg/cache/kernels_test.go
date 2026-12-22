@@ -106,6 +106,10 @@ func TestCountKernels(t *testing.T) {
 	folders, err := CountKernels(writeCache(t, map[string]string{
 		"tilelang/a/executable.so":         elfFile,
 		"tilelang/cuda-binaries/a.cubin":   elfFile,
+		"flashattention/5f/fwd/a.o":        elfFile,
+		"flashattention/5f/fwd/a.lock":     "",
+		"humming/5f/kernel.cubin":          elfFile,
+		"humming/5f/kernel.cu":             "#include <humming/kernel/humming.cuh>",
 		"triton/.triton/cache/K/k.cubin":   elfFile,
 		"triton/.triton/cache/K/k.json":    tritonKernelJSON,
 		"modelinfos/m.json":                "{}",
@@ -115,7 +119,7 @@ func TestCountKernels(t *testing.T) {
 		"torch_compile_cache/a/k/kernel.o": elfFile,
 	}))
 	require.NoError(t, err)
-	require.Equal(t, ". 1, tilelang 2, torch_compile_cache 1, triton 1", DescribeKernels(folders))
+	require.Equal(t, ". 1, flashattention 1, humming 1, tilelang 2, torch_compile_cache 1, triton 1", DescribeKernels(folders))
 	require.Empty(t, DescribeKernels(nil))
 }
 
@@ -127,4 +131,28 @@ func TestDescribeKernelsStaysShort(t *testing.T) {
 	description := DescribeKernels(folders)
 	require.Contains(t, description, "f19 1, and 5 more folders")
 	require.NotContains(t, description, "f20")
+}
+
+// The capture looks for Triton's kernels in the whole cache, where other libraries keep JSON files too.
+func TestCheckFirstKeyHashOfOtherLibraries(t *testing.T) {
+	for name, tc := range map[string]struct {
+		content string
+		match   bool
+		fails   bool
+	}{
+		"Triton's kernel":          {content: tritonKernelJSON, match: true},
+		"vLLM's model info":        {content: `{"hash":"5d41402a","modelinfo":{}}`},
+		"Humming's command":        {content: `["nvrtc_compile","--input"]`},
+		"a kernel cut off":         {content: `{"hash":"5d41402a"`, fails: true},
+		"a hash of another format": {content: `{"hash":["5d41402a"]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "k.json")
+			writeTestFile(t, file, []byte(tc.content))
+			match, err := checkFirstKeyHash(file)
+			if match != tc.match || (err != nil) != tc.fails {
+				t.Fatalf("checkFirstKeyHash() = %v, %v, want %v, an error: %v", match, err, tc.match, tc.fails)
+			}
+		})
+	}
 }

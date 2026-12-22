@@ -61,7 +61,7 @@ this refuses it. values.schema.json checks the names, and this what it cannot sa
 ResolveCacheFolders in pkg/kernelcache/runtimecaches.go has the same rules and reasons.
 */}}
 {{- define "localmodelcache.runtimeCaches" -}}
-{{- $builtIn := list "nv" "triton" "inductor" "flashinfer" "tilelang" "cutedsl" "cutile" "trtllm_dg" "b12x" "quack" "minfer_fmha" "minfer_mm_sparse_attn" "sglang_jit" "sglang" -}}
+{{- $builtIn := list "nv" "triton" "inductor" "flashinfer" "tilelang" "cutedsl" "cutile" "flashattention" "humming" "trtllm_dg" "b12x" "quack" "minfer_fmha" "minfer_mm_sparse_attn" "sglang_jit" "sglang" -}}
 {{- $caches := .Values.localmodelcache.kernelcache.runtimeCaches | default dict -}}
 {{- $owners := dict -}}
 {{- range $folder, $cache := $caches -}}

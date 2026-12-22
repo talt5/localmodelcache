@@ -1,25 +1,62 @@
 # Upgrade
 
-## From v0.7.0 to v0.7.1
+## From v0.7 to v0.8
 
-The CRDs do not change.
+Upgrade the CRD chart first, then `localmodelcache`.
+
+**The node agent runs on the nodes of your node groups.** The controller now places it by the
+`nodeAffinity` of the `LocalModelNodeGroup`s, as it places the kernel cache agent by the
+`KernelCacheNodeGroup`s. Until now the agent ran on the nodes labelled `local.cache.ai/node=worker`.
+Keep the label where a node group selects it, as the ones in the samples do. It has no other use now.
+
+**Action required** if a node group selects nodes that should not store models, and only the missing
+label kept the agent off them: they now get an agent and download the pinned models. Narrow the
+group's `nodeAffinity` before the upgrade. This lists the nodes of each group:
+
+```sh
+kubectl get localmodelnodegroups -o custom-columns='GROUP:.metadata.name,NODES:.status.nodes[*].name'
+```
+
+- The chart values `localmodelcache.localmodelnode.controller.nodeSelector` and `affinity` are gone,
+  and ignored when set. `tolerations` stays and applies to all node groups. A `LocalModelNodeGroup`
+  can also have `tolerations` of its own.
+- A node in no group loses its agent, even with the label. An agent stays, or returns, where the
+  `LocalModelNode` still reports models for a group that the node left. It deletes them once their
+  caches are gone, and then leaves.
+- A node that left its group no longer lists the models that it had not downloaded.
+- The controller's role can now read and patch the DaemonSet `localmodelcache-node-agent`.
+- With a tool that renders the chart with `helm template`, such as Argo CD, the agent runs on every
+  node that has no taint from the first sync until the controller starts.
 
 **Kernel caches are captured once more.** The webhook now also points the caches of TileLang, CuTeDSL,
-cuTile, FlashInfer's DeepGEMM, b12x, QuACK, MiniMax M3's attention and SGLang's own kernels into the cache
-path, and places Triton's with `TRITON_CACHE_DIR` instead of `TRITON_HOME`. The caches that it moves are
-part of a cache's identity, so the caches captured before the upgrade do not fit: each workload's Pods
-start once without their cache, and the next Pod on each GPU or CPU model captures. Delete the old
-`KernelCache`s once the new ones are `Ready`. If a workload sets one of the variables in
-[Settings of the runtime](kernel-cache.md#settings-of-the-runtime) through `envFrom`, set it under `env`
-to keep it.
+cuTile, FlashAttention 4, Humming, FlashInfer's DeepGEMM, b12x, QuACK, MiniMax M3's attention and
+SGLang's own kernels into the cache path, and places Triton's with `TRITON_CACHE_DIR` instead of
+`TRITON_HOME`. The caches that it moves are part of a cache's identity, so the caches captured before the
+upgrade do not fit: each workload's Pods start once without their cache, and the next Pod on each GPU or
+CPU model captures. Delete the old `KernelCache`s once the new ones are `Ready`. If a workload sets one of
+the variables in [Settings of the runtime](kernel-cache.md#settings-of-the-runtime) through `envFrom`, set
+it under `env` to keep it.
 
 **vLLM starts faster from its cache.** With `TRITON_HOME`, vLLM 0.35 did not find the Triton kernels of
 its sampler in the cache, and compiled them again at every start, which took five to ten seconds.
+
+**FlashAttention 4 now keeps its kernels on disk**, in the cache path. It does not by default, so the
+webhook sets `FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED` to `1`. To keep that off, set it to `0` under `env`
+in the runtime container.
 
 **Captured caches load where a policy pins image digests.** Where a policy engine replaces the tag of
 the runtime's image with its digest after LocalModelCache admits the Pod, as Kyverno's `verifyImages`
 does by default, captured caches never loaded. The caches that these workloads capture after the
 upgrade do.
+
+**The kernel cache follows `HOME`.** When the runtime container sets `HOME` and no `VLLM_CACHE_ROOT`, its
+cache path moves from `/var/cache/vllm` to `$HOME/.cache/vllm` when its cache is captured once more, if the
+container can still write to the rest of `$HOME/.cache`. Otherwise it stays, as it does while a variable of
+the container points to it, such as `TRITON_CACHE_DIR: /var/cache/vllm/triton`. See
+[A cache in HOME](kernel-cache.md#a-cache-in-home).
+**Action required** if the container's image or an `envFrom` source uses `/var/cache/vllm`, or its start
+script replaces `$HOME/.cache`, which the webhook cannot see: set `VLLM_CACHE_ROOT: /var/cache/vllm` to
+keep the path.
 
 **Models that vLLM runs without `torch.compile` get a cache**, such as DeepSeek V4.1. Before, their
 capture failed with `NoKernels`. If you set `TRITON_CACHE_DIR` and `TILELANG_CACHE_DIR` to work around it, you can remove
@@ -76,6 +113,14 @@ a private address were always refused. List these hosts in the new Helm value
 
 The Helm values `enableOciModelSupport`, `ociModelMode` and `storageSecretNameAnnotation` of
 `localmodelcache.storage` are gone. They did nothing.
+
+To go back to v0.7, label the nodes again and install the v0.7 charts with `helm upgrade`. Helm
+leaves the affinity that the controller set, so remove it afterwards:
+
+```sh
+kubectl patch daemonset localmodelcache-node-agent -n localmodelcache --type=json \
+  -p '[{"op": "remove", "path": "/spec/template/spec/affinity"}]'
+```
 
 ## From v0.6 to v0.7
 
