@@ -456,7 +456,7 @@ kubectl logs -n localmodelcache deployment/localmodelcache-controller-manager | 
 | `ImageDeletionFailed` with `401`, `403` or `forbidden` | The controller may not delete in the registry, or the image stream tags on OpenShift | Delete the image by hand, and grant the controller the right to delete. |
 | `ImageDeletionFailed` with `get registry CA ConfigMap` | The ConfigMap of `registry.caConfigMapRef` is neither in the cache's namespace nor in the controller's. A namespace that is being deleted loses its own | Delete the image by hand, and create the ConfigMap in the controller's namespace. |
 | `ImageDeletionFailed` with `outside configured endpoint` | The image is in another registry than `registry.endpoint` | Delete the image by hand. |
-| `ImageRetained` | Another `KernelCache` uses the same image | Nothing: the image goes with the last of them. |
+| `ImageRetained` | Another `KernelCache` uses the same image, or a capture that has no `KernelCache` yet | Nothing: the image goes with the last of them. |
 | `Terminating` for longer, with no event | The controller does not run | Start it. Remove the finalizer `local.cache.ai/kernelcache-image-finalizer` by hand only when you uninstall without the controller: the image then stays. |
 
 ## Report a problem

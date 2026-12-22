@@ -239,6 +239,42 @@ func TestDeletingACacheKeepsAnImageThatAnotherCacheUses(t *testing.T) {
 	require.Contains(t, event, "other-team/copied")
 }
 
+// A capture can push the image of a KernelCache that is being deleted: a runtime that compiles the
+// same files again gives the same image.
+func TestDeletingACacheKeepsAnImageThatACaptureWaitsFor(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status v1alpha1.KernelCacheCaptureStatus
+		keeps  bool
+	}{
+		"pushed, not complete yet":            {status: v1alpha1.KernelCacheCaptureStatus{Phase: v1alpha1.KernelCacheCapturePhasePushing}, keeps: true},
+		"complete, without a KernelCache yet": {status: v1alpha1.KernelCacheCaptureStatus{Phase: v1alpha1.KernelCacheCapturePhaseComplete}, keeps: true},
+		"complete, with the KernelCache that is being deleted": {status: v1alpha1.KernelCacheCaptureStatus{
+			Phase: v1alpha1.KernelCacheCapturePhaseComplete, KernelCacheRef: &v1alpha1.NamespacedName{Namespace: "team", Name: "captured"},
+		}},
+		"failed after the push": {status: v1alpha1.KernelCacheCaptureStatus{Phase: v1alpha1.KernelCacheCapturePhaseFailed}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newImageHarness(t, 0, "")
+			image := h.pushSignedImage("team/kernel-cache-vllm")
+			captured := capturedCache("captured", image.String(), constants.KernelCacheImageFinalizer)
+			require.NoError(t, h.client.Create(t.Context(), captured))
+			capture := &v1alpha1.KernelCacheCapture{ObjectMeta: metav1.ObjectMeta{Name: "vllm-kcc", Namespace: "team"}, Status: tc.status}
+			capture.Status.RuntimeResult = map[string]string{runtimeResultImageReferenceKey: image.String()}
+			require.NoError(t, h.client.Create(t.Context(), capture))
+
+			h.deleteAndReconcile(captured)
+
+			require.True(t, h.gone(captured))
+			require.Equal(t, tc.keeps, h.imageExists(image))
+			event := <-h.recorder.Events
+			if tc.keeps {
+				require.Contains(t, event, "ImageRetained")
+				require.Contains(t, event, "KernelCacheCapture team/vllm-kcc")
+			}
+		})
+	}
+}
+
 func TestDeletingACapturedCacheWithThePolicyRetainKeepsItsImage(t *testing.T) {
 	h := newImageHarness(t, 0, "")
 	image := h.pushSignedImage("team/kernel-cache-vllm")
