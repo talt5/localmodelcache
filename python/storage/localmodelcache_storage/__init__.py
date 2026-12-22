@@ -14,5 +14,6 @@
 
 # flake8: noqa
 
+from . import tls  # Before the modules that import the clients.
 from .logging import configure_logging, logger
 from .localmodelcache_storage import Storage

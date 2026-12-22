@@ -332,7 +332,7 @@ _OCI_INDEX_MEDIA_TYPES = {
 # streaming reader must be opened with the matching mode; a hardcoded "r|gz" mis-reads
 # uncompressed and zstd layers. zstd (application/vnd.oci.image.layer.v1.tar+zstd) is common
 # in newer containerd/buildx/GHCR/ECR: Python stdlib tarfile only gains native zstd support
-# in 3.14 and the storage-initializer runs 3.11, so zstd layers are decompressed via the
+# in 3.14 and the storage-initializer runs 3.13, so zstd layers are decompressed via the
 # zstandard package (see _LAYER_ZSTD_MEDIA_TYPES) and then read as an uncompressed tar
 # stream (mode "r|"). Any layer mediaType not in this map is a non-tar blob and is skipped.
 _LAYER_MEDIA_TYPE_MODES = {
