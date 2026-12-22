@@ -100,6 +100,10 @@ func TestCountKernels(t *testing.T) {
 	folders, err := CountKernels(writeCache(t, map[string]string{
 		"tilelang/a/executable.so":         elfFile,
 		"tilelang/cuda-binaries/a.cubin":   elfFile,
+		"flashattention/5f/fwd/a.o":        elfFile,
+		"flashattention/5f/fwd/a.lock":     "",
+		"humming/5f/kernel.cubin":          elfFile,
+		"humming/5f/kernel.cu":             "#include <humming/kernel/humming.cuh>",
 		"triton/.triton/cache/K/k.cubin":   elfFile,
 		"triton/.triton/cache/K/k.json":    tritonKernelJSON,
 		"modelinfos/m.json":                "{}",
@@ -109,7 +113,7 @@ func TestCountKernels(t *testing.T) {
 		"torch_compile_cache/a/k/kernel.o": elfFile,
 	}))
 	require.NoError(t, err)
-	require.Equal(t, ". 1, tilelang 2, torch_compile_cache 1, triton 1", DescribeKernels(folders))
+	require.Equal(t, ". 1, flashattention 1, humming 1, tilelang 2, torch_compile_cache 1, triton 1", DescribeKernels(folders))
 	require.Empty(t, DescribeKernels(nil))
 }
 

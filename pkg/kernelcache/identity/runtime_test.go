@@ -75,6 +75,10 @@ func TestRuntimeEnvHash(t *testing.T) {
 		require.NotEqual(t, base, hash(nil, corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASHINFER"}, corev1.EnvVar{Name: name, Value: "1"}),
 			"%s decides the path that vLLM keys its compiled models by, in offline mode", name)
 	}
+	for _, name := range []string{"FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED", "FLASH_ATTENTION_ARCH", "FA_LOG_LEVEL", "HUMMING_COMPILER"} {
+		require.NotEqual(t, base, hash(nil, corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASHINFER"}, corev1.EnvVar{Name: name, Value: "1"}),
+			"%s changes the kernels that a library compiles", name)
+	}
 }
 
 func TestRuntimeEnvHashCountsHuggingFaceOnlyForModelIDs(t *testing.T) {
@@ -189,6 +193,8 @@ func TestRuntimeEnvHashCountsTheCachesThatTheWebhookMoves(t *testing.T) {
 		{Name: "TILELANG_CACHE_DIR", Value: "/cache/tilelang"},
 		{Name: "CUTE_DSL_CACHE_DIR", Value: "/cache/cutedsl"},
 		{Name: "CUDA_TILE_CACHE_DIR", Value: "/cache/cutile"},
+		{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Value: "/cache/flashattention"},
+		{Name: "HUMMING_CACHE_DIR", Value: "/cache/humming"},
 		{Name: "SGLANG_CACHE_DIR", Value: "/cache/sglang"},
 	}
 	entries := make([]string, 0, len(own))

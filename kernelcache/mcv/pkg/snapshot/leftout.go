@@ -32,6 +32,10 @@ const whiteoutPrefix = ".wh."
 // ends early leaves parts of one there.
 const stagingFolder = ".staging"
 
+// unfinishedKernel is the file that Humming compiles a kernel into before it renames it. A process
+// that ends early leaves it there.
+const unfinishedKernel = "kernel_tmp.cubin"
+
 // LeftOut says why a capture leaves an entry out of a cache, or returns "" for an entry that it
 // takes. relative is the entry's path in the cache, with slashes. The snapshot and the image both
 // ask it, so that they agree on what a cache holds. One such entry must not cost the runtime its
@@ -44,6 +48,8 @@ func LeftOut(relative string, entry fs.DirEntry) string {
 		return "it holds downloads of Hugging Face, not kernels"
 	case entry.IsDir() && entry.Name() == stagingFolder:
 		return "TileLang keeps unfinished kernels there"
+	case !entry.IsDir() && entry.Name() == unfinishedKernel:
+		return "Humming had not finished this kernel"
 	case entry.IsDir() && isModelData(entry.Name()):
 		return "it holds model data of SGLang, not kernels"
 	case !entry.IsDir() && isWeights(entry.Name()):

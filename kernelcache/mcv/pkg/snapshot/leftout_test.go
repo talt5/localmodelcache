@@ -61,6 +61,8 @@ func TestLeftOutSaysWhy(t *testing.T) {
 		"tilelang":                   {fs.ModeDir | 0o700, ""},
 		".triton":                    {fs.ModeDir | 0o700, ""},
 		".staging":                   {fs.ModeDir | 0o700, "TileLang keeps unfinished kernels"},
+		"kernel.cubin":               {0o600, ""},
+		"kernel_tmp.cubin":           {0o600, "Humming had not finished"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			entries, err := fs.ReadDir(fstest.MapFS{name: {Mode: test.mode}}, ".")

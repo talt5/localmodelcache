@@ -281,14 +281,16 @@ func TestPodMutatorWarnsThatItsVariablesWinOverEnvFrom(t *testing.T) {
 		"envFrom": {
 			envFrom: envFrom,
 			warning: `kernel cache: container "vllm" takes variables from envFrom, which the webhook cannot read; ` +
-				`its CUDA_CACHE_PATH, TRITON_HOME, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR, SGLANG_CACHE_DIR ` +
+				`its CUDA_CACHE_PATH, TRITON_HOME, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR, ` +
+				`FLASH_ATTENTION_CUTE_DSL_CACHE_DIR, FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED, HUMMING_CACHE_DIR, SGLANG_CACHE_DIR ` +
 				`under env win over the same variables there: set them, and SGLANG_USE_SGL_FA3_KERNEL, under env to choose their values`,
 		},
 		"envFrom, with SGLang's FA3 kernels off": {
 			envFrom: envFrom,
 			env:     []corev1.EnvVar{fa3Off},
 			warning: `kernel cache: container "vllm" takes variables from envFrom, which the webhook cannot read; ` +
-				`its CUDA_CACHE_PATH, TRITON_HOME, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR ` +
+				`its CUDA_CACHE_PATH, TRITON_HOME, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR, ` +
+				`FLASH_ATTENTION_CUTE_DSL_CACHE_DIR, FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED, HUMMING_CACHE_DIR ` +
 				`under env win over the same variables there: set them under env to choose their values`,
 		},
 		"no envFrom": {},

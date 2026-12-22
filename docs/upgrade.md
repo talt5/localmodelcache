@@ -4,12 +4,17 @@
 
 The CRDs do not change.
 
-**Kernel caches are captured once more.** The webhook now also points the caches of TileLang, CuTeDSL
-and cuTile into the cache path. The caches that it moves are part of a cache's identity, so the caches
-captured before the upgrade do not fit: each workload's Pods start once without their cache, and the
-next Pod on each GPU or CPU model captures. Delete the old `KernelCache`s once the new ones are
-`Ready`. If a workload sets `TILELANG_CACHE_DIR`, `CUTE_DSL_CACHE_DIR` or `CUDA_TILE_CACHE_DIR` through
-`envFrom`, set it under `env` to keep it.
+**Kernel caches are captured once more.** The webhook now also points the caches of TileLang, CuTeDSL,
+cuTile, FlashAttention 4 and Humming into the cache path. The caches that it moves are part of a
+cache's identity, so the caches captured before the upgrade do not fit: each workload's Pods start
+once without their cache, and the next Pod on each GPU or CPU model captures. Delete the old
+`KernelCache`s once the new ones are `Ready`. If a workload sets `TILELANG_CACHE_DIR`,
+`CUTE_DSL_CACHE_DIR`, `CUDA_TILE_CACHE_DIR`, `FLASH_ATTENTION_CUTE_DSL_CACHE_DIR` or
+`HUMMING_CACHE_DIR` through `envFrom`, set it under `env` to keep it.
+
+**FlashAttention 4 now keeps its kernels on disk**, in the cache path. It does not by default, so the
+webhook sets `FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED` to `1`. To keep that off, set it to `0` under `env`
+in the runtime container.
 
 **Models that vLLM runs without `torch.compile` get a cache**, such as DeepSeek V4.1. Before, their
 capture failed with `NoKernels`. If you set `TRITON_CACHE_DIR` and `TILELANG_CACHE_DIR` to work around it, you can remove
