@@ -97,7 +97,7 @@ func TestMCVWritesWhyItFailed(t *testing.T) {
 	code, result = runMCV(t, create...)
 	require.Equal(t, exitNoKernels, code)
 	require.Equal(t, imgbuild.CreateStateFailed, result.State)
-	require.Contains(t, result.Message, "no vLLM, Triton or Habana cache among modelinfos")
+	require.Contains(t, result.Message, "no compiled file among modelinfos")
 
 	kernel := filepath.Join(cacheDir, "torch_compile_cache", "torch_aot_compile", "0123456789abcdef0123456789abcdef", "rank_0_0", "model")
 	require.NoError(t, os.MkdirAll(filepath.Dir(kernel), 0o700))

@@ -201,7 +201,7 @@ class CaptureEntrypointTest(unittest.TestCase):
         with self.capture_of(
             self.mcv_fails(
                 capture_entrypoint.MCV_EXIT_NO_KERNELS,
-                "no compiled kernels found: no vLLM, Triton or Habana cache among modelinfos",
+                "no compiled kernels found: no compiled file among modelinfos",
             )
         ) as result:
             self.assertEqual("NoKernels", result["reason"])
@@ -425,6 +425,67 @@ class CheckTest(unittest.TestCase):
     def test_a_runtime_that_compiles_nothing_ignored_nothing(self):
         result = self.check(("nv/ComputeCache",), VLLM_CACHE)
         self.assertEqual("Used", result["state"], result)
+
+    def check_files(self, runtime, source, links=()):
+        """Check caches of files, given as {path: content}. links are files of the cache that the
+        linker linked rather than copied."""
+        with tempfile.TemporaryDirectory() as directory:
+            runtime_dir = os.path.join(directory, "runtime")
+            source_dir = os.path.join(directory, "source")
+            for root, files in ((runtime_dir, runtime), (source_dir, source)):
+                os.makedirs(root)
+                for path, content in files.items():
+                    os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
+                    with open(os.path.join(root, path), "wb") as file:
+                        file.write(content)
+            for path in links:
+                os.makedirs(os.path.dirname(os.path.join(runtime_dir, path)), exist_ok=True)
+                os.symlink(f"/not/in/this/container/{path}", os.path.join(runtime_dir, path))
+            return capture_entrypoint.check_cache(runtime_dir, source_dir)
+
+    def tilelang(self, *keys):
+        return {
+            f"tilelang/0.1.12/linux-x86_64/kernels/{key}/{name}": content
+            for key in keys
+            for name, content in (("executable.so", b"\x7fELF"), ("device_kernel.cu", b"void f();"))
+        }
+
+    def test_the_kernels_of_a_library_count(self):
+        # vLLM runs DeepSeek V4.1 without torch.compile: only the caches of libraries tell.
+        triton = {"triton/.triton/cache/K/kernel.cubin": b"\x7fELF"}
+        cache = {**self.tilelang("a", "b", "c"), **triton}
+        result = self.check_files(cache, cache)
+        self.assertEqual("Used", result["state"], result)
+        self.assertEqual(
+            "compiled files in the cache: tilelang 3, triton 1; new compiled files: none",
+            result["message"],
+        )
+        result = self.check_files({**cache, **self.tilelang("d", "e", "f")}, cache)
+        self.assertEqual("Ignored", result["state"], result)
+        self.assertEqual(
+            "the runtime compiled again: tilelang (3 new compiled files, and the cache has 3)",
+            result["message"],
+        )
+
+    def test_a_few_more_kernels_do_not_mean_that_the_cache_was_ignored(self):
+        cache = self.tilelang("a", "b", "c")
+        newlib = {"newlib/k.so": b"\x7fELF", "newlib/k.json": b"{}"}
+        result = self.check_files({**cache, **self.tilelang("d"), **newlib}, cache)
+        self.assertEqual("Used", result["state"], result)
+        self.assertEqual(
+            "compiled files in the cache: tilelang 3; new compiled files: newlib 1, tilelang 1",
+            result["message"],
+        )
+
+    def test_linked_files_are_the_caches_own(self):
+        cache = self.tilelang("a")
+        result = self.check_files({}, cache, links=[*cache, "tilelang/dangling.so"])
+        self.assertEqual("Used", result["state"], result)
+
+    def test_the_driver_and_files_that_are_no_kernels_do_not_count(self):
+        cache = self.tilelang("a")
+        runtime = {**cache, "nv/ComputeCache/a": b"\x7fELF", "modelinfos/m.json": b"{}"}
+        self.assertEqual("Used", self.check_files(runtime, cache)["state"])
 
     def test_many_folders_are_counted_rather_than_named(self):
         compiled = tuple(f"torch_compile_cache/{index:010d}/rank_0_0" for index in range(8))

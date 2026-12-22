@@ -201,6 +201,17 @@ func TestInjectKernelCacheMountRejectsUnresolvedEnvironment(t *testing.T) {
 	require.ErrorContains(t, err, "VLLM_CACHE_ROOT uses valueFrom")
 }
 
+// The runtime's volume at the cache path gets the cache, however the path is spelled.
+func TestCacheTargetIsTheRuntimesVolume(t *testing.T) {
+	podSpec := &corev1.PodSpec{Volumes: []corev1.Volume{{Name: "cache", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}}
+	container := &corev1.Container{Name: "vllm", VolumeMounts: []corev1.VolumeMount{{Name: "cache", MountPath: "/var/cache/vllm/"}}}
+	mount, err := ensureKernelCacheTargetMount(podSpec, container, v1alpha1.KernelCachePath{ContainerPath: "/var/cache/vllm"})
+	require.NoError(t, err)
+	require.Equal(t, "cache", mount.Name)
+	require.Len(t, podSpec.Volumes, 1)
+	require.Len(t, container.VolumeMounts, 1)
+}
+
 // runtimeCacheEnv is the environment that the webhook adds, after VLLM_CACHE_ROOT, for the
 // runtime's other caches in a vLLM cache path.
 func runtimeCacheEnv(root string) []corev1.EnvVar {
@@ -209,6 +220,9 @@ func runtimeCacheEnv(root string) []corev1.EnvVar {
 		{Name: "TRITON_HOME", Value: root + "/triton"},
 		{Name: "TORCHINDUCTOR_CACHE_DIR", Value: root + "/inductor"},
 		{Name: "FLASHINFER_WORKSPACE_BASE", Value: root + "/flashinfer"},
+		{Name: "TILELANG_CACHE_DIR", Value: root + "/tilelang"},
+		{Name: "CUTE_DSL_CACHE_DIR", Value: root + "/cutedsl"},
+		{Name: "CUDA_TILE_CACHE_DIR", Value: root + "/cutile"},
 		{Name: "SGLANG_CACHE_DIR", Value: root + "/sglang"},
 	}
 }

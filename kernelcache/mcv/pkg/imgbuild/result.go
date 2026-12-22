@@ -30,6 +30,8 @@ type CreateResult struct {
 	ImageReference string    `json:"imageReference"`
 	CacheSizeBytes int64     `json:"cacheSizeBytes"`
 	CompletedAt    time.Time `json:"completedAt"`
+	// Kernels counts the compiled files in each folder of the cache, such as "tilelang 10, triton 28".
+	Kernels string `json:"kernels,omitempty"`
 	// Message says why a capture failed, or what the image leaves out.
 	Message string `json:"message,omitempty"`
 }

@@ -284,9 +284,32 @@ func (r *regardingRecorder) Eventf(regarding, _ runtime.Object, eventtype, reaso
 	r.notes = append(r.notes, eventtype+" "+reason+" "+fmt.Sprintf(note, args...))
 }
 
+// The owner of a Pod learns from an event that its runtime used the cache, and which kernels the
+// cache has. A runtime that did not use it is the KernelCacheReconciler's to report.
+func TestUsedCacheIsReportedOnThePod(t *testing.T) {
+	for result, want := range map[string][]string{
+		`{"state":"Used","message":"compiled files in the cache: tilelang 10; new compiled files: none"}`: {"Normal KernelCacheUsed The runtime started with KernelCache team/t4: compiled files in the cache: tilelang 10; new compiled files: none"},
+		`{"state":"Failed","message":"cannot read"}`:                                                      {"Warning KernelCacheCheckFailed Nothing tells whether the runtime used KernelCache team/t4: cannot read"},
+		ignoredResult:       nil,
+		"exec format error": nil,
+	} {
+		t.Run(result, func(t *testing.T) {
+			pod := checkedPod(t, "pod", checkStatus(loadedT4(), result, time.Now()))
+			recorder := &regardingRecorder{}
+			reconciler := &KernelCacheLinkerReconciler{Client: checkClient(t, nil, pod), Recorder: recorder}
+			_, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
+			require.NoError(t, err)
+			require.Equal(t, want, recorder.notes)
+		})
+	}
+}
+
 func TestCheckFinishedWakesTheCache(t *testing.T) {
 	running := checkedPod(t, "pod", readyStatus(loadedT4()))
 	ended := checkedPod(t, "pod", checkStatus(loadedT4(), ignoredResult, time.Now()))
 	require.True(t, consumerPodPredicate().Update(event.UpdateEvent{ObjectOld: running, ObjectNew: ended}))
 	require.False(t, consumerPodPredicate().Update(event.UpdateEvent{ObjectOld: ended, ObjectNew: ended.DeepCopy()}))
+	// The event on the Pod is recorded once.
+	require.True(t, linkerOrCheckFinished(event.UpdateEvent{ObjectOld: running, ObjectNew: ended}))
+	require.False(t, linkerOrCheckFinished(event.UpdateEvent{ObjectOld: ended, ObjectNew: ended.DeepCopy()}))
 }

@@ -77,13 +77,13 @@ func prepareBuildContext(buildType, cacheDir string) (*buildContext, error) {
 	return prepareBuildContextAt(filepath.Join(constants.MCVBuildDir, buildType), cacheDir)
 }
 
-// ErrNoKernels reports a cache directory that holds no vLLM, Triton or Habana cache.
+// ErrNoKernels reports a cache directory without compiled kernels.
 var ErrNoKernels = errors.New("no compiled kernels found")
 
 // ErrTooLarge reports a cache directory that holds more to pack than the size limit.
 var ErrTooLarge = errors.New("the cache is larger than the capture size limit")
 
-// noKernelsError explains a cache directory without a vLLM, Triton or Habana cache. A runtime
+// noKernelsError explains a cache directory without compiled kernels. A runtime
 // that compiled nothing there, such as vLLM's CPU build, leaves only metadata behind.
 func noKernelsError(cacheDir string) error {
 	entries, err := os.ReadDir(cacheDir)
@@ -94,7 +94,7 @@ func noKernelsError(cacheDir string) error {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	return fmt.Errorf("%w: no vLLM, Triton or Habana cache among %s", ErrNoKernels, strings.Join(names, ", "))
+	return fmt.Errorf("%w: no compiled file among %s", ErrNoKernels, strings.Join(names, ", "))
 }
 
 func prepareBuildContextAt(buildRoot, cacheDir string) (*buildContext, error) {

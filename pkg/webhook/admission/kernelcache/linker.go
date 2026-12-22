@@ -184,8 +184,9 @@ while [ "$#" -gt 0 ]; do
     # image volume refuses (EROFS). They create them again on demand.
     find "$target" -type l \( -name '*.lock' -o -name '*.log' \) -exec rm -f {} +
     # Runtimes also rewrite some small files in place, such as vLLM's index of its compiled
-    # graphs. They get copies of the small files; the large ones stay linked.
-    (cd "$source" && find . -type f ! -name '*.lock' ! -name '*.log' -size ` + kernelCacheLinkerCopyLimit + ` \
+    # graphs, and databases of any size, such as cuTile's. They get copies of those; the other
+    # large files stay linked.
+    (cd "$source" && find . -type f ! -name '*.lock' ! -name '*.log' \( -size ` + kernelCacheLinkerCopyLimit + ` -o -name '*.db*' \) \
         -exec cp --remove-destination --parents -t "$target" {} +)
     # The runtime can run as another user than the linker: it must still add and rewrite
     # files. Files that the runtime wrote before a node reboot are not the linker's to change.

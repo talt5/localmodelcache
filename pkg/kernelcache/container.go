@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -79,7 +80,8 @@ func ResolveContainerPath(container *corev1.Container, requested string) (string
 		return "", errors.New("container is required when containerPath is not specified")
 	}
 
-	for _, env := range container.Env {
+	// Kubernetes uses the last of two variables of one name.
+	for _, env := range slices.Backward(container.Env) {
 		if env.Name != vllmCacheRootEnv {
 			continue
 		}
@@ -126,6 +128,8 @@ type CacheFolder struct {
 //   - TRITON_CACHE_DIR, when set, is where vLLM keeps the Triton kernels of the models it
 //     compiles, instead of in its folder of each model.
 //   - XDG_CACHE_HOME would bring the models that Hugging Face downloads into the cache.
+//   - HOME would move every cache at once, and hide the models and tokens of Hugging Face from the
+//     runtime.
 var runtimeCacheFolders = []CacheFolder{
 	// The CUDA driver's JIT cache, ~/.nv/ComputeCache by default.
 	{"CUDA_CACHE_PATH", "nv"},
@@ -137,6 +141,14 @@ var runtimeCacheFolders = []CacheFolder{
 	// FlashInfer's JIT modules, autotuning and downloaded cubins, under ~/.cache/flashinfer by
 	// default.
 	{"FLASHINFER_WORKSPACE_BASE", "flashinfer"},
+	// TileLang's kernels, ~/.tilelang/cache by default. vLLM compiles the mHC kernels of DeepSeek V4
+	// and later with it.
+	{"TILELANG_CACHE_DIR", "tilelang"},
+	// The kernels of functions decorated with CuTeDSL's cute.jit, under /tmp by default. What
+	// cute.compile compiles, as most of vLLM's CuTeDSL kernels, is never written to disk.
+	{"CUTE_DSL_CACHE_DIR", "cutedsl"},
+	// cuTile's kernels, which some of FlashInfer's are, ~/.cache/cutile-python by default.
+	{"CUDA_TILE_CACHE_DIR", "cutile"},
 	// SGLang 1.0 keeps DeepGEMM, CuTe, Triton, Inductor, FlashInfer and the CUDA driver's caches
 	// there, unless they are set.
 	{sglangCacheDirEnv, "sglang"},

@@ -58,6 +58,9 @@ func TestLeftOutSaysWhy(t *testing.T) {
 		"model.gguf":                 {0o600, "model weights"},
 		"deep_gemm":                  {fs.ModeDir | 0o700, ""},
 		"nv":                         {fs.ModeDir | 0o700, ""},
+		"tilelang":                   {fs.ModeDir | 0o700, ""},
+		".triton":                    {fs.ModeDir | 0o700, ""},
+		".staging":                   {fs.ModeDir | 0o700, "TileLang keeps unfinished kernels"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			entries, err := fs.ReadDir(fstest.MapFS{name: {Mode: test.mode}}, ".")

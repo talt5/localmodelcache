@@ -160,7 +160,10 @@ A `LocalModelNamespaceCache` with `pvcRef` reports in its `Ready` condition. The
 | `local.cache.ai/kernelcache-sidecar-injection` is not `true` or `false` | The Pod starts without the kernel cache. |
 | The Pod has a volume of its own at a parent of the cache path, such as `/var/cache` | The Pod starts without the kernel cache. |
 | The registry of the cache does not answer | The Pod starts without the kernel cache: the node would have to reach the registry before the Pod starts. Right after a node reboots, Pods skip it until the registry answers. |
-| The runtime compiles nothing into the cache path | The capture fails with `no compiled kernels found`. |
+| The runtime compiles nothing into the cache path | The capture fails with `no compiled kernels found`. The next Pod of the revision captures again. |
+| The container is ready before the runtime compiles, for example because its probe always passes | The capture finds nothing, with an event on the Pod. The next Pod captures again, as early. |
+| The runtime runs the model without `torch.compile`, as vLLM does DeepSeek V4.1 | The capture takes the kernels of Triton, TileLang and the other libraries in the cache path. |
+| A library compiles kernels that it never writes to disk, such as CuTeDSL's `cute.compile` | They are compiled at every start, with or without a cache. |
 | The runtime runs as root and writes files with mode `0600` | The capture leaves out the files it cannot read. |
 | The cache path holds links or sockets, or a log that the runtime keeps writing to | The capture leaves them out and packs the rest. |
 | `HF_HOME` is under the cache path | The capture leaves out the downloaded models. |
