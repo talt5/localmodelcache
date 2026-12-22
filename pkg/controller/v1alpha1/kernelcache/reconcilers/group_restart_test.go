@@ -18,6 +18,9 @@ package reconcilers
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net"
 	"strings"
 	"testing"
 
@@ -27,7 +30,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -38,14 +40,17 @@ import (
 
 const groupCaptureName = "model-kcc-" + lwsTestRevision + "-w0-tesla-t4"
 
+// succeededCapture is what a capture container reports after it pushed an image.
+var succeededCapture = `{"state":"Succeeded","imageReference":"registry.example/team/kernel-cache-model@sha256:` + strings.Repeat("a", 64) + `"}`
+
 // replaceLeader replaces the leader of the group with a new Pod of the same name, as LWS does when it
-// restarts the group.
-func (h *groupHarness) replaceLeader(t *testing.T, uid types.UID, status corev1.PodStatus) {
+// restarts the group. The UID of the new Pod is model-0-again.
+func (h *groupHarness) replaceLeader(t *testing.T, status corev1.PodStatus) {
 	t.Helper()
 	require.NoError(t, h.Delete(t.Context(), h.pod(t, "model-0")))
 	require.NoError(t, h.clientset.CoreV1().Pods("team").Delete(t.Context(), "model-0", metav1.DeleteOptions{}))
 	leader := h.groupPod(t, 0, status)
-	leader.UID = uid
+	leader.UID = "model-0-again"
 	h.addPod(t, leader)
 }
 
@@ -78,7 +83,7 @@ func TestRestartedGroupCapturesAgain(t *testing.T) {
 				// The same Pod does not capture twice.
 				require.Equal(t, ctrl.Result{}, harness.reconcile(t, "model-0"))
 				require.Equal(t, first, harness.capture(t, groupCaptureName).Status.ActiveSession.ID)
-				harness.replaceLeader(t, "model-0-again", readyStatus(t4))
+				harness.replaceLeader(t, readyStatus(t4))
 			} else {
 				require.NoError(t, harness.Delete(t.Context(), harness.pod(t, "model-0")))
 				require.True(t, isTerminalCapture(harness.reconcileCaptures(t)))
@@ -107,7 +112,7 @@ func TestRestartedGroupDoesNotCarryOnASession(t *testing.T) {
 	harness.reconcile(t, "model-0")
 	first := harness.capture(t, groupCaptureName).Status.ActiveSession.ID
 
-	harness.replaceLeader(t, "model-0-again", runningStatus(t4))
+	harness.replaceLeader(t, runningStatus(t4))
 	harness.reconcile(t, "model-0")
 	container, _ := harness.captureContainer(t, "model-0")
 	require.Nil(t, container, "the runtime of the new leader is not ready")
@@ -120,6 +125,76 @@ func TestRestartedGroupDoesNotCarryOnASession(t *testing.T) {
 	require.NotEqual(t, first, capture.Status.ActiveSession.ID)
 	container, _ = harness.captureContainer(t, "model-0")
 	require.NotNil(t, container)
+}
+
+// The group restarts after a capture pushed its image, and before the controller completes it. The new
+// leader is not the Pod that captured, so its spec says nothing about the image.
+func TestCaptureOfAReplacedLeaderIsNotCompletedFromItsSuccessor(t *testing.T) {
+	t4 := gpumodel.Decision{GPUModel: teslaT4, Identified: true}
+	harness := newGroupHarness(t)
+	harness.addPod(t, harness.groupPod(t, 0, readyStatus(t4)))
+	harness.reconcile(t, "model-0")
+	harness.endCapture(t, "model-0", corev1.ContainerStateTerminated{Message: succeededCapture})
+	harness.reconcile(t, "model-0")
+	harness.replaceLeader(t, readyStatus(t4))
+
+	require.Equal(t, kernelCacheCaptureReasonProducerGone, failedCaptureReason(harness.reconcileCaptures(t)))
+	harness.reconcile(t, "model-0")
+	container, _ := harness.captureContainer(t, "model-0")
+	require.NotNil(t, container, "the new leader captures")
+}
+
+// LWS deletes the leader of a group first, and the garbage collector its workers after it. A worker
+// whose capture is not complete by then goes with its group, and the worker of the next one captures.
+func TestCaptureOfAWorkerWhoseLeaderWent(t *testing.T) {
+	t4 := gpumodel.Decision{GPUModel: teslaT4, Identified: true}
+	for name, restart := range map[string]func(*testing.T, *groupHarness){
+		"the leader is gone": func(t *testing.T, harness *groupHarness) {
+			require.NoError(t, harness.Delete(t.Context(), harness.pod(t, "model-0")))
+		},
+		"another leader has its name": func(t *testing.T, harness *groupHarness) {
+			harness.replaceLeader(t, readyStatus(t4))
+		},
+		"the StatefulSet of the workers is gone": func(t *testing.T, harness *groupHarness) {
+			require.NoError(t, harness.Delete(t.Context(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "model-0"}}))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			harness := newGroupHarness(t)
+			harness.addPod(t, harness.groupPod(t, 0, readyStatus(t4)))
+			harness.addPod(t, harness.groupPod(t, 1, runningStatus(t4)))
+			harness.reconcile(t, "model-0")
+			harness.reconcile(t, "model-0-1")
+			harness.endCapture(t, "model-0-1", corev1.ContainerStateTerminated{Message: succeededCapture})
+			harness.reconcile(t, "model-0-1")
+			restart(t, harness)
+
+			harness.reconcileCaptures(t)
+			capture := harness.capture(t, "model-kcc-"+lwsTestRevision+"-w1-tesla-t4")
+			require.Equal(t, kernelCacheCaptureReasonProducerGone, failedCaptureReason(capture), capture.Status.Conditions)
+			next := harness.groupPod(t, 1, runningStatus(t4))
+			next.UID = "model-0-1-again"
+			require.True(t, mayCapture(capture, next, false), "the worker of the next group captures")
+		})
+	}
+}
+
+// Only an error that says nothing about the capture is worth another try.
+func TestIsReadFailure(t *testing.T) {
+	for name, test := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"no error":                  {},
+		"what was read is wrong":    {err: errors.New("the capture is for Tesla T4, and its Pod ran on Tesla P4")},
+		"the producer is gone":      {err: errCaptureProducerGone},
+		"the API server is busy":    {err: fmt.Errorf("resolve: %w", apierrors.NewTooManyRequests("busy", 1)), want: true},
+		"the network":               {err: fmt.Errorf("resolve: %w", &net.OpError{Op: "dial", Err: errors.New("connection refused")}), want: true},
+		"the time is up":            {err: fmt.Errorf("resolve: %w", context.DeadlineExceeded), want: true},
+		"the controller shuts down": {err: fmt.Errorf("resolve: %w", context.Canceled), want: true},
+	} {
+		require.Equal(t, test.want, isReadFailure(test.err), name)
+	}
 }
 
 // The API server can fail while the controller completes a capture. The capture is not failed for
