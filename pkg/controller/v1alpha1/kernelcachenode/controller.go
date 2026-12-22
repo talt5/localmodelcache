@@ -22,6 +22,7 @@ limitations under the License.
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 package kernelcachenode
 
 import (
@@ -40,6 +41,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	kernelcachelabels "github.com/talt5/localmodelcache/pkg/kernelcache/labels"
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 const (
@@ -121,5 +123,5 @@ func (r *KernelCacheNodeReconciler) recordErrorEvent(node client.Object, action,
 	if r.Recorder == nil {
 		return
 	}
-	r.Recorder.Eventf(node, nil, corev1.EventTypeWarning, reason, action, "%v", err)
+	r.Recorder.Eventf(node, nil, corev1.EventTypeWarning, reason, action, "%s", utils.EventNote(err.Error()))
 }

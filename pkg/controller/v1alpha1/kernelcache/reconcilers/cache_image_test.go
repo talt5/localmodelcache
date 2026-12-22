@@ -50,6 +50,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
 	securityfixture "github.com/talt5/localmodelcache/pkg/kernelcache/security/fixture"
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 // imageRegistry is an in-memory registry that answers every manifest DELETE with refuse when
@@ -591,7 +592,7 @@ func TestImageEventNotesFitAnEvent(t *testing.T) {
 
 	event := requireRecordedEvent(t, recorder.Events)
 	note := strings.TrimPrefix(event, "Warning ImageDeletionFailed ")
-	require.LessOrEqual(t, len(note), maxEventNote, "the API server refuses a longer note")
+	require.LessOrEqual(t, len(note), utils.MaxEventNote, "the API server refuses a longer note")
 	require.True(t, strings.HasSuffix(note, "..."))
 	require.True(t, utf8.ValidString(note))
 }

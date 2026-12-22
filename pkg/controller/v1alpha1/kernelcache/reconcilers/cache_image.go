@@ -37,6 +37,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registry"
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 var (
@@ -95,7 +96,7 @@ func (r *KernelCacheReconciler) reconcileImageFinalizer(ctx context.Context, ker
 }
 
 // finalizeKernelCache deletes the image and signature of a captured KernelCache that is being
-// deleted, then lets the KernelCache go. It keeps an image that another KernelCache uses. It
+// deleted, then lets the KernelCache go. It keeps an image that something else uses. It
 // retries a registry that cannot be reached, or that fails, until imageDeletionDeadline after
 // the deletion, and gives up at once on a refusal; then a Warning event names the image to
 // delete by hand.
@@ -283,16 +284,9 @@ func (r *KernelCacheReconciler) releaseKernelCache(ctx context.Context, kernelCa
 	return client.IgnoreNotFound(r.Patch(ctx, kernelCache, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})))
 }
 
-// maxEventNote is the longest note that the API server takes in an event.
-const maxEventNote = 1024
-
 func (r *KernelCacheReconciler) recordEvent(kernelCache *v1alpha1.KernelCache, eventType, reason, note string, args ...any) {
 	if r.Recorder == nil {
 		return
 	}
-	note = fmt.Sprintf(note, args...)
-	if len(note) > maxEventNote {
-		note = strings.ToValidUTF8(note[:maxEventNote-3], "") + "..."
-	}
-	r.Recorder.Eventf(kernelCache, nil, eventType, reason, actionDeleteImage, "%s", note)
+	r.Recorder.Eventf(kernelCache, nil, eventType, reason, actionDeleteImage, "%s", utils.EventNote(fmt.Sprintf(note, args...)))
 }
