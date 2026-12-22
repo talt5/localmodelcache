@@ -5,11 +5,15 @@
 The CRDs do not change.
 
 **Kernel caches are captured once more.** The webhook now also points the caches of TileLang, CuTeDSL
-and cuTile into the cache path. The caches that it moves are part of a cache's identity, so the caches
-captured before the upgrade do not fit: each workload's Pods start once without their cache, and the
-next Pod on each GPU or CPU model captures. Delete the old `KernelCache`s once the new ones are
-`Ready`. If a workload sets `TILELANG_CACHE_DIR`, `CUTE_DSL_CACHE_DIR` or `CUDA_TILE_CACHE_DIR` through
-`envFrom`, set it under `env` to keep it.
+and cuTile into the cache path, and places Triton's with `TRITON_CACHE_DIR` instead of `TRITON_HOME`.
+The caches that it moves are part of a cache's identity, so the caches captured before the upgrade do
+not fit: each workload's Pods start once without their cache, and the next Pod on each GPU or CPU model
+captures. Delete the old `KernelCache`s once the new ones are `Ready`. If a workload sets
+`TRITON_CACHE_DIR`, `TILELANG_CACHE_DIR`, `CUTE_DSL_CACHE_DIR` or `CUDA_TILE_CACHE_DIR` through `envFrom`,
+set it under `env` to keep it.
+
+**vLLM starts faster from its cache.** With `TRITON_HOME`, vLLM 0.35 did not find the Triton kernels of
+its sampler in the cache, and compiled them again at every start, which took five to ten seconds.
 
 **Captured caches load where a policy pins image digests.** Where a policy engine replaces the tag of
 the runtime's image with its digest after LocalModelCache admits the Pod, as Kyverno's `verifyImages`
@@ -28,6 +32,12 @@ before the upgrade.
 
 **Events say whether a start used its cache.** See
 [Did this start use the cache?](troubleshooting.md#did-this-start-use-the-cache)
+
+**A private CA no longer replaces the public ones.** With
+`localmodelcache.storage.caBundleConfigMapName` set, `s3://` and `oci://` downloads trusted only the CAs
+of that ConfigMap, so AWS S3 and public registries failed with `CERTIFICATE_VERIFY_FAILED`. They now
+trust both, as other downloads did. For S3 to trust only your own CA, name its file on the Secret with
+the credentials: `local.cache.ai/s3-cabundle: /etc/ssl/custom-certs/cabundle.crt`.
 
 If you set `kernelcache.mcvImage` to an image of your own, build it from this release: the capture
 program of an earlier one still fails for these models.

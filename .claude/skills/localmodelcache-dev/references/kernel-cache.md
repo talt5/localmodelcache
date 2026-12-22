@@ -15,7 +15,7 @@ Unit tests cover the decisions. Only a real runtime shows whether a cache loads,
 ## What to check in a run
 
 1. The first Pod of a Deployment starts cold and captures. The `KernelCacheCapture` ends `Ready`, the image and its signature are in the registry, and the `KernelCache` becomes `Ready` on the nodes of its group.
-2. The next Pod mounts the cache, the linker links it, and the runtime logs a hit. A `KernelCacheUsed` event on the Pod counts what the cache holds and what the runtime added.
+2. The next Pod mounts the cache, the linker links it, and the runtime logs a hit. A `KernelCacheUsed` event on the Pod counts what the cache holds and what the runtime added. Look at the second: a library with as many new files as the cache holds did not find its cache, whatever the event is called.
 3. A Pod on another GPU or CPU model does not load it, starts anyway, and captures its own. An event on the Pod says why nothing loaded.
 4. Deleting a captured `KernelCache` deletes its image and signature by digest, and running Pods keep serving.
 5. No `Reconciler error` lines in the controller and agent logs.
