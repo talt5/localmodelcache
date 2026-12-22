@@ -18,6 +18,7 @@ package imgbuild
 
 import (
 	"archive/tar"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,6 +42,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	logging "github.com/sirupsen/logrus"
 
+	"github.com/talt5/localmodelcache/kernelcache/mcv/pkg/cache"
 	"github.com/talt5/localmodelcache/kernelcache/mcv/pkg/registryauth"
 	cachesnapshot "github.com/talt5/localmodelcache/kernelcache/mcv/pkg/snapshot"
 )
@@ -212,6 +214,12 @@ func (b *ociBuilder) createImageWithResult(imageName, cacheDir string, includedD
 	if err != nil {
 		return nil, err
 	}
+	folders, err := cache.CountKernels(snapshot)
+	if err != nil {
+		return nil, fmt.Errorf("count the compiled files: %w", err)
+	}
+	kernels := cache.DescribeKernels(folders)
+	logging.Infof("Packing the cache. Compiled files by folder: %s", cmp.Or(kernels, "none"))
 	img, err := packageOCIImage(ctx, prep, filepath.Join(workDir, "layer.tar"))
 	if err != nil {
 		return nil, err
@@ -231,14 +239,15 @@ func (b *ociBuilder) createImageWithResult(imageName, cacheDir string, includedD
 	imageReference := ref.Context().Digest(digest.String()).Name()
 	logging.Infof("OCI image pushed: %s", imageReference)
 	var cacheSizeBytes int64
-	for _, cache := range prep.Caches {
-		cacheSizeBytes += cache.CacheSizeBytes()
+	for _, packed := range prep.Caches {
+		cacheSizeBytes += packed.CacheSizeBytes()
 	}
 	return &CreateResult{
 		State:          CreateStateSucceeded,
 		ImageReference: imageReference,
 		CacheSizeBytes: cacheSizeBytes,
 		CompletedAt:    time.Now().UTC(),
+		Kernels:        kernels,
 		Message:        unsettledMessage(unsettled),
 	}, nil
 }

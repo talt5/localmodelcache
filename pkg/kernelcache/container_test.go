@@ -107,6 +107,12 @@ func TestResolveContainerPath(t *testing.T) {
 			want:      "/env/cache",
 		},
 		{
+			// The runtime gets the last one, and would write beside a mount at the first.
+			name:      "uses the last of two variables",
+			container: corev1.Container{Env: []corev1.EnvVar{{Name: vllmCacheRootEnv, Value: "/first"}, {Name: vllmCacheRootEnv, Value: "/env/cache"}}},
+			want:      "/env/cache",
+		},
+		{
 			name: "uses fallback",
 			want: defaultVLLMCachePath,
 		},
@@ -192,6 +198,9 @@ func TestPinCacheEnvironment(t *testing.T) {
 			{Name: "TRITON_HOME", Value: root + "/triton"},
 			{Name: "TORCHINDUCTOR_CACHE_DIR", Value: root + "/inductor"},
 			{Name: "FLASHINFER_WORKSPACE_BASE", Value: root + "/flashinfer"},
+			{Name: "TILELANG_CACHE_DIR", Value: root + "/tilelang"},
+			{Name: "CUTE_DSL_CACHE_DIR", Value: root + "/cutedsl"},
+			{Name: "CUDA_TILE_CACHE_DIR", Value: root + "/cutile"},
 			{Name: "SGLANG_CACHE_DIR", Value: root + "/sglang"},
 		}
 	}
@@ -265,6 +274,9 @@ func TestPinCacheEnvironment(t *testing.T) {
 				{Name: "TRITON_HOME", Value: "/c"},
 				{Name: "TORCHINDUCTOR_CACHE_DIR", Value: "/d"},
 				{Name: "FLASHINFER_WORKSPACE_BASE", Value: "/e"},
+				{Name: "TILELANG_CACHE_DIR", Value: "/g"},
+				{Name: "CUTE_DSL_CACHE_DIR", Value: "/h"},
+				{Name: "CUDA_TILE_CACHE_DIR", Value: "/i"},
 				{Name: "SGLANG_CACHE_DIR", Value: "/f"},
 			},
 			ociPath:       defaultOCIPath,
@@ -275,6 +287,9 @@ func TestPinCacheEnvironment(t *testing.T) {
 				{Name: "TRITON_HOME", Value: "/c"},
 				{Name: "TORCHINDUCTOR_CACHE_DIR", Value: "/d"},
 				{Name: "FLASHINFER_WORKSPACE_BASE", Value: "/e"},
+				{Name: "TILELANG_CACHE_DIR", Value: "/g"},
+				{Name: "CUTE_DSL_CACHE_DIR", Value: "/h"},
+				{Name: "CUDA_TILE_CACHE_DIR", Value: "/i"},
 				{Name: "SGLANG_CACHE_DIR", Value: "/f"},
 			},
 		},

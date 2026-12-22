@@ -1,7 +1,7 @@
 # Kernel cache
 
-The kernel cache captures the compiled kernels (for example vLLM's `torch.compile` and Triton
-caches) of a running Deployment, or of a [LeaderWorkerSet](#multi-node-serving-with-leaderworkerset)
+The kernel cache captures the compiled kernels (for example vLLM's `torch.compile`, Triton and
+TileLang caches) of a running Deployment, or of a [LeaderWorkerSet](#multi-node-serving-with-leaderworkerset)
 that runs a model on several nodes, and mounts them into its later Pods, so they skip compilation.
 
 ## Turn it on
@@ -66,7 +66,8 @@ LeaderWorkerSet opts in the same way, on both of its templates: see
 
 > **Capture needs a readiness probe.** The runtime container must have a `readinessProbe` or a
 > `startupProbe`, such as vLLM's `/health` on port 8000, of any kind. The capture starts once the
-> runtime is ready, after it has compiled its kernels. Without a probe, the Pod starts without
+> runtime is ready, after it has compiled its kernels, so use a probe that passes only then: one that
+> passes earlier, such as `exec: true`, captures an empty folder. Without a probe, the Pod starts without
 > capture, with the admission warning
 > `kernel cache capture skipped: container "vllm" needs a readinessProbe: ...`.
 
@@ -91,8 +92,9 @@ or its `KernelCache` was deleted, the next Pod of the revision that loads no cac
 - Options that only change how the runtime serves, such as `--port`, `--api-key`,
   `--served-model-name` or `--gpu-memory-utilization`, do not count. Neither do options set to
   the runtime's default, such as `--tensor-parallel-size 1`.
-- Every `VLLM_*`, `TORCH_*`, `TORCHINDUCTOR_*`, `TRITON_*`, `CUDA_*`, `FLASHINFER_*` and
-  `SGLANG_*` variable counts, and so do `USER`, `LOGNAME`, `HOME` and the user that the Pod sets.
+- Every `VLLM_*`, `TORCH_*`, `TORCHINDUCTOR_*`, `TRITON_*`, `CUDA_*`, `FLASHINFER_*`, `TILELANG_*`,
+  `CUTE_DSL_*` and `SGLANG_*` variable counts, and so do `USER`, `LOGNAME`, `HOME` and the user that
+  the Pod sets.
 - So do the variables of Hugging Face's offline mode and cache, `HF_HUB_OFFLINE`,
   `TRANSFORMERS_OFFLINE`, `HF_HOME`, `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE` and `XDG_CACHE_HOME`,
   when the runtime serves a model ID such as `Qwen/Qwen3-4B`. In offline mode vLLM replaces the ID
@@ -122,11 +124,23 @@ the cache path, unless the runtime container sets the variable itself:
 | `TRITON_HOME` | `triton` | Triton's kernels and launchers that are compiled outside vLLM's models. |
 | `TORCHINDUCTOR_CACHE_DIR` | `inductor` | Inductor's cache, for runtimes that do not set their own, such as SGLang before 1.0 with `--enable-torch-compile`. vLLM on GPUs sets its own in its compiled models. |
 | `FLASHINFER_WORKSPACE_BASE` | `flashinfer` | FlashInfer's autotuning, which vLLM 0.35 runs at every start, and its JIT modules and the cubins that it downloads, for images without `flashinfer-jit-cache` and `flashinfer-cubin`. |
-| `SGLANG_CACHE_DIR` | `sglang` | SGLang 1.0's caches: DeepGEMM, CuTe, Triton and its other compiled kernels. The capture leaves out the data that SGLang keeps there too: folders named `paged_experts`, `model_streamer` or `ple`, wherever they are in the cache path. The webhook does not set it when the container sets `SGLANG_USE_SGL_FA3_KERNEL` to anything but a true value (`true`, `1`, `yes`, `y` or `on`), since SGLang then needs the `kernels.lock` that its image keeps in its own cache folder. Such a Pod gets no kernel cache: its capture fails with `NoKernels`, since SGLang's compiled kernels stay in that folder. |
+| `TILELANG_CACHE_DIR` | `tilelang` | TileLang's kernels, such as those of vLLM 0.34 for DeepSeek V4 and later. |
+| `CUTE_DSL_CACHE_DIR` | `cutedsl` | The CuTeDSL kernels of functions with `@cute.jit`. See [Kernels that no cache can hold](#kernels-that-no-cache-can-hold) for the others. |
+| `CUDA_TILE_CACHE_DIR` | `cutile` | cuTile's kernels, which FlashInfer 0.7 uses. |
+| `SGLANG_CACHE_DIR` | `sglang` | SGLang 1.0's caches: DeepGEMM, CuTe, Triton and its other compiled kernels. The capture leaves out the data that SGLang keeps there too: folders named `paged_experts`, `model_streamer` or `ple`, wherever they are in the cache path. The webhook does not set it when the container sets `SGLANG_USE_SGL_FA3_KERNEL` to anything but a true value (`true`, `1`, `yes`, `y` or `on`), since SGLang then needs the `kernels.lock` that its image keeps in its own cache folder. The cache of such a Pod lacks what SGLang compiles into that folder. |
+
+The capture takes any compiled kernels in the cache path, whatever library made them. To add a
+library that is not in this table, set its variable to a folder of the cache path in the runtime
+container, such as `NEWLIB_CACHE_DIR: /var/cache/vllm/newlib`.
 
 In a test of vLLM 0.35.0 with Qwen3-14B FP8 on an RTX PRO 4500, a start from a cache with these
 folders was ready in 89 seconds, against 138 from a cache of `VLLM_CACHE_ROOT` alone: FlashInfer's
 autotuning took 0.5 seconds instead of 14, and capturing CUDA graphs 7 instead of 28.
+
+vLLM runs some models without `torch.compile`, such as DeepSeek V4.1. All of their kernels are in the
+folders of Triton, TileLang and other libraries. In a test without a GPU, compiling the TileLang
+kernels that vLLM 0.34.0 warms up for DeepSeek V4.1 Flash took 32 seconds on 4 CPUs, and loading them
+from a captured cache 0.5.
 
 SGLang gains less. In tests of SGLang 1.0.0 on an RTX PRO 4500, the cache held 103 MB with Qwen3-4B
 and 97 MB with Qwen3-14B FP8, nearly all of it the CUDA driver's cache, and a start from it was no
@@ -156,16 +170,28 @@ air-gapped cluster. Set `FLASHINFER_WORKSPACE_BASE: /root` in the runtime contai
 Later images install the cubins with `flashinfer-cubin`, which the variable does not move.
 
 The caches that the webhook moves, and their folders, are part of the cache's identity: a cache
-captured before it moved one lacks it, and does not fit. These runtimes need a setting of their own:
+captured before it moved one lacks it, and does not fit. This runtime needs a setting of its own:
 
 | Runtime | Variables | Without them |
 | --- | --- | --- |
-| SGLang before 1.0 | `TRITON_CACHE_DIR: /var/cache/vllm/triton` | Triton's kernels are not captured: they are under `~/.triton`, which `TRITON_HOME` moves into a hidden folder that the capture takes but does not recognize as a cache. A capture that finds nothing else fails with `NoKernels`. |
-| vLLM on CPUs | `TORCHINDUCTOR_CACHE_DIR: /var/cache/vllm/torch_compile_cache/inductor` | The capture fails with `NoKernels`: the CPU build compiles in `/tmp/torchinductor_<user>`. |
-| vLLM on CPUs, on OpenShift | `TRITON_CACHE_DIR: /var/cache/vllm/triton` as well | vLLM does not start, with or without the kernel cache, because `HOME` is `/`. This was found before the webhook set `TRITON_HOME`, which may be enough now; it has not been tested since. |
+| vLLM on CPUs, on OpenShift | `TRITON_CACHE_DIR: /var/cache/vllm/triton` | vLLM does not start, with or without the kernel cache, because `HOME` is `/`. This was found before the webhook set `TRITON_HOME`, which may be enough now; it has not been tested since. |
 
 The variables that you set are part of the cache's identity, so the next Pod captures once more after you
 set one.
+
+### Kernels that no cache can hold
+
+Some kernels are compiled again at every start, because the library never writes them to disk:
+
+- vLLM's CuTeDSL kernels that use `cute.compile`. In vLLM 0.34 these are kernels of DeepSeek V4 and
+  later on Blackwell GPUs (`FusedWoAKernel` and `SwapABDecodeKernel`), and count in
+  `JIT kernel warmup finished in`. In the test above, they took 22 seconds with CuTeDSL 4.8.0. On
+  Hopper GPUs, vLLM uses neither.
+- Kernels that a runtime keeps outside the cache path, with a path that no variable moves.
+
+The webhook does not move `HOME` or `XDG_CACHE_HOME` to catch every library at once. That would hide the
+models and tokens that the runtime looks for under `~/.cache/huggingface`, and bring downloads into the
+cache.
 
 ## GPU models
 
@@ -252,8 +278,12 @@ $ kubectl get kernelcachecaptures
 NAME                                           PHASE      GPU                                            IMAGE
 qwen-kcc-77885694c9-rtx-pro-4500-blac-856688   Complete   NVIDIA RTX PRO 4500 Blackwell Server Edition   registry.example/perf/kernel-cache-qwen@sha256:b237…
 $ kubectl get pod qwen-77885694c9-nws4r -o jsonpath='{.status.ephemeralContainerStatuses[0].state.terminated.message}'
-{"state":"Succeeded","imageReference":"registry.example/perf/kernel-cache-qwen@sha256:b237…","cacheSizeBytes":32734248,"completedAt":"2026-12-18T03:57:09.252057549Z"}
+{"state":"Succeeded","imageReference":"registry.example/perf/kernel-cache-qwen@sha256:b237…","cacheSizeBytes":32734248,"completedAt":"2026-12-18T03:57:09.252057549Z","kernels":"tilelang 10, triton 28"}
 ```
+
+`kernels` counts the compiled files in each folder of the cache. vLLM's compiled models
+(`torch_compile_cache`) are of another format and may not count. An event on the Pod says the same
+(`KernelCacheCaptured`), or why the capture failed (`KernelCacheCaptureFailed`).
 
 The capture leaves out what is not kernels: Hugging Face's downloads, SGLang's data folders, model
 weights (`*.safetensors` and `*.gguf` files), symbolic links and special files. The image holds at
@@ -274,13 +304,16 @@ time per output token were then at most 6% slower, also with the Pod at a limit 
 | Result | What happens |
 | --- | --- |
 | `Complete` | Later Pods on that GPU model load the cache. |
-| `Unchanged`: the runtime wrote nothing new | The next Pod of the revision captures again. |
+| `Unchanged`: the runtime wrote nothing new | The next Pod of the revision captures again. See [The capture finds nothing](troubleshooting.md#the-capture-finds-nothing). |
 | `Failed` with `CaptureFailed` | The next Pod of the revision captures again. |
-| `Failed` with `NoKernels`: nothing a cache can hold | The next Pods do not capture again. See [Settings of the runtime](#settings-of-the-runtime). |
+| `Failed` with `NoKernels`: files in the cache path, and no compiled kernels among them | The next Pod of the revision captures again. See [The capture finds nothing](troubleshooting.md#the-capture-finds-nothing). |
 | `Failed` with `CacheTooLarge`: more than `kernelcache.captureSizeLimit` to pack | The next Pods do not capture again. Move what is not kernels out of the cache path, or raise the limit, then delete the `KernelCacheCapture`. |
 | `Failed` with `CaptureRefused`: Kubernetes refused the capture container | The next Pods do not capture again, since they would be refused alike. |
 
 Each Pod captures once: the next Pod is another replica that has not captured, or a new one.
+
+While the next Pods do not capture again, each of them starts without a cache, and a
+`KernelCacheSkipped` event on the Deployment or LeaderWorkerSet gives the reason.
 
 A capture fails with `CaptureFailed` when the registry does not take the image (after three tries),
 when the capture container does not start within five minutes, for example because its image cannot
@@ -296,15 +329,28 @@ fails the capture with `CaptureRefused`. Allow the controller's ServiceAccount, 
 
 ## Caches that the runtime ignores
 
+To see whether a start used its cache, read
+[Did this start use the cache?](troubleshooting.md#did-this-start-use-the-cache)
+
 A cache loads only on its GPU or CPU model, but the runtime decides whether it fits: vLLM uses what
 it compiled only when its configuration, versions and hardware lead to the same folder of its cache.
 When they do not, vLLM compiles again, and the Pod starts as slowly as without a cache.
 
 The controller checks each Pod that loaded a cache. Once the runtime is ready, it adds the ephemeral
 container `kernel-cache-check`, which lists the folders of compiled models that vLLM made in its
-cache path (`torch_compile_cache/<hash>` and the ranks in it) and that the cache does not have, and
-exits. It needs no registry and changes nothing. The CUDA driver's cache in `nv/` does not count,
-since the driver fills it on each start.
+cache path (`torch_compile_cache/<hash>` and the ranks in it) and that the cache does not have, counts
+the new compiled files of each library, and exits. It needs no registry and changes nothing. The CUDA
+driver's cache in `nv/` does not count, since the driver fills it on each start.
+
+A runtime that used the cache gets a Normal event `KernelCacheUsed` on its Pod, which says what the cache
+holds and what the runtime added:
+
+```
+KernelCacheUsed: The runtime started with KernelCache inference/deepseek-v41: compiled files in the cache: tilelang 10, triton 28; new compiled files: none
+```
+
+A runtime compiled again when it made a new folder of compiled models, or as many new compiled files of
+a library as the cache holds of it.
 
 When the runtime compiled again, the controller records a Warning event `KernelCacheIgnored` on the
 Pod and on the `KernelCache`, and lists the Pod in `status.ignoredBy`, which keeps the last ten. The
@@ -321,11 +367,10 @@ the runtime compiled again: torch_compile_cache/ad15f024cb, torch_compile_cache/
 Nothing is replaced, since the cause can be a difference between the nodes, such as another driver.
 To capture again, delete the `KernelCache`; the next Pod of the revision on that GPU model captures.
 
-The check knows the folders of vLLM, and reports nothing for other runtimes. Nor does it report a
-runtime that compiles again into the folders of the cache: vLLM 0.35 does on CPUs, where it cannot
-load the model that it compiled ahead of time, with or without a kernel cache. Like the capture
-container, it has no resources of its own. A policy that refuses ephemeral containers leaves Pods
-unchecked, and they run as before.
+The check sees only the cache path. It does not notice a runtime that compiles again elsewhere, or into
+the same files or folders that the cache holds: vLLM 0.35 does on CPUs, where it cannot load the model that it compiled ahead of time, with or
+without a kernel cache. Like the capture container, it has no resources of its own. A policy that
+refuses ephemeral containers leaves Pods unchecked, and they run as before.
 
 ## Multi-node serving with LeaderWorkerSet
 

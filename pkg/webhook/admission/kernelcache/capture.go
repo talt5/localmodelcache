@@ -71,15 +71,15 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 	if !known {
 		return nil
 	}
-	capture, needed, complete, err := captureNeeded(ctx, reader, pod.Namespace, workload, captureID, gpus, mounted)
+	capture, needed, finished, err := captureNeeded(ctx, reader, pod.Namespace, workload, captureID, gpus, mounted)
 	if err != nil {
 		return err
 	}
-	if !needed && len(complete) == 0 {
+	if !needed && len(finished) == 0 {
 		return nil
 	}
-	if capture == nil && len(complete) > 0 {
-		capture = complete[0]
+	if capture == nil && len(finished) > 0 {
+		capture = finished[0]
 	}
 	if capture != nil {
 		if len(capture.Spec.CachePaths) > 0 {
@@ -159,9 +159,10 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 	if workload.Group != nil {
 		plan.RuntimeInfo.LeaderRuntimeHash = workload.Group.LeaderRuntimeHash
 	}
-	if !needed && !outdatedCaptures(complete, plan.RuntimeInfo, pod.Namespace, workload, container) {
-		// The caches of the models that the Pod loads none of fit it. They are not ready yet.
-		return nil
+	if !needed && !outdatedCaptures(finished, plan.RuntimeInfo, pod.Namespace, workload, container) {
+		// The caches of the models that the Pod loads none of fit it. They are not ready yet. Or
+		// there will be none, which the owner of the Pod learns from this error.
+		return failedCaptures(finished)
 	}
 	mutatedPod := pod.DeepCopy()
 	for _, cachePath := range updatedConfig.CachePaths {
@@ -223,10 +224,10 @@ func captureFinished(capture *v1alpha1.KernelCacheCapture) bool {
 
 // captureNeeded reports whether the Pod can land on a GPU or CPU model that has neither a cache nor
 // a finished capture, or whose capture's KernelCache was deleted or is being deleted, and returns
-// that model's capture if it exists already. complete are the other complete captures of the
-// models that the Pod loads no cache for. Their caches may not fit the Pod, such as after an
-// upgrade that counts more of a runtime's settings: the Pod captures them again when their
-// identity is not the one that its plan captures.
+// that model's capture if it exists already. finished are the other captures of the models that the
+// Pod loads no cache for, which are complete or failed for good. Their caches may not fit the Pod,
+// such as after an upgrade that counts more of a runtime's settings: the Pod captures them again
+// when their identity is not the one that its plan captures.
 func captureNeeded(
 	ctx context.Context,
 	reader client.Reader,
@@ -247,7 +248,7 @@ func captureNeeded(
 		}
 		models = []gpumodel.Target{{}}
 	}
-	var complete []*v1alpha1.KernelCacheCapture
+	var finished []*v1alpha1.KernelCacheCapture
 	for _, model := range models {
 		if slices.Contains(mounted, model) {
 			continue
@@ -263,6 +264,10 @@ func captureNeeded(
 		if !captureFinished(capture) {
 			return capture, true, nil, nil
 		}
+		if finalFailure(capture) != nil {
+			finished = append(finished, capture)
+			continue
+		}
 		if capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] != "true" ||
 			capture.Status.Phase != v1alpha1.KernelCacheCapturePhaseComplete || capture.Status.Artifact == nil {
 			continue
@@ -274,9 +279,9 @@ func captureNeeded(
 		if gone {
 			return capture, true, nil, nil
 		}
-		complete = append(complete, capture)
+		finished = append(finished, capture)
 	}
-	return nil, false, complete, nil
+	return nil, false, finished, nil
 }
 
 // kernelCacheGone reports whether the KernelCache that a capture made was deleted or is being
@@ -292,7 +297,7 @@ func kernelCacheGone(ctx context.Context, reader client.Reader, ref *v1alpha1.Na
 	return kernelCache.DeletionTimestamp != nil, nil
 }
 
-// outdatedCaptures reports whether the cache of one of the complete captures does not fit the Pod:
+// outdatedCaptures reports whether the cache of one of the finished captures does not fit the Pod:
 // its identity is not the one that the Pod's plan captures. The controller checks the same before
 // it lets the Pod capture again.
 func outdatedCaptures(captures []*v1alpha1.KernelCacheCapture, info captureconfig.RuntimeInfo, namespace string, workload workloadRef, container *corev1.Container) bool {
@@ -305,11 +310,38 @@ func outdatedCaptures(captures []*v1alpha1.KernelCacheCapture, info captureconfi
 		return false
 	}
 	for _, capture := range captures {
-		if capture.Status.Artifact.Identity.Footprints != identity.Footprints {
+		if capture.Status.Artifact != nil && capture.Status.Artifact.Identity.Footprints != identity.Footprints {
 			return true
 		}
 	}
 	return false
+}
+
+// finalFailure returns why a capture that the controller made failed without an image, when another
+// Pod would fail for the same reason, or nil.
+func finalFailure(capture *v1alpha1.KernelCacheCapture) *metav1.Condition {
+	if capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] != "true" ||
+		capture.Status.Phase != v1alpha1.KernelCacheCapturePhaseFailed ||
+		capture.Status.Artifact != nil || capture.Status.KernelCacheRef != nil {
+		return nil
+	}
+	condition := meta.FindStatusCondition(capture.Status.Conditions, kernelcacheutil.KernelCacheCaptureReadyConditionType)
+	if condition == nil || condition.Status != metav1.ConditionFalse || kernelcacheutil.CaptureCanRetry(condition.Reason) {
+		return nil
+	}
+	return condition
+}
+
+// failedCaptures returns an error that says which of the captures failed for good, and why. The
+// Pods of the revision compile their kernels at each start until somebody acts on it.
+func failedCaptures(captures []*v1alpha1.KernelCacheCapture) error {
+	var failures []error
+	for _, capture := range captures {
+		if failure := finalFailure(capture); failure != nil {
+			failures = append(failures, fmt.Errorf("KernelCacheCapture %s failed (%s: %s), and no other Pod captures until it is deleted", capture.Name, failure.Reason, strings.TrimSuffix(failure.Message, ".")))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func runtimeInfoConfig(pod *corev1.Pod, container *corev1.Container, modelURI string) captureconfig.RuntimeInfo {
@@ -354,7 +386,9 @@ func ensureCaptureMount(podSpec *corev1.PodSpec, cachePath v1alpha1.KernelCacheP
 	container := &podSpec.Containers[containerIndex]
 	kernelcacheutil.PinCacheEnvironment(container, cachePath.OCIPath, cachePath.ContainerPath)
 	for _, existing := range container.VolumeMounts {
-		if existing.MountPath == cachePath.ContainerPath {
+		// A second volume at the same folder, spelled in another way, would hide what the runtime
+		// writes from the capture.
+		if path.Clean(existing.MountPath) == path.Clean(cachePath.ContainerPath) {
 			if existing.ReadOnly {
 				return captureconfig.Volume{}, fmt.Errorf("capture path %q is read-only", existing.MountPath)
 			}

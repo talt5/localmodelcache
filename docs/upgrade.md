@@ -1,5 +1,32 @@
 # Upgrade
 
+## From v0.7.0 to v0.7.1
+
+The CRDs do not change.
+
+**Kernel caches are captured once more.** The webhook now also points the caches of TileLang, CuTeDSL
+and cuTile into the cache path. The caches that it moves are part of a cache's identity, so the caches
+captured before the upgrade do not fit: each workload's Pods start once without their cache, and the
+next Pod on each GPU or CPU model captures. Delete the old `KernelCache`s once the new ones are
+`Ready`. If a workload sets `TILELANG_CACHE_DIR`, `CUTE_DSL_CACHE_DIR` or `CUDA_TILE_CACHE_DIR` through
+`envFrom`, set it under `env` to keep it.
+
+**Models that vLLM runs without `torch.compile` get a cache**, such as DeepSeek V4.1. Before, their
+capture failed with `NoKernels`. If you set `TRITON_CACHE_DIR` and `TILELANG_CACHE_DIR` to work around it, you can remove
+both. Some of these models' kernels are still compiled at every start: see
+[Kernels that no cache can hold](kernel-cache.md#kernels-that-no-cache-can-hold).
+
+**A capture that finds no kernels is tried again.** After one that failed with `NoKernels`, the later
+Pods of the revision did not capture, and the webhook no longer pointed their caches into the cache
+path, until the Pod template changed. Now the next Pod captures again, also where a capture failed
+before the upgrade.
+
+**Events say whether a start used its cache.** See
+[Did this start use the cache?](troubleshooting.md#did-this-start-use-the-cache)
+
+If you set `kernelcache.mcvImage` to an image of your own, build it from this release: the capture
+program of an earlier one still fails for these models.
+
 ## From v0.6 to v0.7
 
 Upgrade the CRD chart first, then `localmodelcache`.

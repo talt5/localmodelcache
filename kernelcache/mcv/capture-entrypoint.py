@@ -240,8 +240,9 @@ def unchanged_message(cache_dir, runtime_path):
         empty = False
     if empty:
         return (
-            f"the runtime wrote nothing under {runtime_path}; check that it keeps its "
-            "compile caches there, for example with VLLM_CACHE_ROOT or TRITON_CACHE_DIR"
+            f"the runtime wrote nothing under {runtime_path}: its container was ready before the "
+            "runtime started, or the runtime does not use the cache variables of its container, "
+            "such as VLLM_CACHE_ROOT, for example because its start script sets others"
         )
     return f"the runtime added no kernels under {runtime_path} after it started"
 
@@ -331,6 +332,16 @@ COMPILE_CACHE = "torch_compile_cache"
 AOT_COMPILE_CACHE = "torch_aot_compile"
 # The check names this many new folders at most, and counts the others.
 MAX_NAMED_FOLDERS = 5
+# The CUDA driver's JIT cache, which the driver fills on each start whatever the runtime loaded.
+DRIVER_CACHE = "nv"
+# What the files start with that compilers of kernels write. pkg/cache/kernels.go has the same list,
+# for the capture.
+KERNEL_SIGNATURES = (
+    b"\x7fELF",  # shared libraries, cubins and AMD's code objects
+    b"\x50\xed\x55\xba",  # NVIDIA's fat binaries
+    b"__CLANG_OFFLOAD_BUNDLE__",  # AMD's fat binaries
+    b"ML\xef\x52",  # MLIR bytecode, which CuTeDSL keeps
+)
 
 
 def check_config():
@@ -374,22 +385,66 @@ def compile_folders(root):
     return folders
 
 
+def is_kernel(path):
+    """Tell whether a file starts as a compiled kernel does. One that is gone, or that only the
+    runtime can read, is none."""
+    try:
+        with open(path, "rb") as file:
+            return file.read(max(map(len, KERNEL_SIGNATURES))).startswith(KERNEL_SIGNATURES)
+    except OSError:
+        return False
+
+
+def library_kernels(root, known=frozenset()):
+    """Return the compiled files in the folder of each library in a cache, but those that are known:
+    {"tilelang": {"tilelang/0.1.12/kernels/1/executable.so"}}. The folders of vLLM's compiled models
+    are compared as such, and the cache of the CUDA driver says nothing."""
+    kernels = {}
+    for library in subfolders(root):
+        if library in (COMPILE_CACHE, DRIVER_CACHE):
+            continue
+        for folder, _, names in os.walk(os.path.join(root, library)):
+            for name in names:
+                path = os.path.join(folder, name)
+                relative = os.path.relpath(path, root)
+                # The linker links the large files of the cache, and copies the small ones.
+                if relative in known or os.path.islink(path) or not is_kernel(path):
+                    continue
+                kernels.setdefault(library, set()).add(relative)
+    return kernels
+
+
+def describe_kernels(kernels):
+    return ", ".join(f"{library} {len(files)}" for library, files in sorted(kernels.items()))
+
+
 def check_cache(cache_dir, source_dir):
     """Tell whether the runtime compiled its kernels again although the linker gave it the cache in
-    source_dir: it did when its cache folder has compile folders that the cache does not have. A
-    runtime that found the cache fitting writes none, so the cache does not fit it."""
+    source_dir: it did when its cache folder has compile folders that the cache does not have, or as
+    many new compiled files of a library as the cache holds of it. A runtime that found the cache
+    fitting writes few or none, so the cache does not fit it."""
     try:
         new = compile_folders(cache_dir) - compile_folders(source_dir)
+        cached = library_kernels(source_dir)
+        compiled = library_kernels(cache_dir, frozenset().union(*cached.values()))
     except OSError as error:
         return {"state": "Failed", "message": f"the check could not read the caches: {error}"}
-    if not new:
-        return {"state": "Used"}
     # A new folder of a configuration holds new folders of ranks, which need no name of their own.
     named = sorted(folder for folder in new if folder.rsplit("/", 1)[0] not in new)
-    message = "the runtime compiled again: " + ", ".join(named[:MAX_NAMED_FOLDERS])
-    if len(named) > MAX_NAMED_FOLDERS:
-        message += f", and {len(named) - MAX_NAMED_FOLDERS} more"
-    return {"state": "Ignored", "message": message}
+    named += [
+        f"{library} ({len(files)} new compiled files, and the cache has {len(cached[library])})"
+        for library, files in sorted(compiled.items())
+        if library in cached and len(files) >= len(cached[library])
+    ]
+    if named:
+        message = "the runtime compiled again: " + ", ".join(named[:MAX_NAMED_FOLDERS])
+        if len(named) > MAX_NAMED_FOLDERS:
+            message += f", and {len(named) - MAX_NAMED_FOLDERS} more"
+        return {"state": "Ignored", "message": message}
+    message = f"new compiled files: {describe_kernels(compiled) or 'none'}"
+    if cached:
+        message = f"compiled files in the cache: {describe_kernels(cached)}; {message}"
+    return {"state": "Used", "message": message}
 
 
 def check():

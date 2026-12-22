@@ -61,6 +61,8 @@ func DetectCaches(root string) []Cache {
 		caches = append(caches, triton)
 	} else if habana := DetectHabanaCache(root); habana != nil {
 		caches = append(caches, habana)
+	} else if kernels := DetectKernelFiles(root); kernels != nil {
+		caches = append(caches, kernels)
 	}
 
 	return caches
