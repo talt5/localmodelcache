@@ -247,6 +247,30 @@ func nextFound(previous []v1alpha1.FoundModel, unlisted, inUse sets.Set[string],
 	return next
 }
 
+// withUndeleted returns the found folders to report when some may not have been deleted: those that
+// the node agent keeps, and those of its last report that it no longer keeps but that are still on
+// the disk.
+func withUndeleted(localModelNode *v1alpha1.LocalModelNode, previous []v1alpha1.FoundModel) []v1alpha1.FoundModel {
+	next := slices.Clone(localModelNode.Status.FoundModels)
+	reported := sets.New[string]()
+	for i := range next {
+		reported.Insert(next[i].StorageKey)
+	}
+	for i := range localModelNode.Spec.LocalModels {
+		reported.Insert(localModelNode.Spec.LocalModels[i].StorageKey())
+	}
+	for _, found := range previous {
+		folder, err := fsHelper.hasModelFolder(found.StorageKey)
+		left, leftErr := fsHelper.hasStagedModel(removedModel(found.StorageKey))
+		gone := !folder && !left && err == nil && leftErr == nil
+		if !gone && !reported.Has(found.StorageKey) {
+			next = append(next, found)
+		}
+	}
+	slices.SortFunc(next, func(a, b v1alpha1.FoundModel) int { return cmp.Compare(a.StorageKey, b.StorageKey) })
+	return next
+}
+
 // nextCheck returns when the node agent looks at its node again: after the regular interval, or
 // when the grace period of a folder it found ends, if that is sooner.
 func nextCheck(found []v1alpha1.FoundModel, now time.Time) time.Duration {

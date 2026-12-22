@@ -177,7 +177,8 @@ var _ = Describe("Download Jobs", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: worker},
 			Spec: v1alpha1.LocalModelNodeGroupSpec{
 				StorageLimit: resource.MustParse("10Gi"),
-				Tolerations:  []corev1.Toleration{{Key: "team", Value: "ml"}},
+				// The API server would refuse the Job for the second one.
+				Tolerations: []corev1.Toleration{{Key: "team", Value: "ml"}, {Key: "slots", Operator: corev1.TolerationOpGt, Value: "4"}},
 			},
 		}
 		Expect(k8sClient.Create(ctx, group)).To(Succeed())

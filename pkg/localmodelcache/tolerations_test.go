@@ -35,20 +35,16 @@ func TestNodeAgentTolerations(t *testing.T) {
 	everything := corev1.Toleration{Operator: corev1.TolerationOpExists}
 	gpu := corev1.Toleration{Key: "nvidia.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}
 	team := corev1.Toleration{Key: "team", Value: "ml"}
-	slots := corev1.Toleration{Key: "slots", Operator: corev1.TolerationOpGt, Value: "4"}
 	evicted := corev1.Toleration{Key: "node.kubernetes.io/not-ready", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: ptr.To(int64(60))}
 
-	got, err := NodeAgentTolerations(&LocalModelConfig{}, nil)
-	require.NoError(t, err)
-	require.Nil(t, got)
+	require.Nil(t, NodeAgentTolerations(&LocalModelConfig{}, nil))
 
 	config := &LocalModelConfig{Tolerations: []corev1.Toleration{team, gpu}}
-	got, err = NodeAgentTolerations(config, []v1alpha1.LocalModelNodeGroup{group("a", gpu, evicted), group("b", everything), group("c", slots)})
-	require.NoError(t, err)
-	require.ElementsMatch(t, []corev1.Toleration{team, gpu, evicted, everything, slots}, got)
-	again, err := NodeAgentTolerations(config, []v1alpha1.LocalModelNodeGroup{group("c", slots), group("b", everything), group("a", evicted, gpu)})
-	require.NoError(t, err)
+	got := NodeAgentTolerations(config, []v1alpha1.LocalModelNodeGroup{group("a", gpu, evicted), group("b", everything)})
+	require.ElementsMatch(t, []corev1.Toleration{team, gpu, evicted, everything}, got)
+	again := NodeAgentTolerations(config, []v1alpha1.LocalModelNodeGroup{group("b", everything), group("a", evicted, gpu)})
 	require.Equal(t, got, again, "another order would restart the agents")
+	require.Empty(t, InvalidTolerations(got))
 
 	for name, invalid := range map[string]corev1.Toleration{
 		"no key":            {Value: "x"},
@@ -57,14 +53,20 @@ func TestNodeAgentTolerations(t *testing.T) {
 		"value":             {Key: "team", Value: "not a value"},
 		"value with Exists": {Key: "team", Operator: corev1.TolerationOpExists, Value: "ml"},
 		"operator":          {Key: "team", Operator: "In"},
-		"number":            {Key: "slots", Operator: corev1.TolerationOpGt, Value: "many"},
+		"Gt":                {Key: "slots", Operator: corev1.TolerationOpGt, Value: "4"},
+		"Lt":                {Key: "slots", Operator: corev1.TolerationOpLt, Value: "4"},
 		"effect":            {Key: "team", Effect: "NoRun"},
 		"seconds":           {Key: "team", Effect: corev1.TaintEffectNoSchedule, TolerationSeconds: ptr.To(int64(1))},
 	} {
 		t.Run("invalid "+name, func(t *testing.T) {
-			got, err := NodeAgentTolerations(&LocalModelConfig{}, []v1alpha1.LocalModelNodeGroup{group("bad", team, invalid), group("good", gpu)})
-			require.ErrorContains(t, err, "toleration 1 of LocalModelNodeGroup bad")
+			config := &LocalModelConfig{Tolerations: []corev1.Toleration{invalid, team}}
+			got := NodeAgentTolerations(config, []v1alpha1.LocalModelNodeGroup{group("bad", team, invalid), group("good", gpu)})
 			require.ElementsMatch(t, []corev1.Toleration{team, gpu}, got)
+			require.Equal(t, []corev1.Toleration{team}, NodeAgentTolerations(config, nil))
+			require.Equal(t, []corev1.Toleration{invalid, team}, config.Tolerations, "the settings stay as they are")
+			problems := InvalidTolerations([]corev1.Toleration{team, invalid})
+			require.Len(t, problems, 1)
+			require.Contains(t, problems[0], "tolerations[1]: ")
 		})
 	}
 }

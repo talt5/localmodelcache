@@ -217,8 +217,9 @@ func main() {
 	// Setup the controller that runs the node agent on the nodes of the node groups.
 	setupLog.Info("Setting up node agent controller")
 	if err = (&localmodelcontroller.NodeAgentReconciler{
-		Client: mgr.GetClient(),
-		Log:    ctrl.Log.WithName("v1alpha1Controllers").WithName("NodeAgent"),
+		Client:   mgr.GetClient(),
+		Recorder: mgr.GetEventRecorder("localmodelcache-controller"),
+		Log:      ctrl.Log.WithName("v1alpha1Controllers").WithName("NodeAgent"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "v1alpha1Controllers", "NodeAgent")
 		os.Exit(1)

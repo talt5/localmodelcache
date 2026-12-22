@@ -331,6 +331,22 @@ var _ = Describe("Model usage on the node", func() {
 		}, timeout, interval).Should(Equal(v1alpha1.ModelDownloaded), "a complete folder needs no download")
 	})
 
+	It("Should report a folder that it found until it is gone", func(ctx SpecContext) {
+		shortGrace()
+		orphan := v1alpha1.GetStorageKey("hf://org/undeletable", nil)
+		fsMock.mockModel(&MockFileInfo{name: orphan, isDir: true})
+		fsMock.undeletable.Store(orphan, true)
+		DeferCleanup(func() { fsMock.undeletable.Delete(orphan) })
+		hold(ctx)
+		Eventually(found(ctx), timeout, interval).Should(ConsistOf(orphan))
+		Consistently(found(ctx), 4*time.Second, interval).Should(ConsistOf(orphan),
+			"without it, the controller takes the agent off a node that left its groups")
+
+		fsMock.undeletable.Delete(orphan)
+		Eventually(found(ctx), timeout, interval).Should(BeEmpty())
+		Expect(hasFolder(orphan)()).To(BeFalse())
+	})
+
 	It("Should keep the folders it found while its cache has not caught up with its report", func(ctx SpecContext) {
 		key := v1alpha1.GetStorageKey("hf://org/found-late", nil)
 		fsMock.mockModel(&MockFileInfo{name: key, isDir: true})

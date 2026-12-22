@@ -24,9 +24,12 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -127,7 +130,7 @@ var _ = Describe("Node agent", func() {
 		fields := named("x")
 		fields.MatchFields[0].Values = []string{"x", "y"}
 		seconds := int64(5)
-		create(ctx, nodeGroup(unique("invalid"), []corev1.Toleration{
+		wrong := nodeGroup(unique("invalid"), []corev1.Toleration{
 			{},
 			{Key: "a", Operator: "In"},
 			{Key: "a b", Operator: corev1.TolerationOpExists},
@@ -135,13 +138,32 @@ var _ = Describe("Node agent", func() {
 			{Key: "a", Effect: "Never"},
 			{Key: "a", Operator: corev1.TolerationOpExists, Value: "b"},
 			{Key: "a", TolerationSeconds: &seconds},
-		}, corev1.NodeSelectorTerm{}, field, fields, invalid("a", "Is", "b"), invalid("a", corev1.NodeSelectorOpIn), invalid("a b", corev1.NodeSelectorOpExists),
-			invalid("a", corev1.NodeSelectorOpExists, "b"), invalid("a", corev1.NodeSelectorOpGt, "b"), invalid("a", corev1.NodeSelectorOpIn, "b c")))
+			{Key: "a", Operator: corev1.TolerationOpGt, Value: "5"},
+			{Key: "a", Operator: corev1.TolerationOpLt, Value: "5"},
+		}, corev1.NodeSelectorTerm{}, field, fields, named("Node_1"), invalid("a", "Is", "b"), invalid("a", corev1.NodeSelectorOpIn), invalid("a b", corev1.NodeSelectorOpExists),
+			invalid("a", corev1.NodeSelectorOpExists, "b"), invalid("a", corev1.NodeSelectorOpGt, "b"), invalid("a", corev1.NodeSelectorOpIn, "b c"))
+		create(ctx, wrong)
 		gpu := corev1.Toleration{Key: "nvidia.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}
 		group := nodeGroup(unique("gpu"), []corev1.Toleration{gpu}, pool("gpu"), named("one"))
 		create(ctx, group)
 		Eventually(terms(ctx), timeout, interval).Should(ConsistOf(pool("gpu"), named("one")))
 		Expect(tolerations(ctx)()).To(Equal([]corev1.Toleration{gpu}))
+		// A reader of its own: the suite's scheme has no events.
+		eventScheme := runtime.NewScheme()
+		Expect(eventsv1.AddToScheme(eventScheme)).To(Succeed())
+		reader, err := client.New(cfg, client.Options{Scheme: eventScheme})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() ([]string, error) {
+			list := &eventsv1.EventList{}
+			err := reader.List(ctx, list, client.InNamespace(metav1.NamespaceDefault))
+			var reasons []string
+			for _, event := range list.Items {
+				if event.Regarding.UID == wrong.UID {
+					reasons = append(reasons, event.Regarding.Kind+" "+event.Type+" "+event.Reason)
+				}
+			}
+			return reasons, err
+		}, timeout, interval).Should(ContainElements("LocalModelNodeGroup Warning InvalidNodeAffinity", "LocalModelNodeGroup Warning InvalidTolerations"))
 
 		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(group), group); err != nil {
@@ -156,6 +178,45 @@ var _ = Describe("Node agent", func() {
 
 		Expect(k8sClient.Delete(ctx, group)).To(Succeed())
 		Eventually(terms(ctx), timeout, interval).Should(Equal([]corev1.NodeSelectorTerm{nowhere}))
+	})
+
+	It("Should leave out everything that the API server refuses", func(ctx SpecContext) {
+		// One entry that the checks let through and the API server does not would stop the placement.
+		tolerations := make([]corev1.Toleration, 0, 1200)
+		for _, key := range []string{"", "a", "a b", "x.io/a", "x.io/"} {
+			for _, operator := range []corev1.TolerationOperator{"", corev1.TolerationOpEqual, corev1.TolerationOpExists, corev1.TolerationOpGt, corev1.TolerationOpLt, "In"} {
+				for _, value := range []string{"", "b", "b c", "5", "007"} {
+					for _, effect := range []corev1.TaintEffect{"", corev1.TaintEffectNoSchedule, corev1.TaintEffectNoExecute, "Never"} {
+						for _, seconds := range []*int64{nil, ptr.To(int64(5))} {
+							tolerations = append(tolerations, corev1.Toleration{Key: key, Operator: operator, Value: value, Effect: effect, TolerationSeconds: seconds})
+						}
+					}
+				}
+			}
+		}
+		terms := make([]corev1.NodeSelectorTerm, 0, 448)
+		for _, operator := range []corev1.NodeSelectorOperator{
+			corev1.NodeSelectorOpIn, corev1.NodeSelectorOpNotIn, corev1.NodeSelectorOpExists, corev1.NodeSelectorOpDoesNotExist,
+			corev1.NodeSelectorOpGt, corev1.NodeSelectorOpLt, "Is", "",
+		} {
+			for _, values := range [][]string{nil, {""}, {"b"}, {"b c"}, {"5"}, {"b", "c"}, {"Node_1"}, {"node.example"}} {
+				for _, key := range []string{"", "a", "a b", "x.io/a"} {
+					terms = append(terms, corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: key, Operator: operator, Values: values}}})
+				}
+				for _, key := range []string{"", "metadata.name", "metadata.uid"} {
+					terms = append(terms, corev1.NodeSelectorTerm{MatchFields: []corev1.NodeSelectorRequirement{{Key: key, Operator: operator, Values: values}}})
+				}
+			}
+		}
+		create(ctx, nodeGroup(unique("everything"), tolerations, terms...))
+		create(ctx, nodeGroup(unique("gpu"), nil, pool("gpu")))
+		Eventually(func() []corev1.NodeSelectorTerm {
+			affinity := placement(ctx)().Affinity
+			if affinity == nil {
+				return nil
+			}
+			return affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+		}, timeout, interval).Should(ContainElements(pool("gpu"), named("b")))
 	})
 
 	It("Should take the tolerations of the settings, and set again what something else resets", func(ctx SpecContext) {
@@ -193,7 +254,11 @@ var _ = Describe("Node agent", func() {
 		gpu := corev1.Toleration{Key: "nvidia.com/gpu", Operator: corev1.TolerationOpExists}
 		deleted := nodeGroup(group, []corev1.Toleration{gpu}, pool(group))
 		create(ctx, deleted)
-		create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: worker, Labels: map[string]string{"pool": group}}})
+		node := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: worker, Labels: map[string]string{"pool": group}},
+			Spec:       corev1.NodeSpec{Taints: []corev1.Taint{{Key: "nvidia.com/gpu", Value: "present", Effect: corev1.TaintEffectNoSchedule}}},
+		}
+		create(ctx, node)
 		cache := &v1alpha1.LocalModelCache{
 			ObjectMeta: metav1.ObjectMeta{Name: unique("cache"), Labels: map[string]string{constants.PinnedLabelKey: constants.PinnedLabelValue}},
 			Spec:       v1alpha1.LocalModelCacheSpec{SourceModelUri: "hf://org/" + unique("cache"), ModelSize: resource.MustParse("1Gi"), NodeGroups: []string{group}},
@@ -223,7 +288,22 @@ var _ = Describe("Node agent", func() {
 
 		Expect(k8sClient.Delete(ctx, deleted)).To(Succeed())
 		Eventually(terms(ctx), timeout, interval).Should(ConsistOf(named(worker)))
-		Expect(tolerations(ctx)()).To(Equal([]corev1.Toleration{gpu}), "the node still has the taint")
+		tolerated := func(key, value string, effect corev1.TaintEffect) corev1.Toleration {
+			return corev1.Toleration{Key: key, Operator: corev1.TolerationOpEqual, Value: value, Effect: effect}
+		}
+		present := tolerated("nvidia.com/gpu", "present", corev1.TaintEffectNoSchedule)
+		Expect(tolerations(ctx)()).To(Equal([]corev1.Toleration{present}), "the node still has the taint")
+
+		// The next owner of the node keeps other Pods off.
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(node), node); err != nil {
+				return err
+			}
+			node.Spec.Taints = append(node.Spec.Taints, corev1.Taint{Key: "dedicated", Value: "team-b", Effect: corev1.TaintEffectNoExecute})
+			return k8sClient.Update(ctx, node)
+		})).To(Succeed())
+		Eventually(tolerations(ctx), timeout, interval).Should(ConsistOf(present, tolerated("dedicated", "team-b", corev1.TaintEffectNoExecute)))
+		Expect(terms(ctx)()).To(ConsistOf(named(worker)))
 
 		Expect(k8sClient.Delete(ctx, cache)).To(Succeed())
 		Eventually(held, timeout, interval).Should(BeEmpty())

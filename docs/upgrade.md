@@ -28,18 +28,6 @@ kubectl get localmodelnodegroups -o custom-columns='GROUP:.metadata.name,NODES:.
 - With a tool that renders the chart with `helm template`, such as Argo CD, the agent runs on every
   node that has no taint from the first sync until the controller starts.
 
-To go back to v0.7, label the nodes again and install the v0.7 charts with `helm upgrade`. Helm
-leaves the affinity that the controller set, so remove it afterwards:
-
-```sh
-kubectl patch daemonset localmodelcache-node-agent -n localmodelcache --type=json \
-  -p '[{"op": "remove", "path": "/spec/template/spec/affinity"}]'
-```
-
-## From v0.7.0 to v0.7.1
-
-The CRDs do not change.
-
 **Kernel caches are captured once more.** The webhook now also points the caches of TileLang, CuTeDSL
 and cuTile into the cache path, and places Triton's with `TRITON_CACHE_DIR` instead of `TRITON_HOME`.
 The caches that it moves are part of a cache's identity, so the caches captured before the upgrade do
@@ -106,6 +94,14 @@ a private address were always refused. List these hosts in the new Helm value
 
 The Helm values `enableOciModelSupport`, `ociModelMode` and `storageSecretNameAnnotation` of
 `localmodelcache.storage` are gone. They did nothing.
+
+To go back to v0.7, label the nodes again and install the v0.7 charts with `helm upgrade`. Helm
+leaves the affinity that the controller set, so remove it afterwards:
+
+```sh
+kubectl patch daemonset localmodelcache-node-agent -n localmodelcache --type=json \
+  -p '[{"op": "remove", "path": "/spec/template/spec/affinity"}]'
+```
 
 ## From v0.6 to v0.7
 

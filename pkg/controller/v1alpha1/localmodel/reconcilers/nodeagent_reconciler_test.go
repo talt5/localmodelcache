@@ -17,14 +17,19 @@ limitations under the License.
 package reconcilers
 
 import (
+	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -64,6 +69,10 @@ func TestNodeAgentReconciler(t *testing.T) {
 		}
 	}
 	downloaded := v1alpha1.LocalModelNodeStatus{ModelStatus: map[string]v1alpha1.ModelStatus{"model": v1alpha1.ModelDownloaded}}
+	tainted := func(node *corev1.Node, taints ...corev1.Taint) *corev1.Node {
+		node.Spec.Taints = taints
+		return node
+	}
 
 	tests := map[string]struct {
 		objects []client.Object
@@ -96,12 +105,16 @@ func TestNodeAgentReconciler(t *testing.T) {
 		"an invalid term does not hold up the others": {
 			objects: []client.Object{testNodeGroup("a"), groupOf("invalid", inGroup("b"), label("zone", "Nonsense", "x"), label("zone", corev1.NodeSelectorOpIn),
 				label("not a label", corev1.NodeSelectorOpExists), corev1.NodeSelectorTerm{},
-				corev1.NodeSelectorTerm{MatchFields: []corev1.NodeSelectorRequirement{{Key: "metadata.uid", Operator: corev1.NodeSelectorOpIn, Values: []string{"x"}}}})},
+				corev1.NodeSelectorTerm{MatchFields: []corev1.NodeSelectorRequirement{{Key: "metadata.uid", Operator: corev1.NodeSelectorOpIn, Values: []string{"x"}}}},
+				name("Node_1"))},
 			wantTerms: []corev1.NodeSelectorTerm{inGroup("a"), inGroup("b")},
 		},
 		"the tolerations of the settings and of every group": {
-			objects: []client.Object{tolerating(testNodeGroup("a"), gpu), tolerating(testNodeGroup("b"), gpu, corev1.Toleration{Operator: "Nonsense"})},
-			config:  `{"tolerations":[{"key":"team","value":"ml"}]}`,
+			objects: []client.Object{
+				tolerating(testNodeGroup("a"), gpu),
+				tolerating(testNodeGroup("b"), gpu, corev1.Toleration{Operator: "Nonsense"}, corev1.Toleration{Key: "slots", Operator: corev1.TolerationOpGt, Value: "4"}),
+			},
+			config: `{"tolerations":[{"key":"team","value":"ml"}]}`,
 			// One that no group has any more.
 			tolerations:     []corev1.Toleration{{Key: "old", Operator: corev1.TolerationOpExists}},
 			wantTerms:       []corev1.NodeSelectorTerm{inGroup("a"), inGroup("b")},
@@ -114,11 +127,43 @@ func TestNodeAgentReconciler(t *testing.T) {
 			},
 			wantTerms: []corev1.NodeSelectorTerm{inGroup("a"), name("left")},
 		},
-		"it stays with the tolerations of the group that is gone": {
-			objects:         []client.Object{testNode("left", "a", corev1.ConditionFalse), models("left", downloaded)},
+		"it stays with the taints of the group that is gone": {
+			objects: []client.Object{
+				tainted(testNode("left", "a", corev1.ConditionFalse), corev1.Taint{Key: "gpu", Value: "present", Effect: corev1.TaintEffectNoSchedule}),
+				models("left", downloaded),
+			},
 			tolerations:     []corev1.Toleration{gpu},
 			wantTerms:       []corev1.NodeSelectorTerm{name("left")},
-			wantTolerations: []corev1.Toleration{gpu},
+			wantTolerations: []corev1.Toleration{{Key: "gpu", Operator: corev1.TolerationOpEqual, Value: "present", Effect: corev1.TaintEffectNoSchedule}},
+		},
+		"it stays with the taints of the node's next owner": {
+			objects: []client.Object{
+				tolerating(testNodeGroup("a"), gpu),
+				tainted(testNode("left", "none", corev1.ConditionTrue),
+					corev1.Taint{Key: "dedicated", Value: "team-b", Effect: corev1.TaintEffectNoSchedule},
+					corev1.Taint{Key: "node-role.kubernetes.io/infra", Effect: corev1.TaintEffectNoExecute},
+					// It keeps no Pod off.
+					corev1.Taint{Key: "busy", Effect: corev1.TaintEffectPreferNoSchedule},
+					// These come and go with the state of the node, and each change would restart every agent.
+					corev1.Taint{Key: "node.kubernetes.io/unschedulable", Effect: corev1.TaintEffectNoSchedule},
+					corev1.Taint{Key: "node.cloudprovider.kubernetes.io/shutdown", Effect: corev1.TaintEffectNoSchedule}),
+				models("left", downloaded),
+			},
+			wantTerms: []corev1.NodeSelectorTerm{inGroup("a"), name("left")},
+			wantTolerations: []corev1.Toleration{
+				{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "team-b", Effect: corev1.TaintEffectNoSchedule},
+				gpu,
+				{Key: "node-role.kubernetes.io/infra", Operator: corev1.TolerationOpEqual, Effect: corev1.TaintEffectNoExecute},
+			},
+		},
+		"the taints of a node in a group, or without models, are not its business": {
+			objects: []client.Object{
+				testNodeGroup("a"),
+				tainted(testNode("member", "a", corev1.ConditionTrue), corev1.Taint{Key: "dedicated", Value: "team-b", Effect: corev1.TaintEffectNoSchedule}),
+				tainted(testNode("empty", "none", corev1.ConditionTrue), corev1.Taint{Key: "dedicated", Value: "team-c", Effect: corev1.TaintEffectNoSchedule}),
+				models("member", downloaded), models("empty", v1alpha1.LocalModelNodeStatus{}),
+			},
+			wantTerms: []corev1.NodeSelectorTerm{inGroup("a")},
 		},
 		"it stays while Pods use a model or a folder it found waits": {
 			objects: []client.Object{
@@ -180,4 +225,70 @@ func TestNodeAgentReconcilerWithoutADaemonSet(t *testing.T) {
 	reconciler := &NodeAgentReconciler{Client: newLocalModelCacheClient(t, testNodeGroup("a")), Log: logr.Discard()}
 	_, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: constants.SystemNamespace, Name: constants.NodeAgentDaemonSetName}})
 	require.NoError(t, err)
+}
+
+// The owner of a group learns from its events which of its entries have no effect, for as long as
+// they are there.
+func TestNodeAgentReconcilerWarnsAboutInvalidEntries(t *testing.T) {
+	invalid := testNodeGroup("invalid")
+	terms := &invalid.Spec.PersistentVolumeSpec.NodeAffinity.Required.NodeSelectorTerms
+	*terms = append(*terms, corev1.NodeSelectorTerm{}, corev1.NodeSelectorTerm{MatchFields: []corev1.NodeSelectorRequirement{{
+		Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{"Node_1"},
+	}}})
+	invalid.Spec.Tolerations = []corev1.Toleration{{Key: "gpu", Operator: corev1.TolerationOpExists}, {Key: "slots", Operator: corev1.TolerationOpGt, Value: "4"}}
+	daemonSet := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Namespace: constants.SystemNamespace, Name: constants.NodeAgentDaemonSetName}}
+	config := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: constants.SystemNamespace, Name: constants.LocalModelConfigMapName},
+		Data:       map[string]string{"localModel": `{"tolerations":[{"value":"ml"}]}`},
+	}
+	recorder := &regardingRecorder{}
+	cl := newLocalModelCacheClient(t, daemonSet, config, testNodeGroup("valid"), invalid)
+	reconciler := &NodeAgentReconciler{Client: cl, Recorder: recorder, Log: logr.Discard()}
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(daemonSet)}
+
+	result, err := reconciler.Reconcile(t.Context(), request)
+	require.NoError(t, err)
+	require.Positive(t, result.RequeueAfter, "the API server deletes events after an hour")
+	require.Less(t, result.RequeueAfter, time.Hour)
+	require.Len(t, recorder.events, 3, "events with the same object, type, reason and action count as one, with the text of the first")
+	for event, parts := range map[string][]string{
+		"LocalModelNodeGroup/invalid Warning InvalidNodeAffinity":                       {"nodeSelectorTerms[1]", "nodeSelectorTerms[2]", `"Node_1"`},
+		"LocalModelNodeGroup/invalid Warning InvalidTolerations":                        {"tolerations[1]", "Gt"},
+		"DaemonSet/" + constants.NodeAgentDaemonSetName + " Warning InvalidTolerations": {"tolerations[0]", "key"},
+	} {
+		for _, part := range parts {
+			require.Contains(t, recorder.events[event], part, event)
+		}
+	}
+
+	config.Data = nil
+	require.NoError(t, cl.Update(t.Context(), config))
+	invalid.Spec.Tolerations = nil
+	require.NoError(t, cl.Update(t.Context(), invalid))
+	recorder.events = nil
+	result, err = reconciler.Reconcile(t.Context(), request)
+	require.NoError(t, err)
+	require.Positive(t, result.RequeueAfter)
+	require.Len(t, recorder.events, 1)
+	require.Contains(t, recorder.events, "LocalModelNodeGroup/invalid Warning InvalidNodeAffinity")
+
+	require.NoError(t, cl.Delete(t.Context(), invalid))
+	recorder.events = nil
+	result, err = reconciler.Reconcile(t.Context(), request)
+	require.NoError(t, err)
+	require.Zero(t, result)
+	require.Empty(t, recorder.events)
+}
+
+// regardingRecorder records the last note of each event by its object, type and reason.
+type regardingRecorder struct {
+	events map[string]string
+}
+
+func (r *regardingRecorder) Eventf(regarding, _ runtime.Object, eventType, reason, _, note string, args ...any) {
+	if r.events == nil {
+		r.events = map[string]string{}
+	}
+	kind := strings.TrimPrefix(reflect.TypeOf(regarding).Elem().String(), "v1alpha1.")
+	r.events[strings.TrimPrefix(kind, "v1.")+"/"+regarding.(client.Object).GetName()+" "+eventType+" "+reason] = fmt.Sprintf(note, args...)
 }

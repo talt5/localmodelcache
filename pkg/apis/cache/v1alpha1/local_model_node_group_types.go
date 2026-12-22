@@ -43,7 +43,8 @@ type LocalModelNodeGroupSpec struct {
 	// Used to create PersistentVolumeClaims for download Jobs and for workloads.
 	PersistentVolumeClaimSpec corev1.PersistentVolumeClaimSpec `json:"persistentVolumeClaimSpec"`
 	// Tolerations let the node agent and the download Jobs run on the tainted nodes of the group.
-	// They add to those of the other groups and of the chart's node agent settings.
+	// They add to those of the other groups and of the chart's node agent settings. One that is not
+	// valid is left out, with a Warning event on the group. The operators Gt and Lt are not supported.
 	// +optional
 	// +listType=atomic
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`

@@ -19,6 +19,8 @@ package localmodelnode
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -101,6 +103,33 @@ func TestNextFound(t *testing.T) {
 		{StorageKey: "used-long", FoundTime: minutesAgo(30)},
 		{StorageKey: "used-new", FoundTime: now},
 	}, nextFound(previous, unlisted, inUse, true, now), "on a new LocalModelNode, every folder that the spec does not list is found")
+}
+
+// The controller takes the agent off a node that left its groups once it reports no models there.
+func TestWithUndeleted(t *testing.T) {
+	root := t.TempDir()
+	previousHelper := fsHelper
+	fsHelper = NewFileSystemHelper(filepath.Join(root, "models"))
+	t.Cleanup(func() { fsHelper = previousHelper })
+	listed := v1alpha1.LocalModelInfo{ModelName: "listed", SourceModelUri: "hf://org/listed"}
+	for _, folder := range []string{"models/kept", "models/undeleted", "models/" + listed.StorageKey(), stagingFolder + "/" + removedModel("halfway"), stagingFolder + "/gone"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, folder), 0o750))
+	}
+	at := metav1.NewTime(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+	found := func(keys ...string) []v1alpha1.FoundModel {
+		models := make([]v1alpha1.FoundModel, 0, len(keys))
+		for _, key := range keys {
+			models = append(models, v1alpha1.FoundModel{StorageKey: key, FoundTime: at})
+		}
+		return models
+	}
+	localModelNode := &v1alpha1.LocalModelNode{
+		Spec:   v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{listed}},
+		Status: v1alpha1.LocalModelNodeStatus{FoundModels: found("kept")},
+	}
+	require.Equal(t, found("halfway", "kept", "undeleted"),
+		withUndeleted(localModelNode, found("undeleted", "kept", "halfway", "gone", listed.StorageKey())),
+		"not a folder that is gone, even if its download runs, nor one that the controller took back")
 }
 
 func TestNextCheck(t *testing.T) {

@@ -19,7 +19,7 @@ package localmodelcache
 import (
 	"errors"
 	"fmt"
-	"strconv"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -29,26 +29,28 @@ import (
 )
 
 // NodeAgentTolerations returns the tolerations of the node agent and of the download Jobs, which run
-// on the same nodes: those of the settings and of every LocalModelNodeGroup. It leaves out the ones
-// that the API server would refuse, so that one group cannot hold up the others, and returns an
-// error that names them.
-func NodeAgentTolerations(config *LocalModelConfig, nodeGroups []v1alpha1.LocalModelNodeGroup) ([]corev1.Toleration, error) {
-	var valid []corev1.Toleration
-	var errs []error
-	add := func(source string, tolerations []corev1.Toleration) {
-		for i := range tolerations {
-			if err := validateToleration(&tolerations[i]); err != nil {
-				errs = append(errs, fmt.Errorf("toleration %d of %s: %w", i, source, err))
-				continue
-			}
-			valid = append(valid, tolerations[i])
+// on the same nodes: those of the settings and of every LocalModelNodeGroup. It leaves out the
+// InvalidTolerations, so that one group cannot hold up the others: the API server would refuse the
+// whole DaemonSet, and every Job.
+func NodeAgentTolerations(config *LocalModelConfig, nodeGroups []v1alpha1.LocalModelNodeGroup) []corev1.Toleration {
+	all := slices.Clone(config.Tolerations)
+	for i := range nodeGroups {
+		all = append(all, nodeGroups[i].Spec.Tolerations...)
+	}
+	return controllerutils.UnionTolerations(slices.DeleteFunc(all, func(toleration corev1.Toleration) bool {
+		return validateToleration(&toleration) != nil
+	}))
+}
+
+// InvalidTolerations says what is wrong with each toleration that the API server would refuse.
+func InvalidTolerations(tolerations []corev1.Toleration) []string {
+	var problems []string
+	for i := range tolerations {
+		if err := validateToleration(&tolerations[i]); err != nil {
+			problems = append(problems, fmt.Sprintf("tolerations[%d]: %v", i, err))
 		}
 	}
-	add("the localModel settings", config.Tolerations)
-	for i := range nodeGroups {
-		add("LocalModelNodeGroup "+nodeGroups[i].Name, nodeGroups[i].Spec.Tolerations)
-	}
-	return controllerutils.UnionTolerations(valid), errors.Join(errs...)
+	return problems
 }
 
 // validateToleration checks a toleration as the API server does in a Pod template. The CRD does not.
@@ -69,12 +71,10 @@ func validateToleration(toleration *corev1.Toleration) error {
 		if problems := validation.IsValidLabelValue(toleration.Value); len(problems) > 0 {
 			return fmt.Errorf("invalid value %q: %s", toleration.Value, problems[0])
 		}
-	case corev1.TolerationOpLt, corev1.TolerationOpGt:
-		if _, err := strconv.ParseInt(toleration.Value, 10, 64); err != nil {
-			return fmt.Errorf("invalid value %q: it must be an integer when the operator is %s", toleration.Value, toleration.Operator)
-		}
 	default:
-		return fmt.Errorf("unknown operator %q", toleration.Operator)
+		// Also Lt and Gt, which the API server refuses unless the cluster turns on the feature gate
+		// TaintTolerationComparisonOperators.
+		return fmt.Errorf("unsupported operator %q: use Exists or Equal", toleration.Operator)
 	}
 	switch toleration.Effect {
 	case corev1.TaintEffectNoSchedule, corev1.TaintEffectPreferNoSchedule, corev1.TaintEffectNoExecute, "":
