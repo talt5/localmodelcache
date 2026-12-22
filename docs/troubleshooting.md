@@ -378,7 +378,7 @@ processes really have:
 kubectl exec <pod> -n <namespace> -c <container> -- sh -c 'ls -A "$VLLM_CACHE_ROOT"
   for p in /proc/[0-9]*; do
     tr "\0" " " <$p/cmdline | cut -c1-60
-    tr "\0" "\n" <$p/environ | grep -E "^(VLLM_CACHE_ROOT|TRITON_HOME|TILELANG_CACHE_DIR)="
+    tr "\0" "\n" <$p/environ | grep -E "^(VLLM_CACHE_ROOT|TRITON_CACHE_DIR|TILELANG_CACHE_DIR)="
   done 2>/dev/null'
 ```
 

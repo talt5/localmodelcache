@@ -5,11 +5,15 @@
 The CRDs do not change.
 
 **Kernel caches are captured once more.** The webhook now also points the caches of TileLang, CuTeDSL
-and cuTile into the cache path. The caches that it moves are part of a cache's identity, so the caches
-captured before the upgrade do not fit: each workload's Pods start once without their cache, and the
-next Pod on each GPU or CPU model captures. Delete the old `KernelCache`s once the new ones are
-`Ready`. If a workload sets `TILELANG_CACHE_DIR`, `CUTE_DSL_CACHE_DIR` or `CUDA_TILE_CACHE_DIR` through
-`envFrom`, set it under `env` to keep it.
+and cuTile into the cache path, and places Triton's with `TRITON_CACHE_DIR` instead of `TRITON_HOME`.
+The caches that it moves are part of a cache's identity, so the caches captured before the upgrade do
+not fit: each workload's Pods start once without their cache, and the next Pod on each GPU or CPU model
+captures. Delete the old `KernelCache`s once the new ones are `Ready`. If a workload sets
+`TRITON_CACHE_DIR`, `TILELANG_CACHE_DIR`, `CUTE_DSL_CACHE_DIR` or `CUDA_TILE_CACHE_DIR` through `envFrom`,
+set it under `env` to keep it.
+
+**vLLM starts faster from its cache.** With `TRITON_HOME`, vLLM 0.35 did not find the Triton kernels of
+its sampler in the cache, and compiled them again at every start, which took five to ten seconds.
 
 **Models that vLLM runs without `torch.compile` get a cache**, such as DeepSeek V4.1. Before, their
 capture failed with `NoKernels`. If you set `TRITON_CACHE_DIR` and `TILELANG_CACHE_DIR` to work around it, you can remove

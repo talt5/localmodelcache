@@ -217,7 +217,7 @@ func TestCacheTargetIsTheRuntimesVolume(t *testing.T) {
 func runtimeCacheEnv(root string) []corev1.EnvVar {
 	return []corev1.EnvVar{
 		{Name: "CUDA_CACHE_PATH", Value: root + "/nv"},
-		{Name: "TRITON_HOME", Value: root + "/triton"},
+		{Name: "TRITON_CACHE_DIR", Value: root + "/triton"},
 		{Name: "TORCHINDUCTOR_CACHE_DIR", Value: root + "/inductor"},
 		{Name: "FLASHINFER_WORKSPACE_BASE", Value: root + "/flashinfer"},
 		{Name: "TILELANG_CACHE_DIR", Value: root + "/tilelang"},

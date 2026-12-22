@@ -278,7 +278,8 @@ func CompareTritonCacheToGPU(cacheData *TritonCacheData, acc accelerator.Acceler
 	return errors.New("no compatible GPU found for Triton cache metadata")
 }
 
-// checkFirstKeyHash checks if the first key in the JSON file is "Hash": "hashvalue"
+// checkFirstKeyHash checks if the JSON file has the "hash" and the target of a Triton kernel. The model
+// infos that vLLM keeps in its cache have a hash too.
 func checkFirstKeyHash(filePath string) (bool, error) {
 	logging.Debugf("checkFirstKeyHash:%v", filePath)
 
@@ -294,8 +295,8 @@ func checkFirstKeyHash(filePath string) (bool, error) {
 		return false, err
 	}
 
-	// Check if the "hash" field is present and valid
-	if jsonData.Hash == "" {
+	// Check if the "hash" and "target" fields are present and valid
+	if jsonData.Hash == "" || jsonData.Target.Backend == "" {
 		// DO NOT return an error.
 		return false, nil
 	}

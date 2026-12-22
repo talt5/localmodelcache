@@ -271,7 +271,8 @@ func DetectVLLMCache(cacheDir string) *VLLMCache {
 			count:       count,
 			allMetadata: metadata,
 		}
-		if kernels := DetectTritonCache(torchCompileCachePath); kernels != nil {
+		// They are in the folder that the webhook gives TRITON_CACHE_DIR, or with the compiled models.
+		if kernels := DetectTritonCache(cacheDir); kernels != nil {
 			vllmCache.compiledKernels = kernels.allMetadata
 		}
 		return vllmCache
