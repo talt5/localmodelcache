@@ -17,6 +17,8 @@ limitations under the License.
 package captureconfig
 
 import (
+	"cmp"
+
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -40,7 +42,7 @@ func (info RuntimeInfo) Identity(namespace, kind, name string, container *corev1
 		Namespace:            namespace,
 		WorkloadKind:         kind,
 		WorkloadName:         name,
-		RuntimeImage:         container.Image,
+		RuntimeImage:         cmp.Or(info.RuntimeImage, container.Image), // Plans of 0.7.0 name no image.
 		ModelURIHash:         info.ModelURIHash,
 		CommandHash:          info.CommandHash,
 		ArgsHash:             info.ArgsHash,

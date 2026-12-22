@@ -351,6 +351,7 @@ func failedCaptures(captures []*v1alpha1.KernelCacheCapture) error {
 func runtimeInfoConfig(pod *corev1.Pod, container *corev1.Container, modelURI string) captureconfig.RuntimeInfo {
 	runtime := buildRuntimeIdentityFactors(pod, container, modelURI)
 	return captureconfig.RuntimeInfo{
+		RuntimeImage:    runtime.RuntimeImage,
 		CommandHash:     runtime.CommandHash,
 		ArgsHash:        runtime.ArgsHash,
 		ModelURIHash:    runtime.ModelURIHash,

@@ -19,6 +19,7 @@ package reconcilers
 import (
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -184,6 +185,63 @@ func TestReconcilePrefetchServiceAccountAccessKeepsBindingWhileJobIsActive(t *te
 	}
 	if err := k8sClient.Get(t.Context(), client.ObjectKey{Namespace: "source", Name: kernelCachePrefetchRoleBinding}, &rbacv1.RoleBinding{}); err != nil {
 		t.Fatalf("expected binding to remain while the Job is active: %v", err)
+	}
+}
+
+// A prefetch Job can run for long, and the Job for a node that left the cluster only ends at its
+// deadline. It holds up a change that would take the pull access from it, and nothing else: the other
+// KernelCaches of the namespace come by the same binding.
+func TestReconcilePrefetchServiceAccountAccessWhileAJobRuns(t *testing.T) {
+	for name, test := range map[string]struct {
+		jobNamespace string
+		role         string
+		waits        bool
+	}{
+		"the binding is as it should be": {jobNamespace: "jobs", role: "registry-puller"},
+		// The Jobs may only run because the role was wrong.
+		"the pull role changed":     {jobNamespace: "jobs", role: "other-puller"},
+		"the job namespace changed": {jobNamespace: "other-jobs", role: "registry-puller", waits: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, rbacv1.AddToScheme, batchv1.AddToScheme} {
+				require.NoError(t, add(scheme))
+			}
+			job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+				Name: "prefetch-job", Namespace: "jobs", Labels: kernelcachelabels.ObjectMeta("other-cache", "source", "gone-node").Labels,
+			}}
+			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job,
+				buildPrefetchImagePullRoleBinding("source", "jobs", &kernelcacheconfig.KernelCacheRegistryRoleRef{Kind: "ClusterRole", Name: "registry-puller"}),
+			).Build()
+			reconciler := &KernelCacheReconciler{Client: k8sClient}
+			kernelCache := &v1alpha1.KernelCache{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "source"}}
+			config := &kernelcacheconfig.KernelCacheConfig{
+				JobNamespace: test.jobNamespace,
+				Registry: kernelcacheconfig.KernelCacheRegistryConfig{Auth: kernelcacheconfig.KernelCacheRegistryAuth{
+					Type:        kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken,
+					PullRoleRef: &kernelcacheconfig.KernelCacheRegistryRoleRef{Kind: "ClusterRole", Name: test.role},
+				}},
+			}
+			binding := func() *rbacv1.RoleBinding {
+				current := &rbacv1.RoleBinding{}
+				require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKey{Namespace: "source", Name: kernelCachePrefetchRoleBinding}, current))
+				return current
+			}
+
+			ready, err := reconciler.reconcilePrefetchServiceAccountAccess(t.Context(), kernelCache, config)
+			require.NoError(t, err)
+			require.Equal(t, !test.waits, ready)
+			if test.waits {
+				require.Equal(t, "jobs", binding().Subjects[0].Namespace, "the Job still pulls with it")
+				job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+				require.NoError(t, k8sClient.Status().Update(t.Context(), job))
+				ready, err = reconciler.reconcilePrefetchServiceAccountAccess(t.Context(), kernelCache, config)
+				require.NoError(t, err)
+				require.True(t, ready)
+			}
+			require.Equal(t, test.role, binding().RoleRef.Name)
+			require.Equal(t, test.jobNamespace, binding().Subjects[0].Namespace)
+		})
 	}
 }
 

@@ -15,7 +15,7 @@
 import asyncio
 import base64
 import fnmatch
-from functools import partial
+from functools import lru_cache, partial
 import glob
 import gzip
 import ipaddress
@@ -86,7 +86,7 @@ _PVC_PREFIX = "/mnt/pvc"
 _HF_PREFIX = "hf://"
 _MS_PREFIX = "modelscope://"
 _OCI_PREFIX = "oci://"
-_GIT_RE = r"https://.+\.git"
+_GIT_RE = r"^https://.+\.git/?$"
 _SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
 _SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "proxy-authorization"}
 
@@ -264,10 +264,10 @@ def _oci_auth_backend_from_www_authenticate(header: str) -> str:
 def _oci_ssl_context_for_probe(url: str, insecure: bool) -> Optional[ssl.SSLContext]:
     """SSL context for the urllib /v2/ auth probe.
 
-    urllib ignores REQUESTS_CA_BUNDLE (used by oras/requests after
-    _setup_oci_tls), so custom-CA registries need an explicit context
-    here or the probe fails TLS before seeing Www-Authenticate and we
-    incorrectly fall back to token for Basic-only registries.
+    urllib ignores REQUESTS_CA_BUNDLE, which oras/requests use, so
+    custom-CA registries need an explicit context here or the probe fails
+    TLS before seeing Www-Authenticate and we incorrectly fall back to
+    token for Basic-only registries.
     """
     if not url.startswith("https://"):
         return None
@@ -283,9 +283,8 @@ def _oci_auth_backend_for_registry(registry: str, insecure: bool) -> str:
     """Probe GET /v2/ and select basic vs token from the 401 challenge.
 
     Probe failure defaults to token so imagePullSecrets against bearer
-    registries do not break if /v2/ is unreachable. Call after
-    _setup_oci_tls() so a mounted custom CA is visible via
-    REQUESTS_CA_BUNDLE.
+    registries do not break if /v2/ is unreachable. A mounted custom CA
+    is visible via REQUESTS_CA_BUNDLE.
     """
     urls = []
     if insecure:
@@ -392,6 +391,16 @@ def _should_download(
     return True
 
 
+def _is_at_path(name: str, path: str) -> bool:
+    """Tell whether an object is the one at a path or in the folder there.
+
+    An object store lists every name that starts with the path: the listing of
+    models/llama also holds the files of models/llama-instruct.
+    """
+    folder = path.rstrip("/")
+    return not folder or name == folder or name.startswith(folder + "/")
+
+
 def _parse_patterns_from_env(env_var_name: str) -> Optional[List[str]]:
     """Parse allow/ignore patterns from an environment variable.
 
@@ -455,19 +464,6 @@ def _rewrite_with_digest(target: str, digest: str) -> str:
             break
     prefix = f"{registry}/" if registry else ""
     return f"{prefix}{image}@{digest}"
-
-
-def _setup_oci_tls() -> None:
-    """Honor a custom CA bundle for oras-py's underlying requests calls. The Go webhook
-    (mountCaBundleForFetch) mounts the bundle and sets CA_BUNDLE_VOLUME_MOUNT_POINT; we
-    point requests at <mount>/cabundle.crt via REQUESTS_CA_BUNDLE. This mirrors the S3
-    handler's CA bundle consumption. No-op when no CA bundle is configured."""
-    ca_mount = os.environ.get("CA_BUNDLE_VOLUME_MOUNT_POINT")
-    if not ca_mount:
-        return
-    ca_cert = os.path.join(ca_mount, "cabundle.crt")
-    if os.path.exists(ca_cert):
-        os.environ["REQUESTS_CA_BUNDLE"] = ca_cert
 
 
 # Hostnames that all refer to Docker Hub. docker CLI / kubectl create secret
@@ -807,9 +803,10 @@ class Storage(object):
 
         # If verify_ssl is true, then check there is custom ca bundle cert
         # The CA bundle can be any local file in the container under the path
-        # set in the AWS_CA_BUNDLE environment variable.
+        # set in the AWS_CA_BUNDLE environment variable, and is then all that
+        # is trusted, as in the AWS CLI.
         # It can also be coming from a ConfigMap, in which case the filename
-        # is cabundle.crt.
+        # is cabundle.crt and the default trust store stays trusted.
         if verify_ssl:
             global_ca_bundle_configmap = os.getenv("CA_BUNDLE_CONFIGMAP_NAME")
             aws_ca_bundle_path = os.getenv("AWS_CA_BUNDLE")
@@ -828,7 +825,11 @@ class Storage(object):
             if ca_bundle_set:
                 if os.path.exists(ca_bundle_full_path):
                     logger.info("ca bundle file(%s) exists." % (ca_bundle_full_path))
-                    kwargs.update({"verify": ca_bundle_full_path})
+                    verify = ca_bundle_full_path
+                    if not aws_ca_bundle_path:
+                        # One that cannot be combined fails in botocore, with the reason.
+                        verify = Storage._combine_ca_bundle(verify) or verify
+                    kwargs.update({"verify": verify})
                 else:
                     raise RuntimeError(
                         "Failed to find ca bundle file(%s)." % ca_bundle_full_path
@@ -839,16 +840,16 @@ class Storage(object):
     def _configure_global_ca_bundle() -> None:
         """
         Export the CA bundle mounted from the global CA bundle configmap
-        (caBundleConfigMapName) through REQUESTS_CA_BUNDLE and SSL_CERT_FILE.
+        (caBundleConfigMapName) through REQUESTS_CA_BUNDLE and SSL_CERT_FILE,
+        combined with the default trust store.
 
-        The exported file combines the system trust store, certifi's store,
-        and the mounted bundle, so endpoints that verify today keep
-        verifying. It is honored by requests-based clients (generic
-        http(s), huggingface_hub, google-auth, azure-core) and OpenSSL-based
-        clients such as hf_transfer; the s3, hdfs, and git paths keep their
-        own TLS configuration. Environment variables that are already set
-        are left untouched. Best effort: when the bundle cannot be used, a
-        warning is logged and the default trust store stays in effect.
+        It is honored by requests-based clients (generic http(s),
+        huggingface_hub, google-auth, azure-core, oras) and OpenSSL-based
+        clients such as hf_transfer and dulwich; s3 gets the same file from
+        _get_s3_client_kwargs, and hdfs keeps its own TLS configuration.
+        Environment variables that are already set are left untouched. Best
+        effort: when the bundle cannot be used, a warning is logged and the
+        default trust store stays in effect.
         """
         if not os.getenv("CA_BUNDLE_CONFIGMAP_NAME"):
             return
@@ -869,11 +870,30 @@ class Storage(object):
                 ca_bundle_full_path,
             )
             return
+        combined_ca_bundle = Storage._combine_ca_bundle(ca_bundle_full_path)
+        if combined_ca_bundle is None:
+            return
+        if not requests_ca_bundle:
+            os.environ["REQUESTS_CA_BUNDLE"] = combined_ca_bundle
+        if not ssl_cert_file:
+            os.environ["SSL_CERT_FILE"] = combined_ca_bundle
+
+    @staticmethod
+    @lru_cache
+    def _combine_ca_bundle(ca_bundle_full_path: str) -> Optional[str]:
+        """
+        Write the system trust store, certifi's store and a CA bundle into one
+        file, once for all clients and their worker processes.
+
+        A client trusts only the CAs of the file that it is given, so with the
+        CA of a private endpoint alone, public endpoints would fail.
+
+        Returns:
+            Optional[str]: path of the file, or None, after a warning, when the
+                bundle cannot be used.
+        """
         combined_ca_bundle = None
         try:
-            # SSL_CERT_FILE replaces the system trust store rather than
-            # extending it, so the combined bundle must carry the system
-            # store and certifi along with the mounted bundle.
             bundle_paths = [certifi.where(), ca_bundle_full_path]
             system_ca_file = ssl.get_default_verify_paths().cafile
             if system_ca_file and os.path.exists(system_ca_file):
@@ -900,16 +920,13 @@ class Storage(object):
                     os.unlink(combined_ca_bundle.name)
                 except OSError:
                     pass
-            return
+            return None
         logger.info(
             "Global ca bundle file(%s) combined with the default trust store at %s",
             ca_bundle_full_path,
             combined_ca_bundle.name,
         )
-        if not requests_ca_bundle:
-            os.environ["REQUESTS_CA_BUNDLE"] = combined_ca_bundle.name
-        if not ssl_cert_file:
-            os.environ["SSL_CERT_FILE"] = combined_ca_bundle.name
+        return combined_ca_bundle.name
 
     @staticmethod
     def _init_s3_worker():
@@ -986,6 +1003,9 @@ class Storage(object):
             bucket = s3.Bucket(bucket_name)
 
             for obj in bucket.objects.filter(Prefix=bucket_path):
+                if not _is_at_path(obj.key, bucket_path):
+                    continue
+
                 if obj.key.endswith("/") or obj.size == 0:
                     logger.debug("Skipping: %s", obj.key)
                     continue
@@ -1207,7 +1227,7 @@ class Storage(object):
         try:
             bucket = storage_client.bucket(bucket_name)
             prefix = bucket_path
-            if not prefix.endswith("/"):
+            if prefix and not prefix.endswith("/"):
                 prefix = prefix + "/"
             blobs = bucket.list_blobs(prefix=prefix)
             file_count = 0
@@ -1445,6 +1465,8 @@ class Storage(object):
                 blobs = []
                 logger.info("Listing blobs with prefix: %s", prefix)
                 async for blob in container_client.list_blobs(name_starts_with=prefix):
+                    if not _is_at_path(blob.name, prefix):
+                        continue
                     logger.info("Found blob: %s (%d bytes)", blob.name, blob.size)
                     if blob.size > 0:
                         relative_path = blob.name.replace(prefix, "", 1).lstrip("/")
@@ -1708,8 +1730,8 @@ class Storage(object):
           the Go webhook and works regardless of $HOME or $DOCKER_CONFIG (oras-py
           ignores DOCKER_CONFIG); a missing config file falls back to an anonymous
           pull (suitable for public registries).
-        - TLS: a mounted custom CA bundle (CA_BUNDLE_VOLUME_MOUNT_POINT) is honored
-          for private-registry HTTPS via REQUESTS_CA_BUNDLE. LOCALMODELCACHE_OCI_INSECURE_REGISTRY
+        - TLS: a mounted custom CA bundle is honored for private-registry HTTPS via
+          REQUESTS_CA_BUNDLE (see _configure_global_ca_bundle). LOCALMODELCACHE_OCI_INSECURE_REGISTRY
           (set by the Go webhook from storageInitializer.ociInsecureRegistry, default
           false/secure) opts out of TLS verification entirely for registries that are
           plain HTTP or use self-signed certs without a distributable CA bundle.
@@ -1724,8 +1746,6 @@ class Storage(object):
         target = uri[len(_OCI_PREFIX) :]
         if not target:
             raise RuntimeError("OCI image reference cannot be empty in URI: %s" % uri)
-
-        _setup_oci_tls()
 
         config_path = os.environ.get(
             _OCI_DOCKER_CONFIG_PATH_ENV, _OCI_DOCKER_CONFIG_PATH
@@ -1949,6 +1969,9 @@ class Storage(object):
 
         headers_json = os.getenv(host_uri + _HEADERS_SUFFIX, "{}")
         headers = json.loads(headers_json)
+        # The file is written as it arrives, so a server must not compress it on the way.
+        if not any(name.lower() == "accept-encoding" for name in headers):
+            headers["Accept-Encoding"] = "identity"
 
         try:
             response = _pinned_http_get(

@@ -452,7 +452,7 @@ class CheckTest(unittest.TestCase):
 
     def test_the_kernels_of_a_library_count(self):
         # vLLM runs DeepSeek V4.1 without torch.compile: only the caches of libraries tell.
-        triton = {"triton/.triton/cache/K/kernel.cubin": b"\x7fELF"}
+        triton = {"triton/K/kernel.cubin": b"\x7fELF"}
         cache = {**self.tilelang("a", "b", "c"), **triton}
         result = self.check_files(cache, cache)
         self.assertEqual("Used", result["state"], result)
@@ -474,6 +474,27 @@ class CheckTest(unittest.TestCase):
         self.assertEqual("Used", result["state"], result)
         self.assertEqual(
             "compiled files in the cache: tilelang 3; new compiled files: newlib 1, tilelang 1",
+            result["message"],
+        )
+
+    def test_a_cache_of_compiled_models_is_judged_by_them(self):
+        # The runtime loaded its model from the cache, even though a library compiled its kernels
+        # again: to capture another cache would not change that.
+        model = "torch_compile_cache/torch_aot_compile/" + "a" * 64
+        cache = {f"{model}/rank_0_0/model": b"x", "triton/K/launcher.so": b"\x7fELF"}
+        again = {f"triton/{key}/k.cubin": b"\x7fELF" for key in range(28)}
+        result = self.check_files({**cache, **again}, cache)
+        self.assertEqual("Used", result["state"], result)
+        self.assertEqual(
+            "compiled files in the cache: triton 1; new compiled files: triton 28",
+            result["message"],
+        )
+        # One that compiled its model again did not use the cache, whatever the libraries say.
+        other = {"torch_compile_cache/torch_aot_compile/" + "b" * 64 + "/rank_0_0/model": b"x"}
+        result = self.check_files({**cache, **again, **other}, cache)
+        self.assertEqual("Ignored", result["state"], result)
+        self.assertEqual(
+            "the runtime compiled again: torch_compile_cache/torch_aot_compile/" + "b" * 64,
             result["message"],
         )
 
