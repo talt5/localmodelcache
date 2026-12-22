@@ -49,6 +49,7 @@ data:
            "s3Region": "{{ .Values.localmodelcache.storage.s3.region }}",
            "s3VerifySSL": "{{ .Values.localmodelcache.storage.s3.verifySSL }}",
            "s3UseVirtualBucket": "{{ .Values.localmodelcache.storage.s3.useVirtualBucket }}",
+           "s3UseAccelerate": "{{ .Values.localmodelcache.storage.s3.useAccelerate }}",
            "s3UseAnonymousCredential": "{{ .Values.localmodelcache.storage.s3.useAnonymousCredential }}",
            "s3CABundleConfigMap": "{{ .Values.localmodelcache.storage.s3.CABundleConfigMap }}",
            "s3CABundle": "{{ .Values.localmodelcache.storage.s3.CABundle }}"
@@ -62,7 +63,11 @@ data:
       "defaultNodeGroup": "{{ .Values.localmodelcache.kernelcache.defaultNodeGroup }}",
       "jobNamespace": "{{ .Values.localmodelcache.kernelcache.jobNamespace }}",
       "mcvImage": "{{ .Values.localmodelcache.kernelcache.mcvImage }}:{{ .Values.localmodelcache.kernelcache.mcvTag | default (printf "%s-minimal" .Values.localmodelcache.version) }}",
-      "prefetchImage": "{{ .Values.localmodelcache.kernelcache.prefetchImage }}{{ if .Values.localmodelcache.kernelcache.prefetchTag }}:{{ .Values.localmodelcache.kernelcache.prefetchTag }}{{ end }}",
+      {{- $prefetchImage := .Values.localmodelcache.kernelcache.prefetchImage }}
+      {{- with .Values.localmodelcache.kernelcache.prefetchTag }}
+      {{- $prefetchImage = printf "%s:%s" (regexReplaceAll "(:[^:/@]+)?(@.*)?$" $prefetchImage "") (toString .) }}
+      {{- end }}
+      "prefetchImage": "{{ $prefetchImage }}",
       "runtimeImagePrefetch": {
         "enabled": {{ .Values.localmodelcache.kernelcache.runtimeImagePrefetch.enabled | toJson }},
         "jobTTLSecondsAfterFinished": {{ .Values.localmodelcache.kernelcache.runtimeImagePrefetch.jobTTLSecondsAfterFinished | toJson }}

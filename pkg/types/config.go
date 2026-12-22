@@ -18,13 +18,6 @@ package types
 
 import corev1 "k8s.io/api/core/v1"
 
-// OCI model mode constants for OciModelMode field.
-const (
-	OciModelModeModelcar = "modelcar"
-	OciModelModeNative   = "native"
-	OciModelModeFetch    = "fetch"
-)
-
 type StorageInitializerConfig struct {
 	Image                   string `json:"image"`
 	CpuRequest              string `json:"cpuRequest"`
@@ -37,12 +30,6 @@ type StorageInitializerConfig struct {
 	MemoryModelcar          string `json:"memoryModelcar"`
 	EnableOciImageSource    bool   `json:"enableModelcar"`
 	UidModelcar             *int64 `json:"uidModelcar"`
-	// EnableOciModelSupport enables any OCI-backed model storage path.
-	// Backcompat: EnableOciImageSource (enableModelcar) remains functional; this is the newer switch.
-	EnableOciModelSupport bool `json:"enableOciModelSupport"`
-	// OciModelMode selects the materialization strategy for oci:// and oci+native:// URIs.
-	// Valid values: "modelcar" (default), "native", "fetch". Empty resolves to "modelcar".
-	OciModelMode string `json:"ociModelMode"`
 	// OciInsecureRegistry opts OCI pulls out of TLS verification (plain HTTP or
 	// self-signed certs with no distributable CA bundle). It applies to LocalModelCache / LocalModelNamespaceCache
 	// download or import Jobs only when the source URI is oci:// or oci+*. Defaults to

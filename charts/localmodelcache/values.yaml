@@ -13,14 +13,6 @@ localmodelcache:
         # -- Memory of the download container. Hugging Face downloads buffer up to about a quarter of it.
         memory: 4Gi
         cpu: '2'
-    # enableOciModelSupport turns on any OCI-backed model storage path (modelcar,
-    # native ImageVolume, or fetch). Only rendered into the storageInitializer
-    # config when true, so the default leaves the shipped config untouched.
-    enableOciModelSupport: false
-    # ociModelMode picks the materialization strategy for oci:// storageUris that
-    # carry no explicit suffix. One of: modelcar | native | fetch.
-    # Only rendered into the storageInitializer config when non-empty.
-    ociModelMode: ''
     # -- ConfigMap with the CA certificates (key cabundle.crt) that downloads trust. Create it in every namespace that runs download Jobs: localmodelcache.localmodel.jobNamespace, and the namespace of each shared-PVC cache. A ConfigMap named by the storage credentials takes precedence.
     caBundleConfigMapName: ''
     caBundleVolumeMountPath: /etc/ssl/custom-certs
@@ -35,6 +27,7 @@ localmodelcache:
       region: ''
       verifySSL: ''
       useVirtualBucket: ''
+      useAccelerate: ''
       useAnonymousCredential: ''
       CABundleConfigMap: ''
       CABundle: ''
@@ -75,6 +68,7 @@ localmodelcache:
     mcvImage: 'ghcr.io/talt5/localmodelcache-mcv'
     mcvTag: ''
     prefetchImage: 'registry.access.redhat.com/ubi9/ubi-minimal:latest'
+    # -- Tag of prefetchImage, in place of the one it has.
     prefetchTag: ''
     runtimeImagePrefetch:
       enabled: false
