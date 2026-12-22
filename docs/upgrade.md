@@ -24,6 +24,12 @@ before the upgrade.
 **Events say whether a start used its cache.** See
 [Did this start use the cache?](troubleshooting.md#did-this-start-use-the-cache)
 
+**A private CA no longer replaces the public ones.** With
+`localmodelcache.storage.caBundleConfigMapName` set, `s3://` and `oci://` downloads trusted only the CAs
+of that ConfigMap, so AWS S3 and public registries failed with `CERTIFICATE_VERIFY_FAILED`. They now
+trust both, as other downloads did. For S3 to trust only your own CA, name its file on the Secret with
+the credentials: `local.cache.ai/s3-cabundle: /etc/ssl/custom-certs/cabundle.crt`.
+
 If you set `kernelcache.mcvImage` to an image of your own, build it from this release: the capture
 program of an earlier one still fails for these models.
 

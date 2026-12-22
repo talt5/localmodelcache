@@ -16,9 +16,10 @@ import os
 import json
 import pytest
 import botocore
-import tempfile
 import unittest.mock as mock
+from pathlib import Path
 
+import certifi
 from botocore.client import Config
 from botocore import UNSIGNED
 from localmodelcache_storage import Storage
@@ -453,124 +454,107 @@ def test_target_download_path_and_name(mock_storage):
 
 
 @mock.patch("boto3.resource")
-def test_ca_bundle_with_aws_ca_bundle_only(mock_storage):
+def test_ca_bundle_with_aws_ca_bundle_only(mock_storage, private_ca):
     """Test that AWS_CA_BUNDLE can be used independently without CA_BUNDLE_CONFIGMAP_NAME"""
-    bucket_name = "foo"
-    object_key = "model.pkl"
+    create_mock_boto3_bucket(mock_storage, ["model.pkl"])
 
-    # Create a temporary CA bundle file
-    with tempfile.NamedTemporaryFile(
-        mode="w", delete=False, suffix=".crt"
-    ) as temp_ca_file:
-        temp_ca_file.write(
-            "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----"
-        )
-        ca_bundle_path = temp_ca_file.name
+    with mock.patch.dict(
+        os.environ,
+        {"AWS_CA_BUNDLE": str(private_ca), "S3_VERIFY_SSL": "true"},
+        clear=True,
+    ):
+        Storage._download_s3("s3://foo/model.pkl", "dest_path")
 
-    try:
-        # Mock the boto3 resource and bucket
-        create_mock_boto3_bucket(mock_storage, [object_key])
-
-        # Set only AWS_CA_BUNDLE environment variable (no CA_BUNDLE_CONFIGMAP_NAME)
-        with mock.patch.dict(
-            os.environ,
-            {"AWS_CA_BUNDLE": ca_bundle_path, "S3_VERIFY_SSL": "true"},
-            clear=True,
-        ):
-            Storage._download_s3(f"s3://{bucket_name}/{object_key}", "dest_path")
-
-        # Verify that boto3.resource was called twice (once for listing, once for download)
-        # Both calls should have the correct verify parameter
-        assert mock_storage.call_count == 2
-        for call_args in mock_storage.call_args_list:
-            assert call_args[1]["verify"] == ca_bundle_path
-
-    finally:
-        # Clean up the temporary file
-        os.unlink(ca_bundle_path)
+    # Verify that boto3.resource was called twice (once for listing, once for download)
+    # Both calls should trust the CAs of this file and no others
+    assert mock_storage.call_count == 2
+    for call in mock_storage.call_args_list:
+        assert call.kwargs["verify"] == str(private_ca)
 
 
 @mock.patch("boto3.resource")
-def test_ca_bundle_with_configmap_only(mock_storage):
-    """Test that CA bundle works with ConfigMap when AWS_CA_BUNDLE is not set"""
-    bucket_name = "foo"
-    object_key = "model.pkl"
+@pytest.mark.parametrize(
+    "env",
+    [
+        pytest.param({}, id="nothing else set"),
+        pytest.param({"AWS_CA_BUNDLE": ""}, id="AWS_CA_BUNDLE empty"),
+        # Another file for requests does not have the private CA.
+        pytest.param(
+            {"REQUESTS_CA_BUNDLE": "/other.crt", "SSL_CERT_FILE": "/other.crt"},
+            id="REQUESTS_CA_BUNDLE set",
+        ),
+    ],
+)
+def test_ca_bundle_from_configmap_keeps_public_cas(mock_storage, env, private_ca):
+    """The CA of the ConfigMap comes on top of the public ones, so that AWS S3 still verifies"""
+    create_mock_boto3_bucket(mock_storage, ["model.pkl"])
 
-    # Create a temporary CA bundle file in the expected ConfigMap location
-    with tempfile.TemporaryDirectory() as temp_dir:
-        ca_bundle_path = os.path.join(temp_dir, "cabundle.crt")
-        with open(ca_bundle_path, "w") as f:
-            f.write("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
+    with mock.patch.dict(
+        os.environ,
+        {
+            "CA_BUNDLE_CONFIGMAP_NAME": "test-configmap",
+            "CA_BUNDLE_VOLUME_MOUNT_POINT": str(private_ca.parent),
+            "S3_VERIFY_SSL": "true",
+            **env,
+        },
+        clear=True,
+    ):
+        Storage._download_s3("s3://foo/model.pkl", "dest_path")
 
-        # Mock the boto3 resource and bucket
-        create_mock_boto3_bucket(mock_storage, [object_key])
-
-        # Set ConfigMap environment variables only
-        with mock.patch.dict(
-            os.environ,
-            {
-                "CA_BUNDLE_CONFIGMAP_NAME": "test-configmap",
-                "CA_BUNDLE_VOLUME_MOUNT_POINT": temp_dir,
-                "S3_VERIFY_SSL": "true",
-            },
-            clear=True,
-        ):
-            Storage._download_s3(f"s3://{bucket_name}/{object_key}", "dest_path")
-
-        # Verify that boto3.resource was called twice (once for listing, once for download)
-        # Both calls should have the correct verify parameter
-        assert mock_storage.call_count == 2
-        for call_args in mock_storage.call_args_list:
-            assert call_args[1]["verify"] == ca_bundle_path
+    # One client lists the files and one downloads them, with the same trust store
+    assert mock_storage.call_count == 2
+    trust_stores = {call.kwargs["verify"] for call in mock_storage.call_args_list}
+    assert len(trust_stores) == 1
+    trust_store = Path(trust_stores.pop()).read_text()
+    assert private_ca.read_text() in trust_store
+    assert Path(certifi.where()).read_text() in trust_store
 
 
 @mock.patch("boto3.resource")
-def test_ca_bundle_aws_ca_bundle_takes_precedence(mock_storage):
+def test_ca_bundle_from_configmap_that_does_not_parse(mock_storage, private_ca):
+    """botocore gets a broken CA bundle as it is, and its error names the cause"""
+    private_ca.write_text(
+        "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----"
+    )
+    create_mock_boto3_bucket(mock_storage, ["model.pkl"])
+
+    with mock.patch.dict(
+        os.environ,
+        {
+            "CA_BUNDLE_CONFIGMAP_NAME": "test-configmap",
+            "CA_BUNDLE_VOLUME_MOUNT_POINT": str(private_ca.parent),
+        },
+        clear=True,
+    ):
+        Storage._download_s3("s3://foo/model.pkl", "dest_path")
+
+    assert mock_storage.call_count == 2
+    for call in mock_storage.call_args_list:
+        assert call.kwargs["verify"] == str(private_ca)
+
+
+@mock.patch("boto3.resource")
+def test_ca_bundle_aws_ca_bundle_takes_precedence(mock_storage, private_ca, tmp_path):
     """Test that AWS_CA_BUNDLE takes precedence over ConfigMap when both are set"""
-    bucket_name = "foo"
-    object_key = "model.pkl"
+    aws_ca_bundle = tmp_path / "aws.crt"
+    aws_ca_bundle.write_text(private_ca.read_text())
+    create_mock_boto3_bucket(mock_storage, ["model.pkl"])
 
-    # Create temporary CA bundle files
-    with tempfile.NamedTemporaryFile(
-        mode="w", delete=False, suffix=".crt"
-    ) as aws_ca_file:
-        aws_ca_file.write(
-            "-----BEGIN CERTIFICATE-----\naws_ca\n-----END CERTIFICATE-----"
-        )
-        aws_ca_bundle_path = aws_ca_file.name
+    with mock.patch.dict(
+        os.environ,
+        {
+            "AWS_CA_BUNDLE": str(aws_ca_bundle),
+            "CA_BUNDLE_CONFIGMAP_NAME": "test-configmap",
+            "CA_BUNDLE_VOLUME_MOUNT_POINT": str(private_ca.parent),
+            "S3_VERIFY_SSL": "true",
+        },
+        clear=True,
+    ):
+        Storage._download_s3("s3://foo/model.pkl", "dest_path")
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        configmap_ca_bundle_path = os.path.join(temp_dir, "cabundle.crt")
-        with open(configmap_ca_bundle_path, "w") as f:
-            f.write(
-                "-----BEGIN CERTIFICATE-----\nconfigmap_ca\n-----END CERTIFICATE-----"
-            )
-
-        try:
-            # Mock the boto3 resource and bucket
-            create_mock_boto3_bucket(mock_storage, [object_key])
-
-            # Set both AWS_CA_BUNDLE and ConfigMap environment variables
-            with mock.patch.dict(
-                os.environ,
-                {
-                    "AWS_CA_BUNDLE": aws_ca_bundle_path,
-                    "CA_BUNDLE_CONFIGMAP_NAME": "test-configmap",
-                    "CA_BUNDLE_VOLUME_MOUNT_POINT": temp_dir,
-                    "S3_VERIFY_SSL": "true",
-                },
-                clear=True,
-            ):
-                Storage._download_s3(f"s3://{bucket_name}/{object_key}", "dest_path")
-
-            # Verify that boto3.resource was called twice with AWS_CA_BUNDLE path (takes precedence)
-            assert mock_storage.call_count == 2
-            for call_args in mock_storage.call_args_list:
-                assert call_args[1]["verify"] == aws_ca_bundle_path
-
-        finally:
-            # Clean up the temporary file
-            os.unlink(aws_ca_bundle_path)
+    assert mock_storage.call_count == 2
+    for call in mock_storage.call_args_list:
+        assert call.kwargs["verify"] == str(aws_ca_bundle)
 
 
 @mock.patch("boto3.resource")
@@ -645,40 +629,6 @@ def test_ca_bundle_verify_ssl_false_no_ca_bundle_check(mock_storage):
     assert mock_storage.call_count == 2
     for call_args in mock_storage.call_args_list:
         assert call_args[1]["verify"] is False
-
-
-@mock.patch("boto3.resource")
-def test_ca_bundle_empty_aws_ca_bundle_uses_configmap(mock_storage):
-    """Test that empty AWS_CA_BUNDLE falls back to ConfigMap"""
-    bucket_name = "foo"
-    object_key = "model.pkl"
-
-    # Create a temporary CA bundle file in the expected ConfigMap location
-    with tempfile.TemporaryDirectory() as temp_dir:
-        ca_bundle_path = os.path.join(temp_dir, "cabundle.crt")
-        with open(ca_bundle_path, "w") as f:
-            f.write("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
-
-        # Mock the boto3 resource and bucket
-        create_mock_boto3_bucket(mock_storage, [object_key])
-
-        # Set empty AWS_CA_BUNDLE and ConfigMap environment variables
-        with mock.patch.dict(
-            os.environ,
-            {
-                "AWS_CA_BUNDLE": "",
-                "CA_BUNDLE_CONFIGMAP_NAME": "test-configmap",
-                "CA_BUNDLE_VOLUME_MOUNT_POINT": temp_dir,
-                "S3_VERIFY_SSL": "true",
-            },
-            clear=True,
-        ):
-            Storage._download_s3(f"s3://{bucket_name}/{object_key}", "dest_path")
-
-        # Verify that boto3.resource was called twice with the ConfigMap path
-        assert mock_storage.call_count == 2
-        for call_args in mock_storage.call_args_list:
-            assert call_args[1]["verify"] == ca_bundle_path
 
 
 def test_error_message_no_credentials():
