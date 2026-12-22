@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -113,14 +114,12 @@ func TestKernelCacheReconcilerCreatesPrefetchJobAndAggregatesStatus(t *testing.T
 		if jobs.Items[i].Spec.Template.Spec.ServiceAccountName != kernelCachePrefetchServiceAccount {
 			t.Fatalf("unexpected Job ServiceAccountName: %q", jobs.Items[i].Spec.Template.Spec.ServiceAccountName)
 		}
+		deadline := kernelCachePrefetchActiveDeadlineSeconds
 		if jobs.Items[i].Labels[runtimeImagePrefetchJobLabel] == "true" {
 			runtimeJobs++
-			if jobs.Items[i].Spec.ActiveDeadlineSeconds == nil || *jobs.Items[i].Spec.ActiveDeadlineSeconds != runtimeImagePrefetchActiveDeadlineSeconds {
-				t.Fatalf("unexpected runtime image prefetch deadline: %#v", jobs.Items[i].Spec.ActiveDeadlineSeconds)
-			}
-		} else if jobs.Items[i].Spec.ActiveDeadlineSeconds != nil {
-			t.Fatalf("artifact prefetch Job must not have a deadline: %#v", jobs.Items[i].Spec.ActiveDeadlineSeconds)
+			deadline = runtimeImagePrefetchActiveDeadlineSeconds
 		}
+		require.Equal(t, &deadline, jobs.Items[i].Spec.ActiveDeadlineSeconds, jobs.Items[i].Name)
 	}
 	if runtimeJobs != 1 {
 		t.Fatalf("expected one runtime image prefetch Job, got %d", runtimeJobs)
@@ -224,7 +223,7 @@ func TestKernelCacheReconcilerAggregatesStatusDespiteRuntimePrefetchFailure(t *t
 
 				result, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cache)})
 				if operation == "deleting" {
-					if err != nil || result.RequeueAfter != runtimeImagePrefetchRequeueDelay {
+					if err != nil || result.RequeueAfter != prefetchJobRequeueDelay {
 						t.Fatalf("expected deletion requeue without error, got %#v, %v", result, err)
 					}
 				} else if !errors.Is(err, apiErr) || result.RequeueAfter != 0 {

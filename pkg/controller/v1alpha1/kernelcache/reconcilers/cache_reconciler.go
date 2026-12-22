@@ -46,24 +46,23 @@ type KernelCacheReconciler struct {
 }
 
 const (
-	kernelCacheReadyConditionType    = "Ready"
-	reasonNodeGroupNotFound          = "NodeGroupNotFound"
-	reasonNoMatchingNodes            = "NoMatchingNodes"
-	reasonNoNodeWithGPUModel         = "NoNodeWithGPUModel"
-	reasonNoNodeWithCPUModel         = "NoNodeWithCPUModel"
-	reasonNoReadyNodes               = "NoReadyNodes"
-	reasonConfigError                = "ConfigError"
-	reasonFeatureDisabled            = "FeatureDisabled"
-	reasonVerificationFailed         = "VerificationFailed"
-	reasonTargetMismatch             = "TargetMismatch"
-	reasonVerifierUnavailable        = "VerifierUnavailable"
-	reasonRegistryUnavailable        = "RegistryUnavailable"
-	reasonStorageError               = "StorageError"
-	reasonWaitingForPreparation      = "WaitingForPreparation"
-	reasonPreparing                  = "Preparing"
-	reasonCacheReady                 = "CacheReady"
-	reasonPreparationFailed          = "PreparationFailed"
-	runtimeImagePrefetchRequeueDelay = 3 * time.Second
+	kernelCacheReadyConditionType = "Ready"
+	reasonNodeGroupNotFound       = "NodeGroupNotFound"
+	reasonNoMatchingNodes         = "NoMatchingNodes"
+	reasonNoNodeWithGPUModel      = "NoNodeWithGPUModel"
+	reasonNoNodeWithCPUModel      = "NoNodeWithCPUModel"
+	reasonNoReadyNodes            = "NoReadyNodes"
+	reasonConfigError             = "ConfigError"
+	reasonFeatureDisabled         = "FeatureDisabled"
+	reasonVerificationFailed      = "VerificationFailed"
+	reasonTargetMismatch          = "TargetMismatch"
+	reasonVerifierUnavailable     = "VerifierUnavailable"
+	reasonRegistryUnavailable     = "RegistryUnavailable"
+	reasonStorageError            = "StorageError"
+	reasonWaitingForPreparation   = "WaitingForPreparation"
+	reasonPreparing               = "Preparing"
+	reasonCacheReady              = "CacheReady"
+	reasonPreparationFailed       = "PreparationFailed"
 	// verificationRetryDelay is how soon a cache is checked again when the check could not be made,
 	// usually because the registry is down. The rate limiter would back off to about 16 minutes,
 	// and the cache would stay unusable that long after the registry is back.
@@ -176,10 +175,11 @@ func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if !prefetchAccessReady {
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
-	if err := r.ensureKernelCacheArtifactPrefetchJobs(ctx, kernelCache, nodeGroup, readyNodes, config); err != nil {
+	artifactNeedsRequeue, err := r.ensureKernelCacheArtifactPrefetchJobs(ctx, kernelCache, nodeGroup, readyNodes, config)
+	if err != nil {
 		return storageErrorRetry, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, len(readyNodes.Items), reasonStorageError, err.Error(), mountType)
 	}
-	needsRequeue, runtimeErr := r.ensureRuntimeImagePrefetchJobs(ctx, kernelCache, nodeGroup, readyNodes, config)
+	runtimeNeedsRequeue, runtimeErr := r.ensureRuntimeImagePrefetchJobs(ctx, kernelCache, nodeGroup, readyNodes, config)
 	if runtimeErr != nil {
 		r.Log.Error(runtimeErr, "Unable to prefetch runtime image", "kernelCache", client.ObjectKeyFromObject(kernelCache))
 		if r.Recorder != nil {
@@ -197,8 +197,8 @@ func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if runtimeErr != nil {
 		return ctrl.Result{}, runtimeErr
 	}
-	if needsRequeue {
-		return ctrl.Result{RequeueAfter: runtimeImagePrefetchRequeueDelay}, nil
+	if artifactNeedsRequeue || runtimeNeedsRequeue {
+		return ctrl.Result{RequeueAfter: prefetchJobRequeueDelay}, nil
 	}
 	return ctrl.Result{}, nil
 }
