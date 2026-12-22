@@ -1,7 +1,7 @@
 # Build the manager binary
 # Go runs on the build machine's platform and compiles for the target one: emulating the
 # target makes a multi-platform build many times slower.
-FROM --platform=$BUILDPLATFORM golang:1.26.11 AS deps
+FROM --platform=$BUILDPLATFORM golang:1.26.12 AS deps
 
 WORKDIR /go/src/github.com/talt5/localmodelcache
 COPY go.mod  go.mod

@@ -7,7 +7,7 @@ if [ "${MCV_CAPTURE_MODE:-false}" = "true" ] || [ "${MCV_CHECK_MODE:-false}" = "
 fi
 
 case "${1:-}" in
-    /mcv|mcv|buildah|/usr/bin/buildah)
+    /mcv|mcv)
         exec "$@"
         ;;
     -*)
@@ -19,7 +19,7 @@ case "${1:-}" in
         ;;
     *)
         echo "error: command not allowed: $1" >&2
-        echo "only /mcv and buildah are permitted" >&2
+        echo "only /mcv is permitted" >&2
         exit 1
         ;;
 esac

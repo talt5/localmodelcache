@@ -42,6 +42,10 @@ the credentials: `local.cache.ai/s3-cabundle: /etc/ssl/custom-certs/cabundle.crt
 If you set `kernelcache.mcvImage` to an image of your own, build it from this release: the capture
 program of an earlier one still fails for models that vLLM runs without `torch.compile`.
 
+**Action required if you run the capture image yourself:** it no longer has the `buildah` program,
+whose build had known vulnerabilities and which captures never used. To create an image in it, run
+`mcv --create` with `--builder oci`, which pushes the image to its registry.
+
 **S3 and Azure sources take only their own folder.** `s3://bucket/models/llama` also downloaded
 `models/llama-instruct`, and every other name that starts with the same text, into the model's folder.
 Now it takes the object of that name or the folder, as `gs://` sources do. A source that relies on
