@@ -125,17 +125,16 @@ type CacheFolder struct {
 // workspace. Some caches are left alone on purpose:
 //   - FLASHINFER_CUBIN_DIR replaces the cubins that the image installs (flashinfer-cubin), so a
 //     runtime would download them again, which fails in an air-gapped cluster.
-//   - TRITON_CACHE_DIR, when set, is where vLLM keeps the Triton kernels of the models it
-//     compiles, instead of in its folder of each model.
 //   - XDG_CACHE_HOME would bring the models that Hugging Face downloads into the cache.
 //   - HOME would move every cache at once, and hide the models and tokens of Hugging Face from the
 //     runtime.
 var runtimeCacheFolders = []CacheFolder{
 	// The CUDA driver's JIT cache, ~/.nv/ComputeCache by default.
 	{"CUDA_CACHE_PATH", "nv"},
-	// Triton's home, ~/.triton by default: its cache of kernels and launchers that are compiled
-	// outside vLLM's models.
-	{"TRITON_HOME", "triton"},
+	// Triton's kernels and launchers, ~/.triton/cache by default. While it is unset, torch moves them
+	// into the folder of a model that it compiles, but not when vLLM loads that model later, which
+	// then compiles Triton's other kernels, such as its sampler's, at every start.
+	{tritonCacheDirEnv, "triton"},
 	// Inductor's cache, in /tmp by default. vLLM on GPUs sets its own for the models it compiles.
 	{"TORCHINDUCTOR_CACHE_DIR", "inductor"},
 	// FlashInfer's JIT modules, autotuning and downloaded cubins, under ~/.cache/flashinfer by
@@ -155,6 +154,9 @@ var runtimeCacheFolders = []CacheFolder{
 }
 
 const (
+	tritonCacheDirEnv = "TRITON_CACHE_DIR"
+	// tritonHomeEnv places Triton's cache as well, and TRITON_CACHE_DIR would win over it.
+	tritonHomeEnv     = "TRITON_HOME"
 	sglangCacheDirEnv = "SGLANG_CACHE_DIR"
 	// sglangFA3KernelEnv turns SGLang's FA3 kernels off. Without them, SGLang needs files that its
 	// image keeps in its own cache folder, which SGLANG_CACHE_DIR would hide.
@@ -171,7 +173,9 @@ func RuntimeCacheFolders(container *corev1.Container) []CacheFolder {
 	}
 	folders := make([]CacheFolder, 0, len(runtimeCacheFolders))
 	for _, cache := range runtimeCacheFolders {
-		if set[cache.Env] || (cache.Env == sglangCacheDirEnv && !sglangFA3KernelsOn(container)) {
+		if set[cache.Env] ||
+			(cache.Env == tritonCacheDirEnv && set[tritonHomeEnv]) ||
+			(cache.Env == sglangCacheDirEnv && !sglangFA3KernelsOn(container)) {
 			continue
 		}
 		folders = append(folders, cache)

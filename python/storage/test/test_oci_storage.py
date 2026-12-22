@@ -19,8 +19,10 @@ import os
 import ssl
 import tarfile
 import unittest.mock as mock
+from pathlib import Path
 from urllib.error import HTTPError
 
+import certifi
 import pytest
 import zstandard
 
@@ -37,7 +39,6 @@ from localmodelcache_storage.localmodelcache_storage import (
     _oci_ssl_context_for_probe,
     _pick_platform,
     _rewrite_with_digest,
-    _setup_oci_tls,
 )
 
 _REAL_OS_PATH_EXISTS = os.path.exists
@@ -284,8 +285,6 @@ def test_oci_auth_backend_probe_bearer_401():
 
 
 def test_oci_ssl_context_for_probe_uses_requests_ca_bundle(monkeypatch):
-    import certifi
-
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", certifi.where())
 
     ctx = _oci_ssl_context_for_probe("https://registry.local:5000/v2/", insecure=False)
@@ -303,8 +302,6 @@ def test_oci_ssl_context_for_probe_insecure_skips_verify():
 def test_oci_auth_backend_probe_passes_ca_context(monkeypatch):
     """Custom CA must be wired into urlopen or Basic-only HTTPS registries
     never surface Www-Authenticate and we fall back to token incorrectly."""
-    import certifi
-
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", certifi.where())
 
     err = HTTPError(
@@ -843,23 +840,31 @@ def test_oci_insecure_registry_opt_in(tmp_path):
     assert captured["insecure"] is True
 
 
-def test_oci_uses_ca_bundle_from_env(tmp_path):
-    ca_cert = tmp_path / "cabundle.crt"
-    ca_cert.write_text("---CERT---")
-    with mock.patch.dict(
-        os.environ, {"CA_BUNDLE_VOLUME_MOUNT_POINT": str(tmp_path)}, clear=False
+def test_oci_private_ca_keeps_public_cas(private_ca, tmp_path):
+    client = _make_client(_IMAGE_MANIFEST)
+    trust_stores = []
+
+    def get_manifest(target):
+        # requests reads it at each request.
+        trust_stores.append(Path(os.environ["REQUESTS_CA_BUNDLE"]).read_text())
+        return _IMAGE_MANIFEST
+
+    client.get_manifest.side_effect = get_manifest
+    env = {
+        "CA_BUNDLE_CONFIGMAP_NAME": "cabundle",
+        "CA_BUNDLE_VOLUME_MOUNT_POINT": str(private_ca.parent),
+    }
+    with (
+        mock.patch("oras.client.OrasClient", return_value=client),
+        mock.patch.dict(os.environ, env),
     ):
         os.environ.pop("REQUESTS_CA_BUNDLE", None)
-        _setup_oci_tls()
-        assert os.environ["REQUESTS_CA_BUNDLE"] == str(ca_cert)
+        os.environ.pop("SSL_CERT_FILE", None)
+        Storage.download("oci://registry.io/mymodel:v1", str(tmp_path / "out"))
 
-
-def test_oci_no_ca_bundle_no_env_change():
-    with mock.patch.dict(os.environ, {}, clear=False):
-        os.environ.pop("CA_BUNDLE_VOLUME_MOUNT_POINT", None)
-        os.environ.pop("REQUESTS_CA_BUNDLE", None)
-        _setup_oci_tls()
-        assert "REQUESTS_CA_BUNDLE" not in os.environ
+    assert len(trust_stores) == 1
+    assert private_ca.read_text() in trust_stores[0]
+    assert Path(certifi.where()).read_text() in trust_stores[0]
 
 
 def test_oci_login_from_docker_config(tmp_path):

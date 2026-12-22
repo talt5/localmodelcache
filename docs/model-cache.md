@@ -322,8 +322,8 @@ A cache can set some of them for itself, over those of the Secret, in `spec.stor
 `endpoint_url` (with its scheme), `region`, `verify_ssl` and `anonymous`, each as a string.
 
 For a private CA, set the Helm value `localmodelcache.storage.caBundleConfigMapName`, and create that
-ConfigMap with the key `cabundle.crt` in the same namespaces. If it is missing, the download Pod waits
-in `ContainerCreating`.
+ConfigMap with the key `cabundle.crt` in the same namespaces. Downloads then trust it next to the public
+CAs. If the ConfigMap is missing, the download Pod waits in `ContainerCreating`.
 
 Downloads of `https://` and `http://` sources, such as archives, git repositories and Azure storage,
 refuse a host with a private name or address. Otherwise anyone who may create a cache could read from

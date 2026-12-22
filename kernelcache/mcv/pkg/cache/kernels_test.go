@@ -67,6 +67,12 @@ func TestDetectCachesWithoutTorchCompile(t *testing.T) {
 		"CuTeDSL":              {map[string]string{"cutedsl/cute_dsl_1.mlir": "ML\xefR\x0d"}, []string{constants.VLLM}},
 		"NVIDIA fat binary":    {map[string]string{"x/kernel.fatbin": "\x50\xed\x55\xba\x01\x00"}, []string{constants.VLLM}},
 		"AMD fat binary":       {map[string]string{"x/kernel.hipfb": "__CLANG_OFFLOAD_BUNDLE__\x00"}, []string{constants.VLLM}},
+		"Triton under TRITON_CACHE_DIR": {map[string]string{
+			"triton/ABC/__grp__k.json": `{"k.cubin":"/x"}`,
+			"triton/ABC/k.json":        tritonKernelJSON,
+			"triton/ABC/k.cubin":       elfFile,
+			tileLang + "executable.so": elfFile,
+		}, []string{constants.Triton}},
 		"Triton under TRITON_HOME": {map[string]string{
 			"triton/.triton/cache/ABC/__grp__k.json": `{"k.cubin":"/x"}`,
 			"triton/.triton/cache/ABC/k.json":        tritonKernelJSON,
