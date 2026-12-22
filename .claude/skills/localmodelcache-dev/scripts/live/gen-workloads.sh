@@ -110,7 +110,7 @@ URLLIB3="pip install -q 'urllib3>=2' && "
 case $1 in
   fp8) deploy fp8 $FP8_NODE Qwen3-14B-FP8 $VLLM "vllm serve /models/Qwen3-14B-FP8 $COMMON" ;;
   fp8-today) deploy fp8-today $FP8_NODE Qwen3-14B-FP8 $VLLM "vllm serve /models/Qwen3-14B-FP8 $COMMON" \
-    ', {name: CUDA_CACHE_PATH, value: /tmp/x/nv}, {name: TRITON_HOME, value: /tmp/x/triton}, {name: TORCHINDUCTOR_CACHE_DIR, value: /tmp/x/inductor}, {name: FLASHINFER_WORKSPACE_BASE, value: /tmp/x/fi}, {name: TILELANG_CACHE_DIR, value: /tmp/x/tl}, {name: CUTE_DSL_CACHE_DIR, value: /tmp/x/cute}, {name: CUDA_TILE_CACHE_DIR, value: /tmp/x/cutile}, {name: SGLANG_CACHE_DIR, value: /tmp/x/sgl}' ;;
+    ', {name: CUDA_CACHE_PATH, value: /tmp/x/nv}, {name: TRITON_HOME, value: /tmp/x/triton}, {name: TORCHINDUCTOR_CACHE_DIR, value: /tmp/x/inductor}, {name: FLASHINFER_WORKSPACE_BASE, value: /tmp/x/fi}, {name: TILELANG_CACHE_DIR, value: /tmp/x/tl}, {name: CUTE_DSL_CACHE_DIR, value: /tmp/x/cute}, {name: CUDA_TILE_CACHE_DIR, value: /tmp/x/cutile}, {name: FLASH_ATTENTION_CUTE_DSL_CACHE_DIR, value: /tmp/x/fa4}, {name: HUMMING_CACHE_DIR, value: /tmp/x/humming}, {name: SGLANG_CACHE_DIR, value: /tmp/x/sgl}' ;;
   bf16) deploy bf16 $BF16_NODE Qwen3-4B $VLLM "vllm serve $M4 $COMMON" ;;
   sgl) deploy sgl $SGL_NODE Qwen3-4B $SGLANG "python3 -m sglang.launch_server --model-path $M4 --host 0.0.0.0 --port 8000 --context-length 4096 --mem-fraction-static 0.8" ;;
   pp3) lws pp3 3 "vllm serve $M4 $COMMON --pipeline-parallel-size 3 $NN --port 8000" "vllm serve $M4 $COMMON --pipeline-parallel-size 3 $NN --headless" Qwen3-4B ;;

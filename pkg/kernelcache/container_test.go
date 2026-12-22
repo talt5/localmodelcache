@@ -201,6 +201,9 @@ func TestPinCacheEnvironment(t *testing.T) {
 			{Name: "TILELANG_CACHE_DIR", Value: root + "/tilelang"},
 			{Name: "CUTE_DSL_CACHE_DIR", Value: root + "/cutedsl"},
 			{Name: "CUDA_TILE_CACHE_DIR", Value: root + "/cutile"},
+			{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Value: root + "/flashattention"},
+			{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED", Value: "1"},
+			{Name: "HUMMING_CACHE_DIR", Value: root + "/humming"},
 			{Name: "SGLANG_CACHE_DIR", Value: root + "/sglang"},
 		}
 	}
@@ -277,6 +280,8 @@ func TestPinCacheEnvironment(t *testing.T) {
 				{Name: "TILELANG_CACHE_DIR", Value: "/g"},
 				{Name: "CUTE_DSL_CACHE_DIR", Value: "/h"},
 				{Name: "CUDA_TILE_CACHE_DIR", Value: "/i"},
+				{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Value: "/j"},
+				{Name: "HUMMING_CACHE_DIR", Value: "/k"},
 				{Name: "SGLANG_CACHE_DIR", Value: "/f"},
 			},
 			ociPath:       defaultOCIPath,
@@ -290,8 +295,27 @@ func TestPinCacheEnvironment(t *testing.T) {
 				{Name: "TILELANG_CACHE_DIR", Value: "/g"},
 				{Name: "CUTE_DSL_CACHE_DIR", Value: "/h"},
 				{Name: "CUDA_TILE_CACHE_DIR", Value: "/i"},
+				{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Value: "/j"},
+				{Name: "HUMMING_CACHE_DIR", Value: "/k"},
 				{Name: "SGLANG_CACHE_DIR", Value: "/f"},
 			},
+		},
+		{
+			name:          "keeps FlashAttention's cache off when the runtime turns it off",
+			env:           []corev1.EnvVar{{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED", Value: "0"}},
+			ociPath:       defaultOCIPath,
+			containerPath: defaultVLLMCachePath,
+			want: append([]corev1.EnvVar{{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED", Value: "0"}, {Name: vllmCacheRootEnv, Value: defaultVLLMCachePath}},
+				without(defaults(defaultVLLMCachePath), "FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED")...),
+		},
+		{
+			// The runtime may not be able to write there, and FlashAttention fails when it cannot.
+			name:          "does not turn on a cache that the runtime places itself",
+			env:           []corev1.EnvVar{{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Value: "/elsewhere/fa"}},
+			ociPath:       defaultOCIPath,
+			containerPath: defaultVLLMCachePath,
+			want: append([]corev1.EnvVar{{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Value: "/elsewhere/fa"}, {Name: vllmCacheRootEnv, Value: defaultVLLMCachePath}},
+				without(without(defaults(defaultVLLMCachePath), "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR"), "FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED")...),
 		},
 		{
 			// Names are case sensitive: cuda_cache_path is not the driver's variable.
@@ -352,6 +376,8 @@ func TestPinCacheEnvironmentLeavesTheseAlone(t *testing.T) {
 		"FLASHINFER_CUBIN_DIR",
 		// vLLM keeps DeepGEMM's kernels in VLLM_CACHE_ROOT, and SGLang in SGLANG_CACHE_DIR.
 		"DG_JIT_CACHE_DIR",
+		// Holds Humming's locks, which are no kernels.
+		"HUMMING_TMP_DIR",
 		// Moves Hugging Face's downloads into the cache.
 		"XDG_CACHE_HOME", "HF_HOME", "HOME",
 	} {
@@ -361,6 +387,9 @@ func TestPinCacheEnvironmentLeavesTheseAlone(t *testing.T) {
 	names = append(names, vllmCacheRootEnv)
 	for _, cache := range runtimeCacheFolders {
 		names = append(names, cache.Env)
+		if cache.Switch != "" {
+			names = append(names, cache.Switch)
+		}
 	}
 	require.ElementsMatch(t, names, slices.Collect(maps.Keys(set)))
 }

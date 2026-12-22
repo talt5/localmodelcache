@@ -292,6 +292,11 @@ func checkFirstKeyHash(filePath string) (bool, error) {
 	// Unmarshal into a generic map
 	var jsonData TritonCacheData
 	if err := json.Unmarshal(data, &jsonData); err != nil {
+		// A list is another library's file, such as the cmdline.json of each of Humming's kernels.
+		var typeError *json.UnmarshalTypeError
+		if errors.As(err, &typeError) && typeError.Field == "" && typeError.Value == "array" {
+			return false, nil
+		}
 		return false, err
 	}
 

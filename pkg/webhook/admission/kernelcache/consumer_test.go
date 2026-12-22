@@ -223,6 +223,9 @@ func runtimeCacheEnv(root string) []corev1.EnvVar {
 		{Name: "TILELANG_CACHE_DIR", Value: root + "/tilelang"},
 		{Name: "CUTE_DSL_CACHE_DIR", Value: root + "/cutedsl"},
 		{Name: "CUDA_TILE_CACHE_DIR", Value: root + "/cutile"},
+		{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Value: root + "/flashattention"},
+		{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED", Value: "1"},
+		{Name: "HUMMING_CACHE_DIR", Value: root + "/humming"},
 		{Name: "SGLANG_CACHE_DIR", Value: root + "/sglang"},
 	}
 }

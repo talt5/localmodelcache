@@ -457,6 +457,18 @@ func TestVLLMCacheSummary_WithoutGPUNamesTheTargetOfTheKernels(t *testing.T) {
 			want: SummaryTargetInfo{Backend: CUDABackend, Arch: "sm_120", WarpSize: 32},
 		},
 		{
+			name: "mega-AOT bundle, next to the kernels of Humming and FlashAttention 4",
+			build: func(t *testing.T, cacheDir string) string {
+				newMegaAOTCache(t, cacheDir, []string{testRank00})
+				writeTestFile(t, filepath.Join(cacheDir, "humming", "0af5", "kernel.cubin"), []byte(elfFile))
+				writeTestFile(t, filepath.Join(cacheDir, "humming", "0af5", "cmdline.json"), []byte(`["nvrtc_compile","--input"]`))
+				writeTestFile(t, filepath.Join(cacheDir, "flashattention", "9d3c", "FlashAttentionForwardSm100", "1b7e.o"), []byte(elfFile))
+				return filepath.Join(cacheDir, "triton", "QW3J5Y2L")
+			},
+			backend: "cuda", arch: 100, warpSize: 32,
+			want: SummaryTargetInfo{Backend: CUDABackend, Arch: "sm_100", WarpSize: 32},
+		},
+		{
 			name:    "per-piecewise binary cache keeps the CUDA version of its environment",
 			build:   newBinaryCache,
 			backend: "cuda", arch: 89, warpSize: 32,

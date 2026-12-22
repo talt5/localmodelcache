@@ -93,8 +93,8 @@ or its `KernelCache` was deleted, the next Pod of the revision that loads no cac
   `--served-model-name` or `--gpu-memory-utilization`, do not count. Neither do options set to
   the runtime's default, such as `--tensor-parallel-size 1`.
 - Every `VLLM_*`, `TORCH_*`, `TORCHINDUCTOR_*`, `TRITON_*`, `CUDA_*`, `FLASHINFER_*`, `TILELANG_*`,
-  `CUTE_DSL_*` and `SGLANG_*` variable counts, and so do `USER`, `LOGNAME`, `HOME` and the user that
-  the Pod sets.
+  `CUTE_DSL_*`, `FLASH_ATTENTION_*`, `HUMMING_*` and `SGLANG_*` variable counts, and so do
+  `FA_LOG_LEVEL`, `USER`, `LOGNAME`, `HOME` and the user that the Pod sets.
 - So do the variables of Hugging Face's offline mode and cache, `HF_HUB_OFFLINE`,
   `TRANSFORMERS_OFFLINE`, `HF_HOME`, `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE` and `XDG_CACHE_HOME`,
   when the runtime serves a model ID such as `Qwen/Qwen3-4B`. In offline mode vLLM replaces the ID
@@ -179,6 +179,8 @@ the cache path, unless the runtime container sets the variable itself:
 | `TILELANG_CACHE_DIR` | `tilelang` | TileLang's kernels, such as those of vLLM 0.34 for DeepSeek V4 and later. |
 | `CUTE_DSL_CACHE_DIR` | `cutedsl` | The CuTeDSL kernels of functions with `@cute.jit`. See [Kernels that no cache can hold](#kernels-that-no-cache-can-hold) for the others. |
 | `CUDA_TILE_CACHE_DIR` | `cutile` | cuTile's kernels, which FlashInfer 0.7 uses. |
+| `FLASH_ATTENTION_CUTE_DSL_CACHE_DIR` | `flashattention` | FlashAttention 4's kernels, which vLLM uses on data-center Blackwell GPUs, such as the B200, and for some models on Hopper GPUs, but not on RTX PRO GPUs. FlashAttention writes them to disk only when `FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED` is `1`, so the webhook sets that too, unless the container sets either variable itself. |
+| `HUMMING_CACHE_DIR` | `humming` | Humming's kernels, which vLLM 0.32 and later prefer for quantized models on Hopper GPUs, such as the H100. |
 | `SGLANG_CACHE_DIR` | `sglang` | SGLang 1.0's caches: DeepGEMM, CuTe and its other compiled kernels. The capture leaves out the data that SGLang keeps there too: folders named `paged_experts`, `model_streamer` or `ple`, wherever they are in the cache path. The webhook does not set it when the container sets `SGLANG_USE_SGL_FA3_KERNEL` to anything but a true value (`true`, `1`, `yes`, `y` or `on`), since SGLang then needs the `kernels.lock` that its image keeps in its own cache folder. The cache of such a Pod lacks what SGLang compiles into that folder. |
 
 The capture takes any compiled kernels in the cache path, whatever library made them. To add a
@@ -193,6 +195,10 @@ vLLM runs some models without `torch.compile`, such as DeepSeek V4.1. All of the
 folders of Triton, TileLang and other libraries. In a test without a GPU, compiling the TileLang
 kernels that vLLM 0.34.0 warms up for DeepSeek V4.1 Flash took 32 seconds on 4 CPUs, and loading them
 from a captured cache 0.5.
+
+In another test without a GPU, on 4 CPUs, compiling three attention kernels of FlashAttention 4 took 13
+seconds with vLLM 0.34.0, and compiling the 56 kernels that Humming picks for two FP8 layers on an H100
+took 57. Loading them from a kept cache took less than 1 second each.
 
 SGLang gains less. In tests of SGLang 1.0.0 on an RTX PRO 4500, the cache held 103 MB with Qwen3-4B
 and 97 MB with Qwen3-14B FP8, nearly all of it the CUDA driver's cache, and a start from it was no
@@ -226,14 +232,18 @@ Pod captures once more after you set one.
 On OpenShift, vLLM on CPUs does not start without a `TRITON_CACHE_DIR` that it can write to, because
 `HOME` is `/`. The webhook sets it in the Pods that use the kernel cache. Set it yourself in others.
 
+Humming keeps its locks under `HOME`, with or without the kernel cache. Where `HOME` cannot be written,
+as on OpenShift when nothing sets it, vLLM fails with `Permission denied: '/.humming'` once it uses a
+kernel of Humming. Set `HUMMING_TMP_DIR` to a folder that it can write to, such as `/tmp/humming`.
+
 ### Kernels that no cache can hold
 
 Some kernels are compiled again at every start, because the library never writes them to disk:
 
-- vLLM's CuTeDSL kernels that use `cute.compile`. In vLLM 0.34 these are kernels of DeepSeek V4 and
-  later on Blackwell GPUs (`FusedWoAKernel` and `SwapABDecodeKernel`), and count in
-  `JIT kernel warmup finished in`. In the test above, they took 22 seconds with CuTeDSL 4.8.0. On
-  Hopper GPUs, vLLM uses neither.
+- vLLM's own CuTeDSL kernels that use `cute.compile`, unlike those of FlashAttention 4. In vLLM 0.34
+  these are kernels of DeepSeek V4 and later on data-center Blackwell GPUs (`FusedWoAKernel` and
+  `SwapABDecodeKernel`), and count in `JIT kernel warmup finished in`. In the test above, they took 22
+  seconds with CuTeDSL 4.8.0. On Hopper GPUs, vLLM uses neither.
 - Kernels that a runtime keeps outside the cache path, with a path that no variable moves.
 
 The webhook does not change `HOME` or `XDG_CACHE_HOME` to catch every library at once. That would hide the
@@ -554,8 +564,9 @@ out the files and directories that it still cannot read, and its log says `Skipp
 
 The capture also leaves out symbolic links, sockets and other special files, names that start with
 `.wh.`, and the models that Hugging Face downloads when `HF_HOME` is under the cache path. A file
-that the runtime writes to gets a minute to settle before it is left out. The capture container's log
-names them after `Left out of the cache image`.
+that the runtime writes to gets a minute to settle before it is left out, and the temporary files of a
+compilation that has not finished are always left out, such as `<key>.o.tmp.<pid>`. The capture
+container's log names them after `Left out of the cache image`.
 
 If the runtime's image has a non-root user of its own, set `runAsUser` to its UID, except on
 OpenShift. The webhook cannot see the image's user, and a capture container with another UID captures

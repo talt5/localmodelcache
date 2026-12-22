@@ -368,6 +368,14 @@ kernel that it compiles, and nothing for those that it loads from the cache. Whe
 although the cache was used, see
 [Kernels that no cache can hold](kernel-cache.md#kernels-that-no-cache-can-hold).
 
+### vLLM stops with `BinaryExecutionEngine: Failed to add object file`
+
+FlashAttention 4 found a broken file in its cache. vLLM 0.35 compiles the kernel again, but not for the
+Inkling models, which have a FlashAttention of their own: there it stops, as earlier versions do for every
+model. The container was most likely killed while it wrote the file, and the cache folder of a Pod
+outlives its containers. Delete the Pod: the next one starts with a new folder. To leave
+FlashAttention's cache out, set `FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED` to `0` in the runtime container.
+
 ### The capture finds nothing
 
 A `KernelCacheCapture` that is `Unchanged` with `the runtime wrote nothing`, or `Failed` with

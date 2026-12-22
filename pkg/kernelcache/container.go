@@ -148,6 +148,9 @@ type CacheFolder struct {
 	Env string
 	// Folder is the folder of the cache path that the cache goes to.
 	Folder string
+	// Switch is the variable that turns the cache on when it is 1, for a library that keeps it off
+	// by default.
+	Switch string
 }
 
 // runtimeCacheFolders are the caches that runtimes and their kernel libraries write outside
@@ -161,27 +164,34 @@ type CacheFolder struct {
 //     runtime.
 var runtimeCacheFolders = []CacheFolder{
 	// The CUDA driver's JIT cache, ~/.nv/ComputeCache by default.
-	{"CUDA_CACHE_PATH", "nv"},
+	{Env: "CUDA_CACHE_PATH", Folder: "nv"},
 	// Triton's kernels and launchers, ~/.triton/cache by default. While it is unset, torch moves them
 	// into the folder of a model that it compiles, but not when vLLM loads that model later, which
 	// then compiles Triton's other kernels, such as its sampler's, at every start.
-	{tritonCacheDirEnv, "triton"},
+	{Env: tritonCacheDirEnv, Folder: "triton"},
 	// Inductor's cache, in /tmp by default. vLLM on GPUs sets its own for the models it compiles.
-	{"TORCHINDUCTOR_CACHE_DIR", "inductor"},
+	{Env: "TORCHINDUCTOR_CACHE_DIR", Folder: "inductor"},
 	// FlashInfer's JIT modules, autotuning and downloaded cubins, under ~/.cache/flashinfer by
 	// default.
-	{"FLASHINFER_WORKSPACE_BASE", "flashinfer"},
+	{Env: "FLASHINFER_WORKSPACE_BASE", Folder: "flashinfer"},
 	// TileLang's kernels, ~/.tilelang/cache by default. vLLM compiles the mHC kernels of DeepSeek V4
 	// and later with it.
-	{"TILELANG_CACHE_DIR", "tilelang"},
+	{Env: "TILELANG_CACHE_DIR", Folder: "tilelang"},
 	// The kernels of functions decorated with CuTeDSL's cute.jit, under /tmp by default. What
-	// cute.compile compiles, as most of vLLM's CuTeDSL kernels, is never written to disk.
-	{"CUTE_DSL_CACHE_DIR", "cutedsl"},
+	// cute.compile compiles, as most of vLLM's CuTeDSL kernels, is never written to disk, unless the
+	// library does so itself, as FlashAttention 4 does.
+	{Env: "CUTE_DSL_CACHE_DIR", Folder: "cutedsl"},
 	// cuTile's kernels, which some of FlashInfer's are, ~/.cache/cutile-python by default.
-	{"CUDA_TILE_CACHE_DIR", "cutile"},
+	{Env: "CUDA_TILE_CACHE_DIR", Folder: "cutile"},
+	// FlashAttention 4's kernels, which vLLM uses on data-center Blackwell GPUs and for some models on
+	// Hopper GPUs, under /tmp by default.
+	{Env: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Folder: "flashattention", Switch: "FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED"},
+	// Humming's kernels, ~/.humming/cache by default. vLLM prefers them for quantized models on
+	// Hopper GPUs. Its locks stay in HUMMING_TMP_DIR.
+	{Env: "HUMMING_CACHE_DIR", Folder: "humming"},
 	// SGLang 1.0 keeps DeepGEMM, CuTe, Triton, Inductor, FlashInfer and the CUDA driver's caches
 	// there, unless they are set.
-	{sglangCacheDirEnv, "sglang"},
+	{Env: sglangCacheDirEnv, Folder: "sglang"},
 }
 
 const (
@@ -237,8 +247,9 @@ func sglangFA3KernelsOn(container *corev1.Container) bool {
 // mounts, so that the capture takes them and later Pods load them. Without VLLM_CACHE_ROOT, vLLM
 // derives its cache from HOME, which the image or the platform sets (OpenShift runs images with
 // HOME=/), and would write beside the mount; the other caches live under HOME or /tmp. A variable
-// that the container sets itself, to any value, is kept. One that it sets only through envFrom is
-// not seen, and the value set here wins, as env does over envFrom.
+// that the container sets itself, to any value, is kept, and a cache that it places itself is not
+// turned on either. One that it sets only through envFrom is not seen, and the value set here wins,
+// as env does over envFrom.
 func PinCacheEnvironment(container *corev1.Container, ociPath, containerPath string) {
 	if ociPath != defaultOCIPath {
 		return
@@ -249,6 +260,9 @@ func PinCacheEnvironment(container *corev1.Container, ociPath, containerPath str
 	}
 	for _, cache := range folders {
 		container.Env = append(container.Env, corev1.EnvVar{Name: cache.Env, Value: path.Join(containerPath, cache.Folder)})
+		if cache.Switch != "" && !hasEnv(container, cache.Switch) {
+			container.Env = append(container.Env, corev1.EnvVar{Name: cache.Switch, Value: "1"})
+		}
 	}
 }
 
