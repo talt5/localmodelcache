@@ -69,10 +69,6 @@ func (r *KernelCacheReconciler) reconcileCaptureKernelCache(ctx context.Context,
 	if err != nil || capture == nil {
 		return err
 	}
-	if ref := capture.Status.KernelCacheRef; ref != nil && ref.Name != req.Name {
-		// The capture has its KernelCache, under the other of its names.
-		return nil
-	}
 
 	mountType, err := captureMountType(config)
 	if err != nil {
@@ -156,22 +152,29 @@ func (r *KernelCacheReconciler) kernelCacheWasDeleted(ctx context.Context, captu
 	return true, nil
 }
 
+// findCompletedCapture returns the capture that a KernelCache comes from. Two captures of one image and
+// identity, such as those of two revisions, share it, and the one that has no KernelCache yet is first.
 func (r *KernelCacheReconciler) findCompletedCapture(ctx context.Context, key types.NamespacedName) (*v1alpha1.KernelCacheCapture, error) {
 	captures := &v1alpha1.KernelCacheCaptureList{}
 	if err := r.List(ctx, captures, client.InNamespace(key.Namespace)); err != nil {
 		return nil, err
 	}
 
+	var linked *v1alpha1.KernelCacheCapture
 	for index := range captures.Items {
 		capture := &captures.Items[index]
 		if !isCaptureComplete(capture) {
 			continue
 		}
-		if generatedKernelCacheName(capture.Name, capture.Status.Artifact.ImageReference) == key.Name || artifactKernelCacheName(capture) == key.Name {
+		ref := capture.Status.KernelCacheRef
+		if ref == nil && capturedKernelCacheName(capture) == key.Name {
 			return capture, nil
 		}
+		if ref != nil && ref.Name == key.Name {
+			linked = capture
+		}
 	}
-	return nil, nil
+	return linked, nil
 }
 
 func isCaptureComplete(capture *v1alpha1.KernelCacheCapture) bool {
@@ -209,22 +212,18 @@ func captureSigningAllowsCache(signing *v1alpha1.KernelCacheSigningStatus) bool 
 	return signing.State == v1alpha1.KernelCacheArtifactSecurityStateSucceeded && signing.Signed
 }
 
-func generatedKernelCacheName(captureName, imageReference string) string {
-	prefix := strings.TrimSuffix(captureName, "-capture")
+// capturedKernelCacheName returns the name of a complete capture's KernelCache. It has a hash of the
+// whole artifact, which a KernelCache cannot change: a runtime that compiles the same files again gives
+// the same image, also for another identity, such as after an upgrade or in another revision.
+func capturedKernelCacheName(capture *v1alpha1.KernelCacheCapture) string {
+	prefix := strings.TrimSuffix(capture.Name, "-capture")
 	if len(prefix) > 38 {
 		prefix = prefix[:38]
 	}
-	sum := sha256.Sum256([]byte(imageReference))
-	return fmt.Sprintf("%s-%x", strings.TrimRight(prefix, "-."), sum[:12])
-}
-
-// artifactKernelCacheName returns the name of a capture's KernelCache when the usual one is taken: a
-// runtime that compiles the same files again gives the same image, also for another identity, such
-// as after an upgrade, and the artifact of the KernelCache that has the image cannot change.
-func artifactKernelCacheName(capture *v1alpha1.KernelCacheCapture) string {
 	// Marshalling an artifact cannot fail, and sorts its factors.
 	artifact, _ := json.Marshal(capture.Status.Artifact)
-	return generatedKernelCacheName(capture.Name, string(artifact))
+	sum := sha256.Sum256(artifact)
+	return fmt.Sprintf("%s-%x", strings.TrimRight(prefix, "-."), sum[:12])
 }
 
 func (r *KernelCacheReconciler) captureNodeGroup(
@@ -308,15 +307,11 @@ func captureMountType(config *kernelcacheconfig.KernelCacheConfig) (v1alpha1.Ker
 	}
 }
 
-// reconcileCaptureKernelCacheRef links the capture that made a KernelCache to it. When a later
-// capture gave the same image for another identity, it creates that one's KernelCache.
+// reconcileCaptureKernelCacheRef links the capture that made a KernelCache to it.
 func (r *KernelCacheReconciler) reconcileCaptureKernelCacheRef(ctx context.Context, kernelCache *v1alpha1.KernelCache) error {
 	capture, err := r.findCompletedCapture(ctx, client.ObjectKeyFromObject(kernelCache))
 	if err != nil || capture == nil || capture.Status.KernelCacheRef != nil {
 		return err
-	}
-	if !reflect.DeepEqual(*capture.Status.Artifact, kernelCache.Spec.Artifact) {
-		return r.reconcileCaptureKernelCache(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: capture.Namespace, Name: artifactKernelCacheName(capture)}})
 	}
 	return r.setCaptureKernelCacheRef(ctx, capture, kernelCache)
 }
@@ -366,6 +361,5 @@ func (r *KernelCacheReconciler) enqueueKCForCompletedKCC(_ context.Context, obj 
 	if !ok || !isCaptureComplete(capture) {
 		return nil
 	}
-	name := generatedKernelCacheName(capture.Name, capture.Status.Artifact.ImageReference)
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: capture.Namespace, Name: name}}}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: capture.Namespace, Name: capturedKernelCacheName(capture)}}}
 }
