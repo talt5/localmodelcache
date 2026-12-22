@@ -1,5 +1,5 @@
 # Build the mcv binary
-FROM golang:1.26.11-bookworm AS deps
+FROM golang:1.26.12-bookworm AS deps
 
 # Install packages only with this script: it tries again when a server is behind the others.
 COPY kernelcache/mcv/apt-retry.sh /usr/local/bin/apt-retry

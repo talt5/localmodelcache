@@ -25,10 +25,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/containers/buildah"
 	"github.com/google/go-containerregistry/pkg/name"
 	logging "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"go.podman.io/buildah"
 	"go.podman.io/storage/pkg/unshare"
 
 	"github.com/talt5/localmodelcache/kernelcache/mcv/pkg/client"
