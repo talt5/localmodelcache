@@ -432,7 +432,7 @@ kubectl describe kernelcache <cache> -n <namespace>
 | `VerificationFailed` | Its image has no signature that the configured CA and `subjectRegexp` accept. The message says why, and the controller checks again every ten minutes. See [Signatures](kernel-cache.md#signatures). |
 | `RegistryUnavailable` | The controller could not read the image or its signature from the registry. The message says why, and the controller tries again every minute. |
 | `VerifierUnavailable` | The CA that signatures are checked with, `kernelcache.artifactSecurity.cert.trustBundle`, could not be read. The controller tries again every minute. |
-| `StorageError` | The controller could not start pulling its image onto the nodes, for example because the kernel cache job namespace is missing. The message says why. |
+| `StorageError` | The controller could not start pulling its image onto the nodes, for example because the kernel cache job namespace is missing or a quota refuses the Jobs. The message says why, and the controller tries again every minute. |
 | `WaitingForPreparation`, `Preparing` | The nodes are pulling its image. |
 | `PreparationFailed` | A node could not pull its image. |
 | `CacheReady` | The nodes can mount it. |

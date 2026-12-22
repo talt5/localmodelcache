@@ -78,8 +78,24 @@ func failedCaptureReason(capture *v1alpha1.KernelCacheCapture) string {
 	return condition.Reason
 }
 
-// failedCapturePod returns the Pod of the last session. It does not capture again: what it would
-// capture has not changed.
+// producedBy reports whether a Pod is the one of the capture's last session.
+func producedBy(capture *v1alpha1.KernelCacheCapture, pod *corev1.Pod) bool {
+	return failedCapturePod(capture) == pod.Name && !replacesProducer(capture.Status.RuntimeResult, pod)
+}
+
+// replacesProducer reports whether a Pod with the name of the Pod that a runtime result comes from
+// is a later one. The Pods of a LeaderWorkerSet keep their names when their group restarts. A
+// result of an earlier release has no UID: a Pod that was created after its session is another.
+func replacesProducer(result map[string]string, pod *corev1.Pod) bool {
+	if uid := result[runtimeResultSourcePodUIDKey]; uid != "" {
+		return uid != string(pod.UID)
+	}
+	started, err := time.Parse(time.RFC3339, result[runtimeResultStartedAtKey])
+	return err == nil && pod.CreationTimestamp.After(started)
+}
+
+// failedCapturePod returns the name of the Pod of the last session. That Pod does not capture
+// again: what it would capture has not changed.
 func failedCapturePod(capture *v1alpha1.KernelCacheCapture) string {
 	if name := capture.Status.RuntimeResult[runtimeResultSourcePodNameKey]; name != "" {
 		return name
@@ -141,6 +157,7 @@ func claimCapture(ctx context.Context, c client.Client, reader client.Reader, ke
 			runtimeResultStateKey:            runtimeResultCapturingState,
 			runtimeResultMessageKey:          message,
 			runtimeResultSourcePodNameKey:    pod.Name,
+			runtimeResultSourcePodUIDKey:     string(pod.UID),
 			runtimeResultCaptureSessionIDKey: session.ID,
 			runtimeResultStartedAtKey:        time.Now().UTC().Format(time.RFC3339),
 		}

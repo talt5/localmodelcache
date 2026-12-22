@@ -34,7 +34,7 @@ import (
 
 // reconcilePrefetchServiceAccountAccess reconciles the prefetch ServiceAccount
 // and its source-namespace RoleBinding. It returns false while a non-terminal
-// prefetch Job still depends on the current binding.
+// prefetch Job depends on access that the binding has to lose.
 func (r *KernelCacheReconciler) reconcilePrefetchServiceAccountAccess(
 	ctx context.Context,
 	kernelCache *v1alpha1.KernelCache,
@@ -77,13 +77,19 @@ func (r *KernelCacheReconciler) reconcilePrefetchServiceAccountAccess(
 		return false, fmt.Errorf("managed RoleBinding %s/%s has an unexpected ServiceAccount subject", kernelCache.Namespace, kernelCachePrefetchRoleBinding)
 	}
 
-	jobNamespaces := prefetchJobServiceAccountNamespaces(current, config.JobNamespace)
-	hasActiveJobs, err := r.hasActivePrefetchJobsUsingSourceNamespace(ctx, kernelCache.Namespace, jobNamespaces)
-	if err != nil {
-		return false, err
-	}
-	if hasActiveJobs {
-		return false, nil
+	// The Jobs that run keep pulling with another role. Another job namespace, or another way to log
+	// in to the registry, takes the access from them.
+	sameSubject := current.Subjects[0] == desired.Subjects[0]
+	if !requiresPullBinding || !sameSubject {
+		jobNamespaces := prefetchJobServiceAccountNamespaces(current, config.JobNamespace)
+		hasActiveJobs, err := r.hasActivePrefetchJobsUsingSourceNamespace(ctx, kernelCache.Namespace, jobNamespaces)
+		if err != nil {
+			return false, err
+		}
+		if hasActiveJobs {
+			r.Log.Info("Waiting for the prefetch Jobs that pull with the RoleBinding before changing it", "roleBinding", client.ObjectKeyFromObject(current), "jobNamespaces", jobNamespaces)
+			return false, nil
+		}
 	}
 
 	if !requiresPullBinding {
@@ -100,7 +106,7 @@ func (r *KernelCacheReconciler) reconcilePrefetchServiceAccountAccess(
 		return true, nil
 	}
 
-	if len(current.Subjects) == 1 && current.Subjects[0] == desired.Subjects[0] {
+	if sameSubject {
 		return true, nil
 	}
 

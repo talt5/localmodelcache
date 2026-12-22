@@ -146,8 +146,34 @@ def test_http_storage_uri_strips_sensitive_headers_on_cross_origin_redirect(
         Storage._download_from_uri("https://example.com/model", str(tmp_path))
 
     redirected_headers = request.call_args_list[1].kwargs["headers"]
-    assert redirected_headers == {"X-Model-Header": "preserved"}
+    assert redirected_headers == {
+        "X-Model-Header": "preserved",
+        "Accept-Encoding": "identity",
+    }
     redirect.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "configured,sent",
+    [
+        ({"X-Token": "a"}, {"X-Token": "a", "Accept-Encoding": "identity"}),
+        ({"accept-encoding": "gzip"}, {"accept-encoding": "gzip"}),
+    ],
+)
+def test_http_download_asks_for_the_file_as_it_is(
+    monkeypatch, tmp_path, configured, sent
+):
+    """A server that compresses the answer would leave a compressed file behind."""
+    response = MockHttpResponse(
+        status_code=200, raw=b"model", content_type="application/octet-stream"
+    )
+    request = mock.Mock(return_value=response)
+    monkeypatch.setattr(f"{STORAGE_MODULE}.requests.Session.get", request)
+    monkeypatch.setenv("example.com-headers", json.dumps(configured))
+
+    Storage._download_from_uri("https://example.com/model", str(tmp_path))
+
+    assert request.call_args.kwargs["headers"] == sent
 
 
 def test_http_storage_uri_pins_validated_ip_against_dns_rebinding(monkeypatch):
@@ -630,6 +656,26 @@ def test_download_azure_file_share_called_with_matching_uri(
         mock.call(uri, "dest_path", None, None) for uri in azure_file_uris
     ]
     mock_download_azure_file_share.assert_has_calls(expected_calls)
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "https://raw.githubusercontent.com/org/repo/main/model.bin",
+        "https://artifacts.gitlab.example/models/model.bin",
+        "https://example.com/repo.git/model.bin",
+        "http://example.com/repo.git",
+    ],
+)
+@mock.patch(STORAGE_MODULE + ".Storage._download_git_repo")
+@mock.patch(STORAGE_MODULE + ".Storage._download_from_uri")
+def test_only_an_https_uri_that_ends_in_git_is_a_repository(mock_http, mock_git, uri):
+    Storage.download(uri, out_dir="dest_path")
+    mock_http.assert_called_once_with(uri, "dest_path")
+    mock_git.assert_not_called()
+
+    Storage.download("https://example.com/repo.git/", out_dir="dest_path")
+    mock_git.assert_called_once()
 
 
 git_repo_test_params = [

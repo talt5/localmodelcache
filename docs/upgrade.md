@@ -11,6 +11,11 @@ next Pod on each GPU or CPU model captures. Delete the old `KernelCache`s once t
 `Ready`. If a workload sets `TILELANG_CACHE_DIR`, `CUTE_DSL_CACHE_DIR` or `CUDA_TILE_CACHE_DIR` through
 `envFrom`, set it under `env` to keep it.
 
+**Captured caches load where a policy pins image digests.** Where a policy engine replaces the tag of
+the runtime's image with its digest after LocalModelCache admits the Pod, as Kyverno's `verifyImages`
+does by default, captured caches never loaded. The caches that these workloads capture after the
+upgrade do.
+
 **Models that vLLM runs without `torch.compile` get a cache**, such as DeepSeek V4.1. Before, their
 capture failed with `NoKernels`. If you set `TRITON_CACHE_DIR` and `TILELANG_CACHE_DIR` to work around it, you can remove
 both. Some of these models' kernels are still compiled at every start: see
@@ -26,6 +31,12 @@ before the upgrade.
 
 If you set `kernelcache.mcvImage` to an image of your own, build it from this release: the capture
 program of an earlier one still fails for these models.
+
+**S3 and Azure sources take only their own folder.** `s3://bucket/models/llama` also downloaded
+`models/llama-instruct`, and every other name that starts with the same text, into the model's folder.
+Now it takes the object of that name or the folder, as `gs://` sources do. A source that relies on
+the start of a name, such as `s3://bucket/models/llama-`, finds no model: name the folder. The models
+that are on the nodes stay as they are. To drop the extra files, delete the cache and create it again.
 
 ## From v0.6 to v0.7
 
