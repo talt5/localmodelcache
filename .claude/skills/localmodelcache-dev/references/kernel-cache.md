@@ -7,6 +7,7 @@ Unit tests cover the decisions. Only a real runtime shows whether a cache loads,
 - vLLM: `vllm/vllm-openai:<version>` on GPUs and `vllm/vllm-openai-cpu:<version>` on CPUs. On a T4, add `--dtype half`.
 - A cache hit logs `Directly load AOT compilation`. A cache that loads but does not fit logs `Compiling model again due to a load failure`, and vLLM compiles as if there were none.
 - vLLM 0.35 on CPU cannot load its own AOT artifact (`no attribute 'finalize_loading'`), with or without the kernel cache: that is not a bug here. Its inductor cache still cuts the engine start.
+- vLLM runs DeepSeek V4.1 without `torch.compile`, so it logs no AOT compilation. A cold start logs `TileLang begins to compile kernel` for each TileLang kernel, and a start from the cache none.
 - SGLang needs `TORCHINDUCTOR_CACHE_DIR` and `TRITON_CACHE_DIR` under the cache folder. `CUDA_CACHE_PATH` there too saved more than half of one cold start.
 - KAI Scheduler GPU fractions work: two vLLM Pods at 0.45 GPU on one card both load the cache. Pods that share a GPU this way request no GPU resource.
 - Without a GPU, a capture still runs when the runtime writes `torch_aot_compile/<hash>/rank_0_0/model` under `VLLM_CACHE_ROOT`; a fake folder is enough to test the flow.
@@ -14,7 +15,7 @@ Unit tests cover the decisions. Only a real runtime shows whether a cache loads,
 ## What to check in a run
 
 1. The first Pod of a Deployment starts cold and captures. The `KernelCacheCapture` ends `Ready`, the image and its signature are in the registry, and the `KernelCache` becomes `Ready` on the nodes of its group.
-2. The next Pod mounts the cache, the linker links it, and the runtime logs a hit.
+2. The next Pod mounts the cache, the linker links it, and the runtime logs a hit. A `KernelCacheUsed` event on the Pod counts what the cache holds and what the runtime added.
 3. A Pod on another GPU or CPU model does not load it, starts anyway, and captures its own. An event on the Pod says why nothing loaded.
 4. Deleting a captured `KernelCache` deletes its image and signature by digest, and running Pods keep serving.
 5. No `Reconciler error` lines in the controller and agent logs.

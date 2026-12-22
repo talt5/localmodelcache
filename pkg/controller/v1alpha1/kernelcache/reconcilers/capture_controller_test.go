@@ -478,8 +478,9 @@ func TestCaptureControllerLetsAnotherPodCaptureAgain(t *testing.T) {
 		result  string
 		message string
 	}{
-		"failed":    {result: `{"state":"Failed","reason":"CaptureFailed","message":"the registry is down"}`, message: "capturing in Pod second after the last attempt failed: the registry is down"},
-		"unchanged": {result: `{"state":"Unchanged","message":"nothing new"}`, message: "capturing in Pod second, since Pod first found no new kernels"},
+		"failed":     {result: `{"state":"Failed","reason":"CaptureFailed","message":"the registry is down"}`, message: "capturing in Pod second after the last attempt failed: the registry is down"},
+		"no kernels": {result: `{"state":"Failed","reason":"NoKernels","message":"no compiled kernels found"}`, message: "capturing in Pod second after the last attempt failed: no compiled kernels found"},
+		"unchanged":  {result: `{"state":"Unchanged","message":"nothing new"}`, message: "capturing in Pod second, since Pod first found no new kernels"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			harness := newCaptureHarness(t)
@@ -606,6 +607,32 @@ func TestCaptureControllerCapturesAnOutdatedCacheAgain(t *testing.T) {
 	}
 }
 
+// The owner of a Pod learns from an event what its capture holds, or why there is none.
+func TestCaptureControllerRecordsAnEventForEachResult(t *testing.T) {
+	image := "registry.example/team/cache@sha256:" + strings.Repeat("a", 64)
+	const name = "model-kcc-669889f77f-tesla-t4"
+	for result, want := range map[string]string{
+		`{"state":"Succeeded","imageReference":"` + image + `","kernels":"tilelang 10, triton 28"}`: "Normal KernelCacheCaptured KernelCacheCapture " + name + " has what the runtime compiled: compiled files of tilelang 10, triton 28",
+		`{"state":"Succeeded","imageReference":"` + image + `"}`:                                    "Normal KernelCacheCaptured KernelCacheCapture " + name + " has what the runtime compiled: vLLM's compiled models",
+		`{"state":"Unchanged","message":"nothing new"}`:                                             "Warning KernelCacheNotCaptured KernelCacheCapture " + name + " found nothing, so the next Pods compile their kernels again: nothing new",
+		`{"state":"Failed","reason":"NoKernels","message":"no 100% match"}`:                         "Warning KernelCacheCaptureFailed KernelCacheCapture " + name + " failed, so the next Pods compile their kernels again: no 100% match",
+	} {
+		t.Run(want, func(t *testing.T) {
+			harness := newCaptureHarness(t)
+			recorder := &regardingRecorder{}
+			harness.Recorder = recorder
+			harness.reconcilePod(t, "pod", readyStatus(gpumodel.Decision{GPUModel: teslaT4, Identified: true}))
+			require.Empty(t, recorder.notes)
+			harness.endCapture(t, "pod", corev1.ContainerStateTerminated{Message: result})
+			for range 2 {
+				harness.reconcile(t, "pod")
+			}
+			require.Equal(t, []string{want}, recorder.notes, "once")
+			require.Equal(t, "pod", recorder.regarding[0].(*corev1.Pod).Name)
+		})
+	}
+}
+
 // Only one Pod claims a capture, also when two try at once.
 func TestClaimCaptureOnce(t *testing.T) {
 	harness := newCaptureHarness(t)
@@ -693,7 +720,7 @@ func TestCaptureControllerRecordsOnlyTheResultOfTheActiveSession(t *testing.T) {
 	harness.reconcilePod(t, "pod", readyStatus(gpumodel.Decision{GPUModel: teslaT4, Identified: true}))
 	stale := harness.capture(t, "model-kcc-669889f77f-tesla-t4")
 	stale.Status.ActiveSession.ID = "an-earlier-session"
-	require.NoError(t, harness.recordCaptureResult(t.Context(), stale, testPlan(), map[string]string{
+	require.NoError(t, harness.recordCaptureResult(t.Context(), harness.pod(t, "pod"), stale, testPlan(), map[string]string{
 		runtimeResultStateKey: runtimeResultSucceededState, "imageReference": testTargetImage + "@" + sha("image"),
 	}))
 	require.Equal(t, runtimeResultCapturingState, harness.capture(t, "model-kcc-669889f77f-tesla-t4").Status.RuntimeResult[runtimeResultStateKey])

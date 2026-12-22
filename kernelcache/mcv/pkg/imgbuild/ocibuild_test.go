@@ -39,6 +39,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/stretchr/testify/require"
 
+	"github.com/talt5/localmodelcache/kernelcache/mcv/pkg/config"
 	cachesnapshot "github.com/talt5/localmodelcache/kernelcache/mcv/pkg/snapshot"
 )
 
@@ -416,6 +417,61 @@ func TestCreateDeltaImageNamesTheFilesThatItLeavesOut(t *testing.T) {
 	files := readLayerFiles(t, image)
 	require.Equal(t, "kernel", files["io.vllm.cache/"+directory+"/model"])
 	require.NotContains(t, files, "io.vllm.cache/"+directory+"/runtime.log")
+}
+
+// Packs a cache of vLLM without torch.compile, as with DeepSeek V4.1: TileLang's kernels, and
+// Triton's in the hidden folder that TRITON_HOME gives them.
+func TestCreateChangedImageWithoutTorchCompile(t *testing.T) {
+	const (
+		elf      = "\x7fELF kernel"
+		tileLang = "tilelang/0.1.12/linux-x86_64/kernels/353120df/executable.so"
+		triton   = "triton/.triton/cache/ABC/k.cubin"
+	)
+	for test, files := range map[string][]string{
+		"TileLang alone":      {tileLang},
+		"TileLang and Triton": {tileLang, triton},
+	} {
+		t.Run(test, func(t *testing.T) {
+			config.SetOCIPath("io.vllm.cache")
+			t.Cleanup(func() { config.SetOCIPath("") })
+			cacheDir := t.TempDir()
+			contents := map[string]string{
+				"modelinfos/model.json":                                   "{}",
+				"tilelang/0.1.12/linux-x86_64/.staging/1_2/executable.so": elf,
+			}
+			for _, file := range files {
+				contents[file] = elf
+			}
+			if len(files) > 1 {
+				contents["triton/.triton/cache/ABC/__grp__k.json"] = "{}"
+				contents["triton/.triton/cache/ABC/k.json"] = `{"hash":"abc","target":{"backend":"cuda","arch":100,"warp_size":32}}`
+			}
+			since := time.Now().Add(-time.Minute)
+			for file, content := range contents {
+				require.NoError(t, os.MkdirAll(filepath.Join(cacheDir, filepath.Dir(file)), 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(cacheDir, file), []byte(content), 0o600))
+			}
+
+			result, err := (&ociBuilder{}).CreateChangedImageWithResult(newTestRegistry(t)+"/cache:tilelang", cacheDir, since)
+			require.NoError(t, err)
+			require.Equal(t, CreateStateSucceeded, result.State)
+			require.Contains(t, result.Kernels, "tilelang 1")
+			require.Equal(t, len(files) > 1, strings.Contains(result.Kernels, "triton 1"), result.Kernels)
+			require.Positive(t, result.CacheSizeBytes)
+
+			ref, err := name.NewDigest(result.ImageReference, name.Insecure)
+			require.NoError(t, err)
+			image, err := remote.Image(ref, remote.WithContext(context.Background()))
+			require.NoError(t, err)
+			packed := readLayerFiles(t, image)
+			for _, file := range files {
+				require.Equal(t, elf, packed["io.vllm.cache/"+file], file)
+			}
+			for file := range packed {
+				require.NotContains(t, file, ".staging")
+			}
+		})
+	}
 }
 
 func TestUnsettledMessage(t *testing.T) {

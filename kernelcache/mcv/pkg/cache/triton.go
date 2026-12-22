@@ -42,6 +42,9 @@ type TritonCache struct {
 	allMetadata []TritonCacheMetadata
 }
 
+// tritonHomeFolder is where Triton keeps its cache under TRITON_HOME.
+const tritonHomeFolder = ".triton"
+
 func DetectTritonCache(cacheDir string) *TritonCache {
 	found := false
 
@@ -50,7 +53,7 @@ func DetectTritonCache(cacheDir string) *TritonCache {
 			return err
 		}
 
-		if d.IsDir() && (strings.Contains(path, "vendor") || strings.HasPrefix(d.Name(), ".")) {
+		if d.IsDir() && (strings.Contains(path, "vendor") || (strings.HasPrefix(d.Name(), ".") && d.Name() != tritonHomeFolder)) {
 			return fs.SkipDir
 		}
 

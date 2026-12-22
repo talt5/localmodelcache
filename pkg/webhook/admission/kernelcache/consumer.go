@@ -380,7 +380,7 @@ func ensureKernelCacheTargetMount(
 	cachePath v1alpha1.KernelCachePath,
 ) (corev1.VolumeMount, error) {
 	for _, existing := range container.VolumeMounts {
-		if existing.MountPath == cachePath.ContainerPath {
+		if path.Clean(existing.MountPath) == path.Clean(cachePath.ContainerPath) {
 			if existing.ReadOnly {
 				return corev1.VolumeMount{}, fmt.Errorf("cache path %q is read-only", cachePath.ContainerPath)
 			}

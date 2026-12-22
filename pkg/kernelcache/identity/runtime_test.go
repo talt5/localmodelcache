@@ -186,6 +186,9 @@ func TestRuntimeEnvHashCountsTheCachesThatTheWebhookMoves(t *testing.T) {
 		{Name: "TRITON_HOME", Value: "/cache/triton"},
 		{Name: "TORCHINDUCTOR_CACHE_DIR", Value: "/cache/inductor"},
 		{Name: "FLASHINFER_WORKSPACE_BASE", Value: "/cache/flashinfer"},
+		{Name: "TILELANG_CACHE_DIR", Value: "/cache/tilelang"},
+		{Name: "CUTE_DSL_CACHE_DIR", Value: "/cache/cutedsl"},
+		{Name: "CUDA_TILE_CACHE_DIR", Value: "/cache/cutile"},
 		{Name: "SGLANG_CACHE_DIR", Value: "/cache/sglang"},
 	}
 	entries := make([]string, 0, len(own))
