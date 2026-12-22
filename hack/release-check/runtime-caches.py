@@ -65,6 +65,8 @@ NAME_BYTES = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 # Names that say nothing without the package that reads them.
 SHARED_NAMES = {"CACHE_DIR", "CACHE_PATH", "CACHE_HOME", "XDG_CACHE_HOME"}
 SKIPPED_FOLDERS = {"tests", "test", "testing"}
+# It installs the runtime, and is not a part of it.
+INSTALLER = "pip"
 
 
 def built_in(repo):
@@ -164,7 +166,8 @@ def scan(root):
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)
         if (
-            SKIPPED_FOLDERS.intersection(relative.parts)
+            relative.parts[0] == INSTALLER
+            or SKIPPED_FOLDERS.intersection(relative.parts)
             or path.is_symlink()
             or not path.is_file()
         ):

@@ -133,6 +133,11 @@ class ScanTest(unittest.TestCase):
                 self.package("newlib/a.py", content + "\n")
                 self.assertEqual(self.undecided(), [])
 
+    def test_skips_the_installer(self):
+        self.package("pip/_internal/a.py", 'os.getenv("USER_CACHE_DIR")\n')
+        self.package("newlib/pip/a.py", 'os.getenv("NEWLIB_CACHE_DIR")\n')
+        self.assertEqual(self.undecided(), ["NEWLIB_CACHE_DIR"])
+
     def test_skips_the_tests_of_a_package(self):
         self.package("newlib/tests/a.py", 'os.getenv("NEWLIB_CACHE_DIR")\n')
         self.assertEqual(self.undecided(), [])
