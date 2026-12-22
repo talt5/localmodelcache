@@ -22,7 +22,9 @@ Makefile prints how to set both up. `make help` lists the targets. The common on
    [compatibility list](https://github.com/talt5/localmodelcache#compatibility) in `README.md` up to date:
    the version it is for, what that release works with, and what it was tested with. It covers only that
    release, so drop what was tested with earlier ones. `TestCompatibilityList` fails until the list names
-   the new version.
+   the new version. The workflow *Runtime caches* fails when the newest vLLM or SGLang brought in caches
+   that nobody decided on: add those with kernels to the built-in ones in the same pull request, as
+   `hack/release-check/README.md` says.
 2. Push the tag, such as `v0.2.0`, on that merge commit. The workflows publish the images and attach
    the air-gapped bundle to a draft release.
 3. Check that every image the chart names can be pulled from GHCR without a login. A new package starts

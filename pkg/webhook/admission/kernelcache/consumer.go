@@ -106,7 +106,7 @@ func (m *PodMutator) findKernelCacheSelectionsWithConfig(
 	if !known {
 		return nil, nil
 	}
-	requested, err := identityForPod(pod, modelURI)
+	requested, err := identityForPod(pod, modelURI, cfg.CacheFolders())
 	if err != nil {
 		return nil, err
 	}
@@ -284,7 +284,7 @@ func injectKernelCacheMount(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache, 
 				return err
 			}
 		}
-		kernelcacheutil.PinCacheEnvironment(container, cachePath.OCIPath, cachePath.ContainerPath)
+		kernelcacheutil.PinCacheEnvironment(container, cfg.CacheFolders(), cachePath.OCIPath, cachePath.ContainerPath)
 		if err := addKernelCacheVolumeMount(linker, targetMount, false); err != nil {
 			return err
 		}

@@ -223,6 +223,11 @@ func runtimeCacheEnv(root string) []corev1.EnvVar {
 		{Name: "TILELANG_CACHE_DIR", Value: root + "/tilelang"},
 		{Name: "CUTE_DSL_CACHE_DIR", Value: root + "/cutedsl"},
 		{Name: "CUDA_TILE_CACHE_DIR", Value: root + "/cutile"},
+		{Name: "B12X_COMPILE_CACHE_DIR", Value: root + "/b12x"},
+		{Name: "QUACK_CACHE_DIR", Value: root + "/quack"},
+		{Name: "MINFER_FMHA_CACHE_DIR", Value: root + "/minfer_fmha"},
+		{Name: "MM_SPARSE_ATTN_AOT_CACHE", Value: root + "/minfer_mm_sparse_attn"},
+		{Name: "SGLANG_JIT_CACHE_DIR", Value: root + "/sglang_jit"},
 		{Name: "SGLANG_CACHE_DIR", Value: root + "/sglang"},
 	}
 }

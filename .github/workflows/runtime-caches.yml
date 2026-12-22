@@ -1,0 +1,76 @@
+name: Runtime caches
+
+# Finds the caches that new releases of vLLM and SGLang brought in, so that each release of
+# LocalModelCache can add the ones with kernels to the caches that it keeps by default. It fails until
+# someone has decided on each. See hack/release-check/README.md.
+
+on:
+  schedule:
+    # Weekly, on Monday.
+    - cron: "41 5 * * 1"
+  pull_request:
+    paths:
+      # The pull request that prepares a release sets its version there.
+      - "deps.env"
+      - "pkg/kernelcache/container.go"
+      - "hack/release-check/runtime-caches.*"
+      - ".github/workflows/runtime-caches.yml"
+  workflow_dispatch:
+    inputs:
+      vllm_version:
+        description: "vLLM version, such as 0.35.0. Empty: the newest stable release."
+        required: false
+        default: ""
+      sglang_version:
+        description: "SGLang version, such as 1.0.1. Empty: the newest stable release."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: ${{ matrix.runtime }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [vllm, sglang]
+    env:
+      RUNTIME: ${{ matrix.runtime }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Install the runtime
+        env:
+          VERSION: ${{ matrix.runtime == 'vllm' && inputs.vllm_version || matrix.runtime == 'sglang' && inputs.sglang_version || '' }}
+        run: |
+          [[ "$VERSION" =~ ^([0-9]+(\.[0-9]+)*)?$ ]] || { echo "::error::not a version: $VERSION"; exit 1; }
+          # A runtime and its packages take about 9 GB: install them on the runner's larger disk.
+          sudo mkdir -p /mnt/runtime && sudo chown "$USER" /mnt/runtime
+          python3 -m venv /mnt/runtime/env
+          /mnt/runtime/env/bin/pip install -q --no-cache-dir "$RUNTIME${VERSION:+==$VERSION}"
+
+      - name: Look for caches that nobody decided on
+        run: |
+          status=0
+          python3 -I hack/release-check/runtime-caches.py /mnt/runtime/env/lib/python3.*/site-packages . \
+            > "$RUNNER_TEMP/caches.txt" || status=$?
+          cat "$RUNNER_TEMP/caches.txt"
+          {
+            echo "### Caches of $RUNTIME"
+            echo '```'
+            cat "$RUNNER_TEMP/caches.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" != 0 ]; then
+            echo "::error::$RUNTIME has caches that nobody decided on. hack/release-check/README.md says what to do with each."
+          fi
+          exit "$status"

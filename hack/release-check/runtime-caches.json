@@ -1,0 +1,209 @@
+{
+  "reviewed": {
+    "vllm": "0.35.0",
+    "sglang": "1.0.1"
+  },
+  "leftAlone": [
+    {
+      "reason": "A place where a toolkit is installed, not a cache.",
+      "variables": [
+        "ANDROID_HOME",
+        "ARROW_HOME",
+        "ASCEND_TOOLKIT_HOME",
+        "CANN_HOME",
+        "CUDA_HOME",
+        "CUDNN_HOME",
+        "LLVM_HOME",
+        "MATHDX_HOME",
+        "MUSA_HOME",
+        "NCCL_EP_HOME",
+        "NCCL_HOME",
+        "NVSHMEM_HOME",
+        "OCTAVE_HOME",
+        "PPU_HOME",
+        "ROCM_HOME",
+        "TVM_HOME",
+        "WINDOWS_CUDA_HOME"
+      ]
+    },
+    {
+      "reason": "Not a variable that places a cache: a switch, a size, a key of a dictionary or part of a name.",
+      "variables": [
+        "B12X_COMPILE_DISK_CACHE",
+        "B12X_COMPILE_MEMORY_CACHE",
+        "DATA_CACHE",
+        "ENV_CACHE",
+        "ENV_HOME",
+        "HF_HOMEXDG_CACHE_HOME",
+        "HUGGINGFACE_CO_URL_HOME",
+        "INTENT_CACHE",
+        "JIT_CACHE_DIR",
+        "K_HOME",
+        "MODELSCOPE_UPLOAD_CACHE",
+        "SGLANG_DIFFUSION_FP8_WEIGHT_DEQUANT_CACHE",
+        "STORE_CACHE",
+        "TORCHINDUCTOR_AUTOGRAD_CACHE",
+        "TORCHINDUCTOR_AUTOGRAD_REMOTE_CACHE",
+        "TORCHINDUCTOR_AUTOTUNE_REMOTE_CACHE",
+        "TORCHINDUCTOR_BUNDLED_AUTOTUNE_REMOTE_CACHE",
+        "TORCHINDUCTOR_BUNDLE_TRITON_INTO_FX_GRAPH_CACHE",
+        "TORCHINDUCTOR_FX_GRAPH_CACHE",
+        "TORCHINDUCTOR_FX_GRAPH_REMOTE_CACHE",
+        "TORCH_CUBLAS_WORKSPACE_CACHE",
+        "TORCH_FAKE_TENSOR_DISPATCH_CACHE",
+        "UCX_MEMTYPE_CACHE",
+        "nvidia_cutlass_dsl:CACHE_DIR"
+      ]
+    },
+    {
+      "reason": "Models, datasets, tokenizers, images and other downloads.",
+      "variables": [
+        "DATA_GYM_CACHE_DIR",
+        "DIFFUSERS_CACHE",
+        "DNNLIB_CACHE_DIR",
+        "HF_ASSETS_CACHE",
+        "HF_DATASETS_CACHE",
+        "HF_HOME",
+        "HF_HUB_CACHE",
+        "HF_MODULES_CACHE",
+        "HF_XET_CACHE",
+        "HUGGINGFACE_ASSETS_CACHE",
+        "HUGGINGFACE_HUB_CACHE",
+        "KERNELS_CACHE",
+        "MODELSCOPE_CACHE",
+        "MODELSCOPE_HOME",
+        "MODELSCOPE_MODULES_CACHE",
+        "MS_CACHE_HOME",
+        "OPENCV_DOWNLOADS_CACHE_DIR",
+        "PYTORCH_PRETRAINED_BERT_CACHE",
+        "SGLANG_DIFFUSION_CACHE_ROOT",
+        "TIKTOKEN_CACHE_DIR",
+        "TIKTOKEN_RS_CACHE_DIR",
+        "TORCH_HOME",
+        "TRANSFORMERS_CACHE",
+        "VLLM_LORA_RESOLVER_CACHE_DIR",
+        "VLLM_MEDIA_CACHE",
+        "datasets:XDG_CACHE_HOME",
+        "hf_xet:XDG_CACHE_HOME",
+        "huggingface_hub:XDG_CACHE_HOME",
+        "sglang:XDG_CACHE_HOME"
+      ]
+    },
+    {
+      "reason": "Files for the CPU: grammars, compiled Python and native helpers.",
+      "variables": [
+        "B12X_ROCE_CACHE_DIR",
+        "CYTHON_CACHE_DIR",
+        "Cython:XDG_CACHE_HOME",
+        "IPython:XDG_CACHE_HOME",
+        "NUMBA_CACHE_DIR",
+        "OPENCV_OPENCL_CACHE_DIR",
+        "OUTLINES_CACHE_DIR",
+        "PYTHON_EGG_CACHE",
+        "cv2:XDG_CACHE_HOME",
+        "jedi:XDG_CACHE_HOME",
+        "llvmlite:XDG_CACHE_HOME",
+        "numba:XDG_CACHE_HOME",
+        "openai:XDG_CACHE_HOME",
+        "parso:XDG_CACHE_HOME",
+        "setuptools:XDG_CACHE_HOME",
+        "sgl_deepseek_recipe.libs:XDG_CACHE_HOME"
+      ]
+    },
+    {
+      "reason": "Already in the cache path: under VLLM_CACHE_ROOT, or under the folder of a built-in cache.",
+      "variables": [
+        "DG_JIT_CACHE_DIR",
+        "FLASHINFER_AUTOTUNE_CACHE_DIR",
+        "FLASHINFER_CACHE_DIR",
+        "FLASHINFER_KDA_PTX_CACHE_DIR",
+        "SGLANG_CUTE_AOT_CACHE_DIR",
+        "SGLANG_DG_CACHE_DIR",
+        "VLLM_ASSETS_CACHE",
+        "VLLM_CACHE_ROOT",
+        "VLLM_FLASHINFER_AUTOTUNE_CACHE_DIR",
+        "VLLM_XLA_CACHE_PATH"
+      ]
+    },
+    {
+      "reason": "The folder of a built-in cache when that cache's own variable is not set.",
+      "variables": [
+        "TRITON_CACHE_DIR",
+        "cutile_cache:XDG_CACHE_HOME",
+        "flashinfer:XDG_CACHE_HOME",
+        "nvidia_cutlass_dsl:XDG_CACHE_HOME",
+        "nvidia_cutlass_dsl:_CACHE_DIR",
+        "quack:_CACHE_DIR",
+        "tilelang:XDG_CACHE_HOME",
+        "tokenspeed_triton:XDG_CACHE_HOME",
+        "triton:XDG_CACHE_HOME",
+        "vllm:XDG_CACHE_HOME"
+      ]
+    },
+    {
+      "reason": "Kernels. Pull request #72 adds them.",
+      "variables": [
+        "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR",
+        "HUMMING_CACHE_DIR"
+      ]
+    },
+    {
+      "reason": "Kernels, but the library compiles again when it finds them in a copied folder (apache-tvm-ffi, tried with vLLM 0.35.0).",
+      "variables": [
+        "TVM_FFI_CACHE_DIR"
+      ]
+    },
+    {
+      "reason": "Kernels, but the library cannot tell when they are out of date and keeps this cache off by default.",
+      "variables": [
+        "MINIMAX_KERNELS_CUTE_AOT_CACHE"
+      ]
+    },
+    {
+      "reason": "Kernels that take several GPUs to compile, not tried. An entry in kernelcache.runtimeCaches adds them.",
+      "variables": [
+        "EP_JIT_CACHE_DIR",
+        "NCCL_EP_JIT_CACHE_DIR"
+      ]
+    },
+    {
+      "reason": "Kernels of cuDNN, which the runtimes mostly use only when asked, not tried. An entry in kernelcache.runtimeCaches adds them.",
+      "variables": [
+        "CUDNN_FRONTEND_CAKE_CACHE_DIR",
+        "CUDNN_FRONTEND_COMPILED_CACHE",
+        "CUDNN_FRONTEND_GEMM_KERNEL_CACHE",
+        "FLEX_ATTENTION_CUTE_DSL_CACHE_DIR",
+        "MOK_CUTEDSL_CACHE_DIR",
+        "cudnn:XDG_CACHE_HOME",
+        "nvidia:XDG_CACHE_HOME"
+      ]
+    },
+    {
+      "reason": "Kernels for AMD GPUs. The library brings its own folder of them, which moving would hide, not tried.",
+      "variables": [
+        "FLYDSL_RUNTIME_CACHE_DIR"
+      ]
+    },
+    {
+      "reason": "Measurements that a tuning run leaves, or kernels of code that neither runtime calls.",
+      "variables": [
+        "FLASHINFER_MOE_EP_KNOB_CACHE",
+        "MSLK_CACHE_DIR",
+        "NATIVE_QMMA_CACHE",
+        "PYTORCH_KERNEL_CACHE_PATH",
+        "TVM_CACHE_DIR",
+        "cuda:XDG_CACHE_HOME",
+        "torch:XDG_CACHE_HOME",
+        "torch:_CACHE_DIR"
+      ]
+    },
+    {
+      "reason": "A folder for settings and other data of a user.",
+      "variables": [
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME"
+      ]
+    }
+  ]
+}

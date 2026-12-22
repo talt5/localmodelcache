@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -41,6 +42,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
@@ -235,7 +237,7 @@ func mountableFixtureWithImage(t *testing.T, imageReference string) (*podMutator
 	identified := fixture.pod.DeepCopy()
 	identified.Namespace = "team"
 	identified.Labels[constants.KernelCacheWorkloadLabelKey] = "vllm"
-	identity, err := identityForPod(identified, "hf://Qwen/Qwen3-0.6B")
+	identity, err := identityForPod(identified, "hf://Qwen/Qwen3-0.6B", kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 	cache := readyCache("captured", identity)
 	cache.Spec.Artifact.CachePaths[0].ContainerName = ""
@@ -281,15 +283,17 @@ func TestPodMutatorWarnsThatItsVariablesWinOverEnvFrom(t *testing.T) {
 		"envFrom": {
 			envFrom: envFrom,
 			warning: `kernel cache: container "vllm" takes variables from envFrom, which the webhook cannot read; ` +
-				`its CUDA_CACHE_PATH, TRITON_HOME, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR, SGLANG_CACHE_DIR ` +
-				`under env win over the same variables there: set them, and SGLANG_USE_SGL_FA3_KERNEL, under env to choose their values`,
+				`its CUDA_CACHE_PATH, TRITON_HOME, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR, ` +
+				`B12X_COMPILE_CACHE_DIR, QUACK_CACHE_DIR, MINFER_FMHA_CACHE_DIR, MM_SPARSE_ATTN_AOT_CACHE, SGLANG_JIT_CACHE_DIR, SGLANG_CACHE_DIR ` +
+				`under env win over the same variables there: set them, and SGLANG_CRASH_ON_JIT_COMPILE and SGLANG_USE_SGL_FA3_KERNEL, under env to choose their values`,
 		},
 		"envFrom, with SGLang's FA3 kernels off": {
 			envFrom: envFrom,
 			env:     []corev1.EnvVar{fa3Off},
 			warning: `kernel cache: container "vllm" takes variables from envFrom, which the webhook cannot read; ` +
-				`its CUDA_CACHE_PATH, TRITON_HOME, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR ` +
-				`under env win over the same variables there: set them under env to choose their values`,
+				`its CUDA_CACHE_PATH, TRITON_HOME, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR, ` +
+				`B12X_COMPILE_CACHE_DIR, QUACK_CACHE_DIR, MINFER_FMHA_CACHE_DIR, MM_SPARSE_ATTN_AOT_CACHE, SGLANG_JIT_CACHE_DIR ` +
+				`under env win over the same variables there: set them, and SGLANG_CRASH_ON_JIT_COMPILE, under env to choose their values`,
 		},
 		"no envFrom": {},
 		// The webhook sets nothing in a Pod that neither mounts a cache nor captures.
@@ -305,7 +309,7 @@ func TestPodMutatorWarnsThatItsVariablesWinOverEnvFrom(t *testing.T) {
 				identified := fixture.pod.DeepCopy()
 				identified.Namespace = "team"
 				identified.Labels[constants.KernelCacheWorkloadLabelKey] = "vllm"
-				identity, err := identityForPod(identified, "hf://Qwen/Qwen3-0.6B")
+				identity, err := identityForPod(identified, "hf://Qwen/Qwen3-0.6B", kernelcacheutil.BuiltInCacheFolders())
 				require.NoError(t, err)
 				cache := readyCache("captured", identity)
 				cache.Spec.Artifact.CachePaths[0].ContainerName = ""
@@ -416,7 +420,7 @@ func TestPodMutatorAdmitsPodsOfADeploymentWithALongName(t *testing.T) {
 	require.Equal(t, long, workload.RecordedName(pod))
 	require.True(t, hasCapturePlan(pod))
 	pod.Namespace = "team"
-	identity, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	identity, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 	require.Equal(t, long, identity.Factors[cacheidentity.WorkloadNameFactor])
 
@@ -503,4 +507,85 @@ func TestWarningsOfDeploymentPodsAreEventsOnIt(t *testing.T) {
 	note := recorder.events[0][strings.Index(recorder.events[0], "AdmitPod: ")+len("AdmitPod: "):]
 	require.Len(t, note, maxEventNoteLength)
 	require.True(t, strings.HasSuffix(note, "..."))
+}
+
+// A Pod gets the caches that kernelcache.runtimeCaches adds, and captures into them. A cache that was
+// captured before the entry does not fit, since it lacks the folder, and one captured with it does.
+func TestPodMutatorPointsTheAddedCachesIntoTheCachePath(t *testing.T) {
+	const settings = `{"enabled": true, "artifactSecurity": {"mode": "none"}, "registry": {"endpoint": "registry.example"}, "runtimeCaches": %s}`
+	entry := map[string]*kernelcacheutil.RuntimeCache{"newlib": {FolderEnv: "NEWLIB_CACHE_DIR", Env: map[string]string{"NEWLIB_CACHE": "1"}}}
+	withEntry, err := kernelcacheutil.ResolveCacheFolders(entry)
+	require.NoError(t, err)
+	for name, test := range map[string]struct {
+		configured string
+		captured   []kernelcacheutil.CacheFolder
+		mounts     bool
+		added      bool
+	}{
+		"captured with the entry": {
+			configured: `{"newlib": {"folderEnv": "NEWLIB_CACHE_DIR", "env": {"NEWLIB_CACHE": "1"}}}`,
+			captured:   withEntry, mounts: true, added: true,
+		},
+		"captured before the entry": {
+			configured: `{"newlib": {"folderEnv": "NEWLIB_CACHE_DIR", "env": {"NEWLIB_CACHE": "1"}}}`,
+			captured:   kernelcacheutil.BuiltInCacheFolders(), added: true,
+		},
+		"captured before the entry was taken away": {configured: `{}`, captured: withEntry},
+		"no entry": {configured: `{}`, captured: kernelcacheutil.BuiltInCacheFolders(), mounts: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newPodMutatorFixture()
+			container := &fixture.pod.Spec.Containers[0]
+			container.Env = []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}}
+			container.ReadinessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt(8000)}}}
+			fixture.pod.Annotations[constants.KernelCacheSidecarInjectionAnnotationKey] = "true"
+			identified := fixture.pod.DeepCopy()
+			identified.Namespace = "team"
+			identified.Labels[constants.KernelCacheWorkloadLabelKey] = "vllm"
+			identity, err := identityForPod(identified, "hf://Qwen/Qwen3-0.6B", test.captured)
+			require.NoError(t, err)
+			cache := readyCache("captured", identity)
+			cache.Spec.Artifact.CachePaths[0].ContainerName = ""
+			cache.Spec.Artifact.CachePaths[0].ContainerPath = ""
+			node := kernelCacheNode("node-a", cache, v1alpha1.KernelCacheNodePreparationStateReady)
+			mutator := fixture.mutator(t, fmt.Sprintf(settings, test.configured))
+			require.NoError(t, mutator.Client.Create(t.Context(), &cache))
+			require.NoError(t, mutator.Client.Create(t.Context(), &node))
+			request := podCreateRequest(t, fixture.pod)
+
+			pod := patchedPod(t, request, mutator.Handle(t.Context(), request))
+
+			variables := map[string]string{}
+			for _, variable := range pod.Spec.Containers[0].Env {
+				variables[variable.Name] = variable.Value
+			}
+			require.Equal(t, "/cache/vllm/triton", variables["TRITON_HOME"])
+			if test.added {
+				require.Equal(t, "/cache/vllm/newlib", variables["NEWLIB_CACHE_DIR"])
+				require.Equal(t, "1", variables["NEWLIB_CACHE"])
+			} else {
+				require.NotContains(t, variables, "NEWLIB_CACHE_DIR")
+				require.NotContains(t, variables, "NEWLIB_CACHE")
+			}
+			require.Equal(t, test.mounts, pod.Annotations[constants.KernelCacheUsageAnnotationKey] == "team/captured", "mounts the cache")
+			require.Equal(t, !test.mounts, hasCapturePlan(pod), "captures")
+		})
+	}
+}
+
+// A wrong entry in the ConfigMap never holds up a Pod, and says what is wrong with it.
+func TestPodMutatorSaysWhichAddedCacheIsWrong(t *testing.T) {
+	fixture := newPodMutatorFixture()
+	mutator := fixture.mutator(t, `{"enabled": true, "runtimeCaches": {"home": {"folderEnv": "HOME"}}}`)
+	recorder := &eventRecorder{}
+	mutator.Recorder = recorder
+	response := mutator.Handle(t.Context(), podCreateRequest(t, fixture.pod))
+	require.True(t, response.Allowed, response.Result)
+	require.False(t, patchesSpec(response))
+	warning := "kernel cache skipped: kernelcache.runtimeCaches.home: HOME cannot be set: it hides the models and tokens of Hugging Face from the runtime"
+	require.Equal(t, []string{warning}, response.Warnings)
+	require.Len(t, recorder.events, 1)
+	require.Contains(t, recorder.events[0], "Deployment")
+	require.Contains(t, recorder.events[0], "KernelCacheSkipped")
+	require.Contains(t, recorder.events[0], warning)
 }

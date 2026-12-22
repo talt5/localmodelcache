@@ -33,6 +33,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
@@ -54,7 +55,7 @@ func TestBuildRuntimeIdentityFactorsIncludesSupportedRuntimeConfigFactors(t *tes
 		},
 	}
 
-	identityFactors := buildRuntimeIdentityFactors(&corev1.Pod{}, container, "hf://org/model")
+	identityFactors := buildRuntimeIdentityFactors(&corev1.Pod{}, container, "hf://org/model", kernelcacheutil.BuiltInCacheFolders())
 	require.Equal(t, map[string]string{
 		cacheidentity.DTypeFactor:              "bfloat16",
 		cacheidentity.TensorParallelSizeFactor: "2",
@@ -355,7 +356,7 @@ func TestTerminalCaptureSkipsCaptureWithReadyCompatibilityCache(t *testing.T) {
 	pod := captureTestPod()
 	pod.Namespace = "team"
 	pod.Spec.Containers[0].Image = "registry.example/vllm:v0.10"
-	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 	cache := readyCache("matching", requested)
 	node := kernelCacheNode("node-a", cache, v1alpha1.KernelCacheNodePreparationStateReady)
@@ -381,7 +382,7 @@ func TestTerminalCaptureSkipsCaptureWithReadyWorkloadCache(t *testing.T) {
 	pod := captureTestPod()
 	pod.Namespace = "team"
 	pod.Spec.Containers[0].Image = "registry.example/vllm@sha256:" + strings.Repeat("b", 64)
-	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 	cache := readyCache("matching", requested)
 	node := kernelCacheNode("node-a", cache, v1alpha1.KernelCacheNodePreparationStateReady)
@@ -418,7 +419,7 @@ func TestCompleteCaptureIsPreparedAgainWhenItsCacheIsOutdated(t *testing.T) {
 	identified := newFixture().pod
 	identified.Namespace = "team"
 	identified.Labels[constants.KernelCacheWorkloadLabelKey] = "vllm"
-	requested, err := identityForPod(identified, identified.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	requested, err := identityForPod(identified, identified.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 	before := requested.DeepCopy()
 	before.Footprints.CompatibilityFootprint = cacheidentity.HashStrings([]string{"before the upgrade"})
@@ -526,9 +527,9 @@ func TestThePlanCapturesTheIdentityThatThePodLooksFor(t *testing.T) {
 	pod.Spec.Containers[0].Args = []string{"--tensor-parallel-size", "2", "--max-loras", "4"}
 	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: "VLLM_ATTENTION_BACKEND", Value: "FLASHINFER"})
 	modelURI := pod.Annotations[constants.KernelCacheModelURIAnnotationKey]
-	requested, err := identityForPod(pod, modelURI)
+	requested, err := identityForPod(pod, modelURI, kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
-	planned, err := runtimeInfoConfig(pod, &pod.Spec.Containers[0], modelURI).Identity(pod.Namespace, workload.KindDeployment, "qwen", &pod.Spec.Containers[0], nil)
+	planned, err := runtimeInfoConfig(pod, &pod.Spec.Containers[0], modelURI, kernelcacheutil.BuiltInCacheFolders()).Identity(pod.Namespace, workload.KindDeployment, "qwen", &pod.Spec.Containers[0], nil)
 	require.NoError(t, err)
 	require.Equal(t, requested, planned)
 }
@@ -634,7 +635,7 @@ func TestCaptureMountUsesTheRuntimesMount(t *testing.T) {
 				Volumes:    []corev1.Volume{{Name: "existing", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
 				Containers: []corev1.Container{{Name: "main", VolumeMounts: []corev1.VolumeMount{test.mount}}},
 			}
-			volume, err := ensureCaptureMount(&podSpec, cachePath)
+			volume, err := ensureCaptureMount(&podSpec, cachePath, kernelcacheutil.BuiltInCacheFolders())
 			if test.err != "" {
 				require.ErrorContains(t, err, test.err)
 				return
@@ -683,7 +684,7 @@ func TestCaptureMountPinsVLLMCacheRoot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			podSpec := corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Env: tc.env}}}
-			_, err := ensureCaptureMount(&podSpec, tc.cachePath)
+			_, err := ensureCaptureMount(&podSpec, tc.cachePath, kernelcacheutil.BuiltInCacheFolders())
 			require.NoError(t, err)
 			require.Equal(t, tc.wantEnv, podSpec.Containers[0].Env)
 		})
@@ -736,9 +737,9 @@ func TestPrepareCaptureTakesTheIdentityOfThePodAsAdmitted(t *testing.T) {
 	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(captureTestScheme(t)).Build()}
 
 	require.NoError(t, mutator.prepareCapture(context.Background(), pod, cfg, podGPUs{}, nil, admitted))
-	want := runtimeInfoConfig(admitted, &admitted.Spec.Containers[0], "hf://Qwen/Qwen3-0.6B")
+	want := runtimeInfoConfig(admitted, &admitted.Spec.Containers[0], "hf://Qwen/Qwen3-0.6B", kernelcacheutil.BuiltInCacheFolders())
 	require.Equal(t, want.RuntimeEnvHash, capturePlan(t, pod).RuntimeInfo.RuntimeEnvHash)
-	require.NotEqual(t, runtimeInfoConfig(pod, &pod.Spec.Containers[0], "hf://Qwen/Qwen3-0.6B").RuntimeEnvHash, want.RuntimeEnvHash,
+	require.NotEqual(t, runtimeInfoConfig(pod, &pod.Spec.Containers[0], "hf://Qwen/Qwen3-0.6B", kernelcacheutil.BuiltInCacheFolders()).RuntimeEnvHash, want.RuntimeEnvHash,
 		"the variables would change the identity")
 	require.Equal(t, captureTestPod(), admitted, "the Pod as admitted stays as it was")
 

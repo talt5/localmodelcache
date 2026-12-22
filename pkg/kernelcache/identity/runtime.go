@@ -86,6 +86,7 @@ var serveOnlyFlags = map[string]int{
 // looks for the caches.
 var runtimeEnvPrefixes = []string{
 	"VLLM_", "SGLANG_", "TORCH_", "TORCHINDUCTOR_", "TRITON_", "CUDA_", "FLASHINFER_", "TILELANG_", "CUTE_DSL_",
+	"B12X_", "QUACK_", "MINFER_", "MM_SPARSE_ATTN_",
 }
 
 // runtimeEnvNames name the user, since torch names some of its caches after the user and the keys
@@ -163,10 +164,11 @@ func RuntimeArgsHash(container *corev1.Container) string {
 }
 
 // RuntimeEnvHash identifies the environment and user of a runtime container that can change
-// what it compiles, and the caches that the webhook points into the cache path. A variable that
-// the container reads from elsewhere counts by its source, whose content the webhook cannot see.
-// It is empty when there is none.
-func RuntimeEnvHash(pod *corev1.Pod, container *corev1.Container) string {
+// what it compiles, and the caches that the webhook points into the cache path, of the ones that
+// kernelcache.ResolveCacheFolders returns for the cluster. A variable that the container reads from
+// elsewhere counts by its source, whose content the webhook cannot see. It is empty when there is
+// none.
+func RuntimeEnvHash(pod *corev1.Pod, container *corev1.Container, caches []kernelcache.CacheFolder) string {
 	entries := []string{}
 	for _, source := range container.EnvFrom {
 		// Any variable can come from it.
@@ -175,8 +177,16 @@ func RuntimeEnvHash(pod *corev1.Pod, container *corev1.Container) string {
 	}
 	model, _, known := ServedModel(container)
 	localModel := known && IsLocalModel(model)
+	cacheEnv := map[string]bool{}
+	for _, cache := range caches {
+		cacheEnv[cache.Env] = true
+		for name := range cache.Set {
+			cacheEnv[name] = true
+		}
+	}
 	for _, variable := range container.Env {
-		if !runtimeEnvVariable(variable.Name) || (localModel && huggingFaceEnvNames[variable.Name]) {
+		counts := runtimeEnvVariable(variable.Name) || cacheEnv[variable.Name]
+		if !counts || (localModel && huggingFaceEnvNames[variable.Name]) {
 			continue
 		}
 		if variable.ValueFrom != nil {
@@ -191,8 +201,11 @@ func RuntimeEnvHash(pod *corev1.Pod, container *corev1.Container) string {
 	}
 	// The webhook points these caches into the cache path, so the cache holds them. A cache captured
 	// before it moved one, or into another folder, lacks what the runtime looks for there.
-	for _, cache := range kernelcache.RuntimeCacheFolders(container) {
+	for _, cache := range kernelcache.RuntimeCacheFolders(container, caches) {
 		entries = append(entries, "cacheFolder:"+cache.Env+"="+cache.Folder)
+		for _, variable := range cache.SetVariables(container) {
+			entries = append(entries, "cacheSet:"+variable.Name+"="+variable.Value)
+		}
 	}
 	if len(entries) == 0 {
 		return ""

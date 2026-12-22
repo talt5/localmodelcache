@@ -36,8 +36,9 @@ type workloadRef struct {
 	Group *workload.GroupRecord
 }
 
-// identityForPod builds the KernelCache identity from the Pod workload, runtime container, and model URI.
-func identityForPod(pod *corev1.Pod, modelURI string) (v1alpha1.KernelCacheIdentity, error) {
+// identityForPod builds the KernelCache identity from the Pod workload, runtime container, model URI, and
+// the caches that the webhook points into the cache path.
+func identityForPod(pod *corev1.Pod, modelURI string, caches []kernelcacheutil.CacheFolder) (v1alpha1.KernelCacheIdentity, error) {
 	source, err := workloadRefForPod(pod)
 	if err != nil {
 		return v1alpha1.KernelCacheIdentity{}, err
@@ -48,7 +49,7 @@ func identityForPod(pod *corev1.Pod, modelURI string) (v1alpha1.KernelCacheIdent
 		return v1alpha1.KernelCacheIdentity{}, err
 	}
 
-	identityFactors := buildRuntimeIdentityFactors(pod, container, modelURI)
+	identityFactors := buildRuntimeIdentityFactors(pod, container, modelURI, caches)
 	identityFactors.Namespace = pod.Namespace
 	identityFactors.WorkloadKind = source.Kind
 	identityFactors.WorkloadName = source.Name
@@ -110,13 +111,13 @@ func runtimeContainerForPod(pod *corev1.Pod) (*corev1.Container, error) {
 // buildRuntimeIdentityFactors builds runtime identity factors from a container and model URI.
 // They come from the Pod as it is admitted, before this webhook and the platform change it, for
 // the Pods that capture as for the ones that use caches.
-func buildRuntimeIdentityFactors(pod *corev1.Pod, container *corev1.Container, modelURI string) cacheidentity.KernelCacheIdentityFactors {
+func buildRuntimeIdentityFactors(pod *corev1.Pod, container *corev1.Container, modelURI string, caches []kernelcacheutil.CacheFolder) cacheidentity.KernelCacheIdentityFactors {
 	runtimeConfigFactors := cacheidentity.ExtractRuntimeConfigFactors(container)
 	identityFactors := cacheidentity.KernelCacheIdentityFactors{
 		RuntimeImage:         container.Image,
 		ModelURIHash:         cacheidentity.ModelURIHash(modelURI),
 		RuntimeArgsHash:      cacheidentity.RuntimeArgsHash(container),
-		RuntimeEnvHash:       cacheidentity.RuntimeEnvHash(pod, container),
+		RuntimeEnvHash:       cacheidentity.RuntimeEnvHash(pod, container, caches),
 		RuntimeConfigFactors: runtimeConfigFactors,
 	}
 	if len(container.Command) > 0 {

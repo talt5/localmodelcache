@@ -89,6 +89,7 @@ data:
         }
       },
       "captureSizeLimit": "8Gi",
+      "runtimeCaches": {},
       "abandonedCapturePolicy": "retain",
       "jobTTLSecondsAfterFinished": 600,
       "reconcileIntervalSeconds": 300

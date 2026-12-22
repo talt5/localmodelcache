@@ -127,11 +127,15 @@ the cache path, unless the runtime container sets the variable itself:
 | `TILELANG_CACHE_DIR` | `tilelang` | TileLang's kernels, such as those of vLLM 0.34 for DeepSeek V4 and later. |
 | `CUTE_DSL_CACHE_DIR` | `cutedsl` | The CuTeDSL kernels of functions with `@cute.jit`. See [Kernels that no cache can hold](#kernels-that-no-cache-can-hold) for the others. |
 | `CUDA_TILE_CACHE_DIR` | `cutile` | cuTile's kernels, which FlashInfer 0.7 uses. |
+| `B12X_COMPILE_CACHE_DIR` | `b12x` | The kernels of b12x, a part of FlashInfer that vLLM 0.35 uses on Blackwell GPUs. |
+| `QUACK_CACHE_DIR` | `quack` | The kernels of QuACK's own functions, which SGLang 1.0 multiplies matrices with on Blackwell GPUs. |
+| `MINFER_FMHA_CACHE_DIR` | `minfer_fmha` | The attention kernels that vLLM 0.35 compiles with `nvcc` for MiniMax M3. |
+| `MM_SPARSE_ATTN_AOT_CACHE` | `minfer_mm_sparse_attn` | The CuTeDSL kernels of MiniMax M3's sparse attention in vLLM 0.35. |
+| `SGLANG_JIT_CACHE_DIR` | `sglang_jit` | SGLang 1.0's own kernels, which it compiles when it first needs them. The webhook does not set it when the container sets `SGLANG_CRASH_ON_JIT_COMPILE` to anything but a false value (`false`, `0`, `no`, `n` or `off`), since the image then has these kernels in the default folder. |
 | `SGLANG_CACHE_DIR` | `sglang` | SGLang 1.0's caches: DeepGEMM, CuTe, Triton and its other compiled kernels. The capture leaves out the data that SGLang keeps there too: folders named `paged_experts`, `model_streamer` or `ple`, wherever they are in the cache path. The webhook does not set it when the container sets `SGLANG_USE_SGL_FA3_KERNEL` to anything but a true value (`true`, `1`, `yes`, `y` or `on`), since SGLang then needs the `kernels.lock` that its image keeps in its own cache folder. The cache of such a Pod lacks what SGLang compiles into that folder. |
 
-The capture takes any compiled kernels in the cache path, whatever library made them. To add a
-library that is not in this table, set its variable to a folder of the cache path in the runtime
-container, such as `NEWLIB_CACHE_DIR: /var/cache/vllm/newlib`.
+The capture takes any compiled kernels in the cache path, whatever library made them. For a library
+that is not in this table, see [Add a cache](#add-a-cache).
 
 In a test of vLLM 0.35.0 with Qwen3-14B FP8 on an RTX PRO 4500, a start from a cache with these
 folders was ready in 89 seconds, against 138 from a cache of `VLLM_CACHE_ROOT` alone: FlashInfer's
@@ -140,7 +144,9 @@ autotuning took 0.5 seconds instead of 14, and capturing CUDA graphs 7 instead o
 vLLM runs some models without `torch.compile`, such as DeepSeek V4.1. All of their kernels are in the
 folders of Triton, TileLang and other libraries. In a test without a GPU, compiling the TileLang
 kernels that vLLM 0.34.0 warms up for DeepSeek V4.1 Flash took 32 seconds on 4 CPUs, and loading them
-from a captured cache 0.5.
+from a captured cache 0.5. In the same way, one of SGLang 1.0.1's own kernels took 13 seconds to
+compile and 0.6 to load, and one that vLLM 0.35.0 compiles for MiniMax M3 took 27 seconds and less than
+0.1.
 
 SGLang gains less. In tests of SGLang 1.0.0 on an RTX PRO 4500, the cache held 103 MB with Qwen3-4B
 and 97 MB with Qwen3-14B FP8, nearly all of it the CUDA driver's cache, and a start from it was no
@@ -178,6 +184,43 @@ captured before it moved one lacks it, and does not fit. This runtime needs a se
 
 The variables that you set are part of the cache's identity, so the next Pod captures once more after you
 set one.
+
+### Add a cache
+
+Each release of LocalModelCache adds the kernel caches that new versions of vLLM and SGLang brought in to
+the table above. You can add one yourself, without a new release, in the values of the chart:
+
+```yaml
+localmodelcache:
+  kernelcache:
+    runtimeCaches:
+      newlib:                             # its folder of the cache path
+        folderEnv: NEWLIB_CACHE_DIR       # the variable with which the library places its cache
+        env:                              # optional: other variables to set with it
+          NEWLIB_CACHE_ENABLED: "1"
+```
+
+The webhook then sets `NEWLIB_CACHE_DIR: /var/cache/vllm/newlib` and `NEWLIB_CACHE_ENABLED: "1"` in every
+runtime container that uses the kernel cache. A container that sets `NEWLIB_CACHE_DIR` itself gets
+neither, and one that sets only `NEWLIB_CACHE_ENABLED` keeps its value. The setting applies to the next
+Pods that start; the controller needs no restart.
+
+- **Each workload captures once more** after you add, change or remove an entry, since the caches from
+  before lack the folder.
+- **An entry wins over a built-in cache** with its folder or one of its variables. When a later release
+  brings the same cache, nothing changes for you until you remove the entry.
+- **To turn a built-in cache off**, name its folder: `sglang_jit: {enabled: false}`.
+- **To try one in a single workload**, set the variable in its runtime container instead, such as
+  `NEWLIB_CACHE_DIR: /var/cache/vllm/newlib`.
+
+Helm refuses an entry that cannot work, such as one that sets `HOME` or takes a folder that vLLM uses.
+When the entry reaches the ConfigMap `localmodelcache-config` another way, Pods start without the kernel
+cache, and a `KernelCacheSkipped` event says what is wrong with it.
+
+A library's documentation names its variable, or its source where it calls `getenv`. Some libraries compile
+again when they find their kernels in a copied folder, for example because they compare the times of
+files. After the next start, the `KernelCacheUsed` or `KernelCacheIgnored` event of the Pod shows
+[whether it used them](troubleshooting.md#did-this-start-use-the-cache).
 
 ### Kernels that no cache can hold
 

@@ -387,7 +387,7 @@ kubectl exec <pod> -n <namespace> -c <container> -- sh -c 'ls -A "$VLLM_CACHE_RO
 | The folder has kernels now, such as in `tilelang` or `triton` | The container was ready before the runtime compiled, so the capture was too early | Use a readiness probe that passes only then, such as vLLM's `/health` on its port. |
 | The folder is empty, and vLLM's processes lack the variables or have others | A start script or an entrypoint replaces them | Keep the variables of the container in the script. |
 | The folder is empty, and the container runs no vLLM | `local.cache.ai/kernelcache-container` names another container | Name the runtime container. |
-| The folder has only files such as `modelinfos` | The runtime compiles nothing, or a library keeps its kernels elsewhere | Point the library's cache there, as [Settings of the runtime](kernel-cache.md#settings-of-the-runtime) shows. |
+| The folder has only files such as `modelinfos` | The runtime compiles nothing, or a library keeps its kernels elsewhere | Point the library's cache there: see [Add a cache](kernel-cache.md#add-a-cache). |
 
 The next Pod of the revision captures again.
 

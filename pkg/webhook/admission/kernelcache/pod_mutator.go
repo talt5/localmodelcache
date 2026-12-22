@@ -96,6 +96,8 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 	kernelCacheConfig, err := m.getKernelCacheConfig(ctx)
 	if err != nil {
 		logger.Error(err, "Failed to load kernelcache configuration")
+		// The warning is also recorded on the workload, when there is one.
+		admitted.workload, _ = workload.Resolve(ctx, m.reader(), pod)
 		return skipped(err)
 	}
 	if !kernelCacheConfig.Enabled {
@@ -122,7 +124,7 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 		// Another webhook changed the Pod, and the API server calls this one again.
 		return admission.ValidationResponse(true, "")
 	}
-	group, err := groupRecord(pod, runtime, resolved)
+	group, err := groupRecord(pod, runtime, resolved, kernelCacheConfig.CacheFolders())
 	if err != nil {
 		return skipped(err)
 	}
