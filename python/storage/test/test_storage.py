@@ -16,6 +16,7 @@ import io
 import json
 import os
 import socket
+import sys
 import tempfile
 import binascii
 import unittest.mock as mock
@@ -524,6 +525,32 @@ def test_https_uri_path_with_malformed_global_ca_bundle(_, tmp_path):
         assert "REQUESTS_CA_BUNDLE" not in os.environ
         assert "SSL_CERT_FILE" not in os.environ
     os.remove("./model.joblib")
+
+
+def test_hdfs_does_not_log_headers(monkeypatch, tmp_path):
+    (tmp_path / "HDFS_NAMENODE").write_text("https://namenode:9871")
+    (tmp_path / "HEADERS").write_text('{"Authorization": "Bearer s3cret"}')
+    monkeypatch.setenv("HDFS_SECRET_DIR", str(tmp_path))
+    kerberos = mock.MagicMock()
+    kerberos.Client.return_value.status.return_value = {"type": "DIRECTORY"}
+    kerberos.Client.return_value.list.return_value = ["config.json"]
+    for name, module in {
+        "krbcontext": mock.MagicMock(),
+        "krbcontext.context": mock.MagicMock(),
+        "hdfs": mock.MagicMock(),
+        "hdfs.ext": mock.MagicMock(),
+        "hdfs.ext.kerberos": kerberos,
+        "hdfs.util": mock.MagicMock(HdfsError=OSError),
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    with mock.patch(f"{STORAGE_MODULE}.logger") as logger:
+        Storage._download_hdfs("hdfs://models/llama", str(tmp_path / "out"))
+
+    session = kerberos.Client.call_args.kwargs["session"]
+    assert session.headers["Authorization"] == "Bearer s3cret"
+    logged = str(logger.mock_calls)
+    assert "https://namenode:9871" in logged
+    assert "s3cret" not in logged
 
 
 @mock.patch(f"{STORAGE_MODULE}.Storage._download_hdfs", return_value="/out")

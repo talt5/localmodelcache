@@ -27,7 +27,6 @@ localmodelcache:
     # -- Hosts of `https://` and `http://` sources, such as archives, git repositories and Azure storage, that may have a private address. Example: ["git.corp.example", "*.blob.core.windows.net"], where `*.` stands for every name below the domain. `"*"` allows every host. Downloads from other private hosts are refused.
     allowedPrivateHosts: []
     storageSpecSecretName: storage-config
-    storageSecretNameAnnotation: local.cache.ai/secretName
     s3:
       accessKeyIdName: AWS_ACCESS_KEY_ID
       secretAccessKeyName: AWS_SECRET_ACCESS_KEY

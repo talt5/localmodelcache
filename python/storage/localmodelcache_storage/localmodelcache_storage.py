@@ -1364,7 +1364,9 @@ class Storage(object):
 
         config = Storage._load_hdfs_configuration()
 
-        logger.info("Using the following hdfs config: %s", config)
+        # The headers can hold a token.
+        shown = {name: value for name, value in config.items() if name != "HEADERS"}
+        logger.info("Using the following hdfs config: %s", shown)
 
         # Remove hdfs:// or webhdfs:// from the uri to get just the path
         # e.g. hdfs://user/me/model -> user/me/model

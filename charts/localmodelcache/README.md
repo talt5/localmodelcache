@@ -117,7 +117,6 @@ $ helm install localmodelcache oci://ghcr.io/talt5/charts/localmodelcache --vers
 | localmodelcache.storage.s3.useHttps | string | `""` |  |
 | localmodelcache.storage.s3.useVirtualBucket | string | `""` |  |
 | localmodelcache.storage.s3.verifySSL | string | `""` |  |
-| localmodelcache.storage.storageSecretNameAnnotation | string | `"local.cache.ai/secretName"` |  |
 | localmodelcache.storage.storageSpecSecretName | string | `"storage-config"` |  |
 | localmodelcache.storage.tag | string | `""` |  |
 | localmodelcache.version | string | `"v0.7.0"` |  |

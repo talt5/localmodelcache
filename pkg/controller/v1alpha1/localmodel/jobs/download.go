@@ -25,6 +25,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 
@@ -237,9 +238,10 @@ func storageContainerSpec(sc *v1alpha1.ClusterStorageContainer, format *v1alpha1
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// InjectCredentials injects storage credentials into the download container. Storage-spec
-// credentials take precedence over service-account credentials. Secrets are resolved in the
-// given namespace (the cache/Job namespace). It is a no-op when cb is nil.
+// InjectCredentials injects storage credentials into the download container, which has its arguments.
+// Storage-spec credentials take precedence over service-account credentials, and the parameters of
+// the storage spec apply to both. Secrets are resolved in the given namespace (the cache/Job
+// namespace). It is a no-op when cb is nil.
 func InjectCredentials(
 	ctx context.Context,
 	cb *credentials.CredentialBuilder,
@@ -255,18 +257,23 @@ func InjectCredentials(
 		return nil
 	}
 
-	if storage != nil && storage.StorageKey != nil {
-		var params map[string]string
-		if storage.Parameters != nil {
-			params = *storage.Parameters
-		}
-		log.Info("Injecting storage spec credentials", "storageKey", *storage.StorageKey)
-		return cb.CreateStorageSpecSecretEnvs(ctx, namespace, nil, *storage.StorageKey, params, container)
+	var params map[string]string
+	if storage != nil && storage.Parameters != nil {
+		params = maps.Clone(*storage.Parameters)
 	}
+	if storage != nil && storage.StorageKey != nil {
+		log.Info("Injecting storage spec credentials", "storageKey", *storage.StorageKey)
+		return cb.CreateStorageSpecSecretEnvs(ctx, namespace, *storage.StorageKey, params, container)
+	}
+	if len(params) > 0 && params["type"] == "" {
+		// The download reads the parameters by type, which the Secret of a storage key can give.
+		params["type"], _, _ = strings.Cut(container.Args[0], "://")
+	}
+	credentials.SetStorageParameters(container, params)
 
 	if serviceAccountName == "" {
 		serviceAccountName = "default"
 	}
 	log.Info("Injecting service account credentials", "serviceAccountName", serviceAccountName)
-	return cb.CreateSecretVolumeAndEnv(ctx, namespace, nil, serviceAccountName, container, volumes)
+	return cb.CreateSecretVolumeAndEnv(ctx, namespace, serviceAccountName, container, volumes)
 }

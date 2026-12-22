@@ -257,50 +257,77 @@ func envOf(container *corev1.Container) map[string]string {
 
 func TestInjectCredentials(t *testing.T) {
 	const ns = "jobs"
-	secret := func(name, key string) *corev1.Secret {
+	secret := func(name string) *corev1.Secret {
 		return &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-			Data:       map[string][]byte{"awsAccessKeyID": []byte(key), "awsSecretAccessKey": []byte("secret")},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Annotations: map[string]string{"local.cache.ai/s3-endpoint": name + ".example"}},
+			Data:       map[string][]byte{"awsAccessKeyID": []byte("id"), "awsSecretAccessKey": []byte("secret")},
 		}
 	}
-	serviceAccount := func(name, secretName string) *corev1.ServiceAccount {
-		return &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Secrets: []corev1.ObjectReference{{Name: secretName}}}
+	serviceAccount := func(name string, secrets ...corev1.ObjectReference) *corev1.ServiceAccount {
+		return &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Secrets: secrets}
 	}
+	one, two := corev1.ObjectReference{Name: "one"}, corev1.ObjectReference{Name: "two"}
 	clientset := k8sfake.NewClientset(
-		secret("cache-secret", "cache"), serviceAccount("cache-sa", "cache-secret"),
-		secret("prefix-secret", "prefix"), serviceAccount("prefix-sa", "prefix-secret"),
+		secret("one"), secret("two"), serviceAccount("default"),
+		serviceAccount("cache-sa", one), serviceAccount("prefix-sa", two), serviceAccount("both-sa", one, two),
 	)
 	builder := credentials.NewCredentialBuilderFromConfig(nil, clientset, credentials.CredentialConfig{})
+	from := func(secret string) map[string]string {
+		return map[string]string{
+			"AWS_ACCESS_KEY_ID": secret + "/awsAccessKeyID", "AWS_SECRET_ACCESS_KEY": secret + "/awsSecretAccessKey",
+			"AWS_ENDPOINT_URL": "https://" + secret + ".example", "S3_ENDPOINT": secret + ".example",
+		}
+	}
+	with := func(env map[string]string, name, value string) map[string]string {
+		env[name] = value
+		return env
+	}
+	parameters := func(parameters map[string]string) *v1alpha1.LocalModelStorageSpec {
+		return &v1alpha1.LocalModelStorageSpec{Parameters: &parameters}
+	}
 
 	tests := map[string]struct {
 		cacheServiceAccount, prefixServiceAccount string
-		secret                                    string
+		storage                                   *v1alpha1.LocalModelStorageSpec
+		container                                 []corev1.EnvVar
+		want                                      map[string]string
+		wantError                                 bool
 	}{
-		"the prefix's service account":     {prefixServiceAccount: "prefix-sa", secret: "prefix-secret"},
-		"the cache's service account wins": {cacheServiceAccount: "cache-sa", prefixServiceAccount: "prefix-sa", secret: "cache-secret"},
-		"none":                             {},
+		"the prefix's service account":          {prefixServiceAccount: "prefix-sa", want: from("two")},
+		"the cache's service account wins":      {cacheServiceAccount: "cache-sa", prefixServiceAccount: "prefix-sa", want: from("one")},
+		"none":                                  {want: map[string]string{}},
+		"a service account that does not exist": {cacheServiceAccount: "missing-sa", want: map[string]string{}, wantError: true},
+		"the last of two Secrets wins":          {cacheServiceAccount: "both-sa", want: from("two")},
+		"a Secret replaces the key of the ClusterStorageContainer": {
+			cacheServiceAccount: "cache-sa", container: []corev1.EnvVar{{Name: "AWS_ACCESS_KEY_ID", Value: "plain"}}, want: from("one"),
+		},
+		"parameters without a key": {
+			cacheServiceAccount: "cache-sa", storage: parameters(map[string]string{"region": "eu-north-1"}),
+			want: with(from("one"), "STORAGE_OVERRIDE_CONFIG", `{"region":"eu-north-1","type":"s3"}`),
+		},
+		"parameters with a type, without a key and a service account": {
+			storage: parameters(map[string]string{"type": "webhdfs"}),
+			want:    map[string]string{"STORAGE_OVERRIDE_CONFIG": `{"type":"webhdfs"}`},
+		},
+		"parameters and a service account that does not exist": {
+			cacheServiceAccount: "missing-sa", storage: parameters(map[string]string{"region": "eu-north-1"}),
+			want: map[string]string{"STORAGE_OVERRIDE_CONFIG": `{"region":"eu-north-1","type":"s3"}`}, wantError: true,
+		},
+		"no parameters and no key": {
+			cacheServiceAccount: "cache-sa", storage: parameters(map[string]string{}), want: from("one"),
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			container := &corev1.Container{}
+			container := &corev1.Container{Args: []string{"s3://bucket/model", "/mnt/models"}, Env: tc.container}
 			var volumes []corev1.Volume
 			download := &Download{ServiceAccountName: tc.prefixServiceAccount}
-			require.NoError(t, InjectCredentials(t.Context(), builder, logr.Discard(), container, &volumes,
-				download.CredentialServiceAccount(tc.cacheServiceAccount), nil, ns))
-			var secretNames []string
-			for _, env := range container.Env {
-				if env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil {
-					secretNames = append(secretNames, env.ValueFrom.SecretKeyRef.Name)
-				}
-			}
-			if tc.secret == "" {
-				require.Empty(t, container.Env)
-				return
-			}
-			require.NotEmpty(t, secretNames)
-			for _, got := range secretNames {
-				require.Equal(t, tc.secret, got)
-			}
+			err := InjectCredentials(t.Context(), builder, logr.Discard(), container, &volumes,
+				download.CredentialServiceAccount(tc.cacheServiceAccount), tc.storage, ns)
+			require.Equal(t, tc.wantError, err != nil, "%v", err)
+			got := envOf(container)
+			delete(got, "S3_USE_HTTPS")
+			require.Equal(t, tc.want, got)
 		})
 	}
 }

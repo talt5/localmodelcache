@@ -41,15 +41,19 @@ func BuildSecretEnvs(secret *corev1.Secret) []corev1.EnvVar {
 		return envs
 	}
 
-	headers, ok := secret.Data[HEADERS]
-
-	if !ok {
+	if _, ok := secret.Data[HEADERS]; !ok {
 		return envs
 	}
 
 	envs = append(envs, corev1.EnvVar{
-		Name:  string(uriHost) + HeadersSuffix,
-		Value: string(headers),
+		Name: string(uriHost) + HeadersSuffix,
+		// The headers hold tokens, which must not show in the Job.
+		ValueFrom: &corev1.EnvVarSource{
+			SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: secret.Name},
+				Key:                  HEADERS,
+			},
+		},
 	})
 
 	return envs

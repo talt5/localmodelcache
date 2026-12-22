@@ -24,7 +24,6 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	apierr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -59,10 +58,9 @@ var (
 )
 
 type CredentialConfig struct {
-	S3                          s3.S3Config   `json:"s3,omitempty"`
-	GCS                         gcs.GCSConfig `json:"gcs,omitempty"`
-	StorageSpecSecretName       string        `json:"storageSpecSecretName,omitempty"`
-	StorageSecretNameAnnotation string        `json:"storageSecretNameAnnotation,omitempty"`
+	S3                    s3.S3Config   `json:"s3,omitempty"`
+	GCS                   gcs.GCSConfig `json:"gcs,omitempty"`
+	StorageSpecSecretName string        `json:"storageSpecSecretName,omitempty"`
 }
 
 type CredentialBuilder struct {
@@ -92,7 +90,7 @@ func NewCredentialBuilderFromConfig(client client.Client, clientset kubernetes.I
 	}
 }
 
-func (c *CredentialBuilder) CreateStorageSpecSecretEnvs(ctx context.Context, namespace string, annotations map[string]string, storageKey string,
+func (c *CredentialBuilder) CreateStorageSpecSecretEnvs(ctx context.Context, namespace string, storageKey string,
 	overrideParams map[string]string, container *corev1.Container,
 ) error {
 	stype := overrideParams["type"]
@@ -102,12 +100,6 @@ func (c *CredentialBuilder) CreateStorageSpecSecretEnvs(ctx context.Context, nam
 	if c.config.StorageSpecSecretName != "" {
 		storageSecretName = c.config.StorageSpecSecretName
 	}
-	// secret annotation takes precedence
-	if annotations != nil {
-		if secretName, ok := annotations[c.config.StorageSecretNameAnnotation]; ok {
-			storageSecretName = secretName
-		}
-	}
 	secret, err := c.clientset.CoreV1().Secrets(namespace).Get(ctx, storageSecretName, metav1.GetOptions{})
 
 	var storageData []byte
@@ -115,8 +107,7 @@ func (c *CredentialBuilder) CreateStorageSpecSecretEnvs(ctx context.Context, nam
 	case err == nil:
 		if storageKey != "" {
 			if storageData = secret.Data[storageKey]; storageData == nil {
-				return fmt.Errorf("specified storage key %s not found in storage secret %s: %w",
-					storageKey, storageSecretName, ErrStorageKeyNotFound)
+				return fmt.Errorf("specified storage key %s not found in storage secret %s", storageKey, storageSecretName)
 			}
 		} else {
 			if stype == "" {
@@ -126,14 +117,8 @@ func (c *CredentialBuilder) CreateStorageSpecSecretEnvs(ctx context.Context, nam
 			}
 			storageData = secret.Data[storageKey]
 		}
-	case apierr.IsNotFound(err):
-		if storageKey != "" {
-			return fmt.Errorf("can't read storage secret %s: %w", storageSecretName, ErrStorageConfigSecretNotFound)
-		}
-	default:
-		if storageKey != "" {
-			return fmt.Errorf("can't read storage secret %s: %w", storageSecretName, err)
-		}
+	case storageKey != "":
+		return fmt.Errorf("can't read storage secret %s: %w", storageSecretName, err)
 	}
 
 	if storageData != nil {
@@ -197,30 +182,8 @@ func (c *CredentialBuilder) CreateStorageSpecSecretEnvs(ctx context.Context, nam
 		}
 	}
 
-	// Provide override secret values if parameters are provided
-	if len(overrideParams) != 0 {
-		if overrideParamsJSON, err := json.Marshal(overrideParams); err == nil {
-			container.Env = append(container.Env, corev1.EnvVar{
-				Name:  StorageOverrideConfigEnvKey,
-				Value: string(overrideParamsJSON),
-			})
-		}
-	}
-
+	SetStorageParameters(container, overrideParams)
 	return nil
-}
-
-// ErrStorageKeyNotFound indicates the requested key was not found in the storage-config secret.
-var ErrStorageKeyNotFound = errors.New("storage key not found")
-
-// ErrStorageConfigSecretNotFound indicates the storage-config secret itself does not exist.
-var ErrStorageConfigSecretNotFound = errors.New("storage-config secret not found")
-
-func shouldFallbackToDirectSecret(err error) bool {
-	if err == nil {
-		return false
-	}
-	return errors.Is(err, ErrStorageKeyNotFound) || errors.Is(err, ErrStorageConfigSecretNotFound)
 }
 
 func envVarExists(envs []corev1.EnvVar, name string) bool {
@@ -232,30 +195,18 @@ func envVarExists(envs []corev1.EnvVar, name string) bool {
 	return false
 }
 
-// CreateStorageSpecSecretEnvsWithSecretFallback resolves storage credentials for local model
-// download jobs. It first looks up storageKey inside the storage-config secret. When that
-// entry is missing, it falls back to treating storageKey as a standalone secret name with
-// S3/GCS/HF annotations.
-func (c *CredentialBuilder) CreateStorageSpecSecretEnvsWithSecretFallback(
-	ctx context.Context, namespace string, annotations map[string]string, storageKey string,
-	overrideParams map[string]string, container *corev1.Container, volumes *[]corev1.Volume,
-) error {
-	err := c.CreateStorageSpecSecretEnvs(ctx, namespace, annotations, storageKey, overrideParams, container)
-	if err == nil {
-		return nil
+// SetStorageParameters passes the parameters of spec.storage to the download, which overrides the
+// settings of its credentials with them.
+func SetStorageParameters(container *corev1.Container, parameters map[string]string) {
+	if len(parameters) == 0 {
+		return
 	}
-	if !shouldFallbackToDirectSecret(err) {
-		return err
-	}
-	log.Info("storage-config lookup failed, falling back to direct secret mount",
-		"storageKey", storageKey, "error", err)
-	if mountErr := c.mountSecretCredential(ctx, storageKey, namespace, container, volumes); mountErr != nil {
-		return fmt.Errorf("storage spec credentials: %w; direct secret mount: %w", err, mountErr)
-	}
-	return nil
+	// Marshalling a map of strings cannot fail.
+	parametersJSON, _ := json.Marshal(parameters)
+	container.Env = append(container.Env, corev1.EnvVar{Name: StorageOverrideConfigEnvKey, Value: string(parametersJSON)})
 }
 
-func (c *CredentialBuilder) CreateSecretVolumeAndEnv(ctx context.Context, namespace string, annotations map[string]string, serviceAccountName string,
+func (c *CredentialBuilder) CreateSecretVolumeAndEnv(ctx context.Context, namespace string, serviceAccountName string,
 	container *corev1.Container, volumes *[]corev1.Volume,
 ) error {
 	if serviceAccountName == "" {
@@ -263,12 +214,10 @@ func (c *CredentialBuilder) CreateSecretVolumeAndEnv(ctx context.Context, namesp
 	}
 	serviceAccount, err := c.clientset.CoreV1().ServiceAccounts(namespace).Get(ctx, serviceAccountName, metav1.GetOptions{})
 	if err != nil {
-		log.Error(err, "Failed to find service account", "ServiceAccountName", serviceAccountName,
-			"Namespace", namespace)
-		return nil
+		return fmt.Errorf("can't read service account %s/%s: %w", namespace, serviceAccountName, err)
 	}
 
-	err = c.CreateSecretVolumeAndEnvFromServiceAccount(ctx, serviceAccount, annotations, container, volumes)
+	err = c.CreateSecretVolumeAndEnvFromServiceAccount(ctx, serviceAccount, container, volumes)
 	if err != nil {
 		log.Error(err, "Failed to create secret volume and env from service account %s in namespace %s", serviceAccountName, namespace)
 		return err
@@ -277,7 +226,7 @@ func (c *CredentialBuilder) CreateSecretVolumeAndEnv(ctx context.Context, namesp
 	return nil
 }
 
-func (c *CredentialBuilder) CreateSecretVolumeAndEnvFromServiceAccount(ctx context.Context, serviceAccount *corev1.ServiceAccount, annotations map[string]string,
+func (c *CredentialBuilder) CreateSecretVolumeAndEnvFromServiceAccount(ctx context.Context, serviceAccount *corev1.ServiceAccount,
 	container *corev1.Container, volumes *[]corev1.Volume,
 ) error {
 	if serviceAccount == nil || serviceAccount.Name == "" || serviceAccount.Namespace == "" {
@@ -289,18 +238,6 @@ func (c *CredentialBuilder) CreateSecretVolumeAndEnvFromServiceAccount(ctx conte
 			log.Info("AWS IAM Role annotation found, setting service account envs for s3", "ServiceAccountName", serviceAccount.Name)
 			envs := s3.BuildServiceAccountEnvs(serviceAccount, &c.config.S3)
 			container.Env = append(container.Env, envs...)
-		}
-	}
-
-	// secret name annotation takes precedence
-	if annotations != nil && c.config.StorageSecretNameAnnotation != "" {
-		if secretName, ok := annotations[c.config.StorageSecretNameAnnotation]; ok {
-			err := c.mountSecretCredential(ctx, secretName, serviceAccount.Namespace, container, volumes)
-			if err != nil {
-				log.Error(err, "Failed to amount the secret credentials", "secretName", secretName)
-				return err
-			}
-			return nil
 		}
 	}
 

@@ -318,6 +318,8 @@ runs the download: `localmodelcache-jobs`, or the namespace of the cache when it
 
 For S3, the Secret holds `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Annotate it with
 `local.cache.ai/s3-endpoint` and the other `local.cache.ai/s3-*` settings if the storage is not AWS.
+A cache can set some of them for itself, over those of the Secret, in `spec.storage.parameters`:
+`endpoint_url` (with its scheme), `region`, `verify_ssl` and `anonymous`, each as a string.
 
 For a private CA, set the Helm value `localmodelcache.storage.caBundleConfigMapName`, and create that
 ConfigMap with the key `cabundle.crt` in the same namespaces. If it is missing, the download Pod waits
