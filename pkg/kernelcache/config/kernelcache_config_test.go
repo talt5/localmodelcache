@@ -23,6 +23,7 @@ import (
 	"github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/talt5/localmodelcache/pkg/kernelcache"
 	kernelcachetypes "github.com/talt5/localmodelcache/pkg/kernelcache/types"
 )
 
@@ -474,4 +475,18 @@ func TestNewKernelCacheConfigRegistryImagePolicy(t *testing.T) {
 			g.Expect(config.Registry.ImagePolicy).To(gomega.Equal(policy))
 		})
 	}
+}
+
+// The controllers and the webhook read one configuration, and an entry of runtimeCaches concerns only
+// the webhook: a wrong one must not stop the kernel cache for the whole cluster.
+func TestNewKernelCacheConfigKeepsTheRestOfWrongRuntimeCaches(t *testing.T) {
+	g := gomega.NewWithT(t)
+	config, err := NewKernelCacheConfig(&corev1.ConfigMap{Data: map[string]string{
+		KernelCacheConfigKeyName: `{"enabled": true, "runtimeCaches": {"home": {"folderEnv": "HOME"}, "newlib": {"folderEnv": "NEWLIB_CACHE_DIR"}}}`,
+	}})
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(config.Enabled).To(gomega.BeTrue())
+	g.Expect(config.CacheFolders()).To(gomega.Equal(
+		append(kernelcache.BuiltInCacheFolders(), kernelcache.CacheFolder{Env: "NEWLIB_CACHE_DIR", Folder: "newlib"})))
+	g.Expect(config.RuntimeCacheProblems()).To(gomega.ConsistOf(gomega.HavePrefix("kernelcache.runtimeCaches.home has no effect: HOME cannot be set")))
 }

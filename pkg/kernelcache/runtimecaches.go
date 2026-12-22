@@ -38,6 +38,11 @@ type RuntimeCache struct {
 	Env map[string]string `json:"env,omitempty"`
 }
 
+// off reports whether the entry only takes a cache away.
+func (c *RuntimeCache) off() bool {
+	return c.Enabled != nil && !*c.Enabled
+}
+
 // CacheFolder is a cache of the runtime that the webhook points into a folder of the cache path.
 type CacheFolder struct {
 	// Env is the variable that places the cache.
@@ -81,10 +86,12 @@ var refusedCacheEnvs = map[string]string{
 var vllmCacheFolders = []string{"torch_compile_cache", "deep_gemm", "flashinfer_autotune_cache", "modelinfos", "assets", "xla_cache", "startup_plan", "rocm_segmented_attention"}
 
 // leftOutFolders are names of folders that a capture leaves out, wherever they are in the cache
-// path, and leftOutPrefixes start others. snapshot.LeftOut in kernelcache/mcv has the same.
+// path, leftOutPrefixes start others, and unfinishedFolderPattern matches the names that libraries
+// give to what they have not finished yet. snapshot.LeftOut in kernelcache/mcv has the same.
 var (
-	leftOutFolders  = []string{"huggingface", "paged_experts", "model_streamer", "ple"}
-	leftOutPrefixes = []string{"models--", "datasets--", "spaces--"}
+	leftOutFolders          = []string{"huggingface", "paged_experts", "model_streamer", "ple"}
+	leftOutPrefixes         = []string{"models--", "datasets--", "spaces--"}
+	unfinishedFolderPattern = regexp.MustCompile(`\.tmp([.-]|$)`)
 )
 
 var (
@@ -95,12 +102,11 @@ var (
 // ResolveCacheFolders returns the caches that the webhook points into the cache path: the built-in
 // ones, and those that kernelcache.runtimeCaches adds by their folder. An entry wins over the
 // built-in caches that have its folder or one of its variables, so that a release that adds a cache
-// which the cluster has already changes nothing there.
-func ResolveCacheFolders(configured map[string]*RuntimeCache) ([]CacheFolder, error) {
-	folders := slices.Clone(runtimeCacheFolders)
-	builtIn := func(folder string) bool {
-		return slices.ContainsFunc(runtimeCacheFolders, func(cache CacheFolder) bool { return cache.Folder == folder })
-	}
+// which the cluster has already changes nothing there. An entry that cannot work is left out, and the
+// problems name it: it must not cost the Pods their other caches. The chart refuses the same entries
+// (values.schema.json, and localmodelcache.runtimeCaches in _helpers.tpl).
+func ResolveCacheFolders(configured map[string]*RuntimeCache) (folders []CacheFolder, problems []string) {
+	folders = slices.Clone(runtimeCacheFolders)
 	var added []CacheFolder
 	owners := map[string]string{}
 	for _, folder := range slices.Sorted(maps.Keys(configured)) {
@@ -110,22 +116,21 @@ func ResolveCacheFolders(configured map[string]*RuntimeCache) ([]CacheFolder, er
 			continue
 		}
 		cache := CacheFolder{Env: entry.FolderEnv, Folder: folder, Set: entry.Env}
-		if entry.Enabled != nil && !*entry.Enabled {
+		if err := validateRuntimeCache(entry, cache, owners); err != nil {
+			problems = append(problems, fmt.Sprintf("kernelcache.runtimeCaches.%s has no effect: %v", folder, err))
+			continue
+		}
+		if entry.off() {
 			folders = slices.DeleteFunc(folders, func(other CacheFolder) bool {
 				return other.Folder == folder || other.Env == entry.FolderEnv
 			})
 			continue
 		}
-		if cache.Env == "" && len(cache.Set) == 0 && entry.Enabled != nil && builtIn(folder) {
+		if cache.Env == "" {
+			// A built-in cache that stays on.
 			continue
 		}
-		if err := validateCacheFolder(cache); err != nil {
-			return nil, fmt.Errorf("kernelcache.runtimeCaches.%s: %w", folder, err)
-		}
 		for _, name := range cache.names() {
-			if owner, taken := owners[name]; taken {
-				return nil, fmt.Errorf("kernelcache.runtimeCaches.%s: %s also sets %s", folder, owner, name)
-			}
 			owners[name] = folder
 		}
 		folders = slices.DeleteFunc(folders, func(other CacheFolder) bool {
@@ -133,7 +138,34 @@ func ResolveCacheFolders(configured map[string]*RuntimeCache) ([]CacheFolder, er
 		})
 		added = append(added, cache)
 	}
-	return append(folders, added...), nil
+	return append(folders, added...), problems
+}
+
+// validateRuntimeCache refuses an entry that cannot work. owners are the entries before it, by the
+// variables that they set.
+func validateRuntimeCache(entry *RuntimeCache, cache CacheFolder, owners map[string]string) error {
+	if cache.Env == "" {
+		// Only a built-in cache is known by its folder alone.
+		if !slices.ContainsFunc(runtimeCacheFolders, func(builtIn CacheFolder) bool { return builtIn.Folder == cache.Folder }) {
+			return errors.New("there is no built-in cache of this name, so folderEnv must name the variable that places the cache")
+		}
+		if entry.Enabled == nil || (!entry.off() && len(cache.Set) > 0) {
+			return errors.New("folderEnv must name the variable that places the cache")
+		}
+		return nil
+	}
+	if entry.off() {
+		return nil
+	}
+	if err := validateCacheFolder(cache); err != nil {
+		return err
+	}
+	for _, name := range cache.names() {
+		if owner, taken := owners[name]; taken {
+			return fmt.Errorf("%s also sets %s", owner, name)
+		}
+	}
+	return nil
 }
 
 // validateCacheFolder refuses a cache that would break the runtime, or that no capture would take.
@@ -144,12 +176,9 @@ func validateCacheFolder(cache CacheFolder) error {
 	if slices.Contains(vllmCacheFolders, cache.Folder) {
 		return errors.New("vLLM keeps something else in a folder of this name; choose another")
 	}
-	if slices.Contains(leftOutFolders, cache.Folder) ||
+	if slices.Contains(leftOutFolders, cache.Folder) || unfinishedFolderPattern.MatchString(cache.Folder) ||
 		slices.ContainsFunc(leftOutPrefixes, func(prefix string) bool { return strings.HasPrefix(cache.Folder, prefix) }) {
-		return errors.New("captures leave out a folder of this name, which holds models; choose another")
-	}
-	if cache.Env == "" {
-		return errors.New("folderEnv must name the variable that places the cache")
+		return errors.New("captures leave out a folder of this name, which holds models or unfinished files; choose another")
 	}
 	if _, twice := cache.Set[cache.Env]; twice {
 		return fmt.Errorf("env must not set %s, which the webhook points to the folder", cache.Env)

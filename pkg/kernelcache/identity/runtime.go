@@ -86,7 +86,7 @@ var serveOnlyFlags = map[string]int{
 // looks for the caches.
 var runtimeEnvPrefixes = []string{
 	"VLLM_", "SGLANG_", "TORCH_", "TORCHINDUCTOR_", "TRITON_", "CUDA_", "FLASHINFER_", "TILELANG_", "CUTE_DSL_",
-	"B12X_", "QUACK_", "MINFER_", "MM_SPARSE_ATTN_",
+	"TRTLLM_", "B12X_", "QUACK_", "MINFER_", "MM_SPARSE_ATTN_",
 }
 
 // runtimeEnvNames name the user, since torch names some of its caches after the user and the keys

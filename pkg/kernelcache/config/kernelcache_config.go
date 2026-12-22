@@ -245,13 +245,16 @@ func (c *KernelCacheConfig) CaptureSizeLimitBytes() int64 {
 }
 
 // CacheFolders returns the caches that the webhook points into the cache path of a runtime: the
-// built-in ones and RuntimeCaches, which NewKernelCacheConfig checked.
+// built-in ones and those of RuntimeCaches that can work.
 func (c *KernelCacheConfig) CacheFolders() []kernelcache.CacheFolder {
-	folders, err := kernelcache.ResolveCacheFolders(c.RuntimeCaches)
-	if err != nil {
-		return kernelcache.BuiltInCacheFolders()
-	}
+	folders, _ := kernelcache.ResolveCacheFolders(c.RuntimeCaches)
 	return folders
+}
+
+// RuntimeCacheProblems says which RuntimeCaches cannot work, and why. They have no effect.
+func (c *KernelCacheConfig) RuntimeCacheProblems() []string {
+	_, problems := kernelcache.ResolveCacheFolders(c.RuntimeCaches)
+	return problems
 }
 
 // DeepCopy returns an independent configuration for one Pod admission.
@@ -363,9 +366,6 @@ func NewKernelCacheConfig(configMap *corev1.ConfigMap) (*KernelCacheConfig, erro
 	}
 	if kernelCacheConfig.CaptureSizeLimit.Sign() < 0 {
 		return nil, fmt.Errorf("kernelcache.captureSizeLimit must not be negative, got %q", kernelCacheConfig.CaptureSizeLimit.String())
-	}
-	if _, err := kernelcache.ResolveCacheFolders(kernelCacheConfig.RuntimeCaches); err != nil {
-		return nil, err
 	}
 	if kernelCacheConfig.AbandonedCapturePolicy != "retain" && kernelCacheConfig.AbandonedCapturePolicy != "delete" {
 		return nil, errors.New("kernelcache.abandonedCapturePolicy must be retain or delete")

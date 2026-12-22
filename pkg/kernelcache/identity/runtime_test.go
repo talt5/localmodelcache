@@ -210,6 +210,7 @@ func TestRuntimeEnvHashCountsTheCachesThatTheWebhookMoves(t *testing.T) {
 		{Name: "TILELANG_CACHE_DIR", Value: "/cache/tilelang"},
 		{Name: "CUTE_DSL_CACHE_DIR", Value: "/cache/cutedsl"},
 		{Name: "CUDA_TILE_CACHE_DIR", Value: "/cache/cutile"},
+		{Name: "TRTLLM_DG_CACHE_DIR", Value: "/cache/trtllm_dg"},
 		{Name: "B12X_COMPILE_CACHE_DIR", Value: "/cache/b12x"},
 		{Name: "QUACK_CACHE_DIR", Value: "/cache/quack"},
 		{Name: "MINFER_FMHA_CACHE_DIR", Value: "/cache/minfer_fmha"},
@@ -234,8 +235,8 @@ func TestRuntimeEnvHashCountsTheCachesThatTheWebhookMoves(t *testing.T) {
 // called.
 func TestRuntimeEnvHashCountsTheAddedCaches(t *testing.T) {
 	hash := func(configured map[string]*kernelcache.RuntimeCache, env ...corev1.EnvVar) string {
-		caches, err := kernelcache.ResolveCacheFolders(configured)
-		require.NoError(t, err)
+		caches, problems := kernelcache.ResolveCacheFolders(configured)
+		require.Empty(t, problems)
 		return RuntimeEnvHash(nil, &corev1.Container{Env: env}, caches)
 	}
 	entry := func(entry kernelcache.RuntimeCache) map[string]*kernelcache.RuntimeCache {

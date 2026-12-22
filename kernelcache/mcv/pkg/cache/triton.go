@@ -279,7 +279,7 @@ func CompareTritonCacheToGPU(cacheData *TritonCacheData, acc accelerator.Acceler
 }
 
 // checkFirstKeyHash checks if the JSON file has the "hash" and the target of a Triton kernel. The model
-// infos that vLLM keeps in its cache have a hash too.
+// infos that vLLM keeps in its cache have a hash too, and the kernels of b12x a target that is a text.
 func checkFirstKeyHash(filePath string) (bool, error) {
 	logging.Debugf("checkFirstKeyHash:%v", filePath)
 
@@ -291,17 +291,19 @@ func checkFirstKeyHash(filePath string) (bool, error) {
 
 	// Unmarshal into a generic map
 	var jsonData TritonCacheData
-	if err := json.Unmarshal(data, &jsonData); err != nil {
+	err = json.Unmarshal(data, &jsonData)
+	var otherType *json.UnmarshalTypeError
+	if err != nil && !errors.As(err, &otherType) {
 		return false, err
 	}
 
 	// Check if the "hash" and "target" fields are present and valid
 	if jsonData.Hash == "" || jsonData.Target.Backend == "" {
-		// DO NOT return an error.
+		// Another library's file. DO NOT return an error.
 		return false, nil
 	}
 
-	return true, nil
+	return err == nil, err
 }
 
 func findAllTritonCacheJSON(cacheDir string) ([]string, error) {

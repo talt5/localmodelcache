@@ -5,11 +5,11 @@
 The CRDs do not change.
 
 **Kernel caches are captured once more.** The webhook now also points the caches of TileLang, CuTeDSL,
-cuTile, b12x, QuACK, MiniMax M3's attention and SGLang's own kernels into the cache path, and places
-Triton's with `TRITON_CACHE_DIR` instead of `TRITON_HOME`. The caches that it moves are part of a cache's
-identity, so the caches captured before the upgrade do not fit: each workload's Pods start once without
-their cache, and the next Pod on each GPU or CPU model captures. Delete the old `KernelCache`s once the
-new ones are `Ready`. If a workload sets one of the variables in
+cuTile, FlashInfer's DeepGEMM, b12x, QuACK, MiniMax M3's attention and SGLang's own kernels into the cache
+path, and places Triton's with `TRITON_CACHE_DIR` instead of `TRITON_HOME`. The caches that it moves are
+part of a cache's identity, so the caches captured before the upgrade do not fit: each workload's Pods
+start once without their cache, and the next Pod on each GPU or CPU model captures. Delete the old
+`KernelCache`s once the new ones are `Ready`. If a workload sets one of the variables in
 [Settings of the runtime](kernel-cache.md#settings-of-the-runtime) through `envFrom`, set it under `env`
 to keep it.
 

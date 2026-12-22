@@ -138,8 +138,8 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 	if !valid {
 		return skipped(fmt.Errorf("%s must be true or false, got %q", constants.KernelCacheSidecarInjectionAnnotationKey, pod.Annotations[constants.KernelCacheSidecarInjectionAnnotationKey]))
 	}
-	// Both change the Pod only when they succeed.
-	var warnings []string
+	// An entry of the settings that cannot work costs the Pod only that cache.
+	warnings := kernelCacheConfig.RuntimeCacheProblems()
 	if modelURI := strings.TrimSpace(pod.Annotations[constants.KernelCacheModelURIAnnotationKey]); modelURI == "" || cacheidentity.ModelURIHash(modelURI) == "" {
 		warnings = append(warnings, fmt.Sprintf("kernel cache skipped: the Pod needs a valid %s annotation, which names the model that its caches are kept for", constants.KernelCacheModelURIAnnotationKey))
 	}
@@ -151,6 +151,7 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 		// The linker still checks the GPU on the node.
 		logger.Error(err, "Cannot tell which GPU models the Pod can land on", "pod", pod.GenerateName, "namespace", req.Namespace)
 	}
+	// The mount and the capture change the Pod only when they succeed.
 	mounted, err := m.injectKernelCacheArtifact(ctx, pod, kernelCacheConfig, gpus)
 	if err != nil {
 		logger.Error(err, "Kernel cache mount skipped", "pod", pod.GenerateName, "namespace", req.Namespace)

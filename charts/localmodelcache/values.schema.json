@@ -9,7 +9,7 @@
           "type": "object",
           "properties": {
             "runtimeCaches": {
-              "description": "More caches of kernel libraries, by their folder of the cache path. pkg/kernelcache/runtimecaches.go checks the same.",
+              "description": "More caches of kernel libraries, by their folder of the cache path. pkg/kernelcache/runtimecaches.go checks the same, and localmodelcache.runtimeCaches in templates/_helpers.tpl what a schema cannot say.",
               "type": ["object", "null"],
               "propertyNames": {
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
@@ -70,7 +70,8 @@
             "ple"
           ]
         },
-        { "pattern": "^(models|datasets|spaces)--" }
+        { "pattern": "^(models|datasets|spaces)--" },
+        { "pattern": "\\.tmp([.-]|$)" }
       ]
     }
   }

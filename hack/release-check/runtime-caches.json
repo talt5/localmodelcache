@@ -51,6 +51,7 @@
         "TORCHINDUCTOR_FX_GRAPH_REMOTE_CACHE",
         "TORCH_CUBLAS_WORKSPACE_CACHE",
         "TORCH_FAKE_TENSOR_DISPATCH_CACHE",
+        "TORCH_NCCL_CUDA_EVENT_CACHE",
         "UCX_MEMTYPE_CACHE",
         "nvidia_cutlass_dsl:CACHE_DIR"
       ]
@@ -187,11 +188,13 @@
     {
       "reason": "Measurements that a tuning run leaves, or kernels of code that neither runtime calls.",
       "variables": [
+        "CLML_TUNING_CACHE",
         "FLASHINFER_MOE_EP_KNOB_CACHE",
         "MSLK_CACHE_DIR",
         "NATIVE_QMMA_CACHE",
         "PYTORCH_KERNEL_CACHE_PATH",
         "TVM_CACHE_DIR",
+        "TVM_TENSORRT_CACHE_DIR",
         "cuda:XDG_CACHE_HOME",
         "torch:XDG_CACHE_HOME",
         "torch:_CACHE_DIR"

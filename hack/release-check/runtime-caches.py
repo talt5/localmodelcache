@@ -19,10 +19,10 @@
 
 A kernel library places its cache with a variable. The kernel cache moves the ones that
 runtimeCacheFolders in pkg/kernelcache/container.go lists, its built-in caches. This reads the
-Python files and the shared libraries of vLLM or SGLang and of every package that it installs, and
-prints each variable that can place a cache and is neither built in nor in runtime-caches.json, with
-the lines that name it. It exits 1 when there is one. Whether such a cache holds kernels is for a
-person to decide: see hack/release-check/README.md.
+sources, in Python and in C++, and the shared libraries of vLLM or SGLang and of every package that it
+installs, and prints each variable that can place a cache and is neither built in nor in
+runtime-caches.json, with the lines that name it. It exits 1 when there is one. Whether such a cache
+holds kernels is for a person to decide: see hack/release-check/README.md.
 """
 
 import collections
@@ -45,7 +45,22 @@ PLACES = re.compile(
 OTHERS = re.compile(
     r"(?:^|_)(?:DISABLE|ENABLE|USE|NO|DEBUG|DUMP|EMPTY)_|(?:^|_)KV_CACHE$"
 )
-# How Python names a variable: a string, or a field of a class of variables, as SGLang has.
+# The files that are read as text. FlashInfer installs the C++ of its kernels, and compiles them when a
+# model needs them.
+SOURCES = {
+    ".py",
+    ".c",
+    ".cc",
+    ".cpp",
+    ".cu",
+    ".cuh",
+    ".h",
+    ".hpp",
+    ".inc",
+    ".inl",
+    ".jinja",
+}
+# How a source names a variable: a string, or a field of a class of variables, as SGLang has.
 STRING = re.compile(r"""["']([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*)["']""")
 FIELD = re.compile(
     r"^\s+([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*)\s*(?::[^=]+)?=\s*Env(?!Bool|Int|Float)\w*\("
@@ -126,8 +141,8 @@ def key(name, package):
     return name
 
 
-def in_python(path):
-    """Yields the variables that a Python file names, with the line."""
+def in_source(path):
+    """Yields the variables that a source names, with the line."""
     for number, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
         if "CACHE" not in line and "_HOME" not in line and "WORKSPACE_BASE" not in line:
             continue
@@ -173,8 +188,8 @@ def scan(root):
         ):
             continue
         package = relative.parts[0].removesuffix(".py")
-        if path.suffix == ".py":
-            for name, number, line in in_python(path):
+        if path.suffix in SOURCES:
+            for name, number, line in in_source(path):
                 uses[key(name, package)].append(f"{relative}:{number}: {line[:150]}")
         elif re.search(r"\.so(\.|$)", path.name) and path.stat().st_size:
             for name in in_library(path):

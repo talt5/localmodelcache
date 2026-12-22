@@ -142,6 +142,29 @@ class ScanTest(unittest.TestCase):
         self.package("newlib/tests/a.py", 'os.getenv("NEWLIB_CACHE_DIR")\n')
         self.assertEqual(self.undecided(), [])
 
+    def test_reads_the_sources_that_a_package_compiles(self):
+        # FlashInfer ships the C++ of its kernels, and compiles it when a model needs it.
+        for suffix in [
+            "c",
+            "cc",
+            "cpp",
+            "cu",
+            "cuh",
+            "h",
+            "hpp",
+            "inc",
+            "inl",
+            "jinja",
+        ]:
+            with self.subTest(suffix):
+                source = self.root / f"newlib/data/csrc/a.{suffix}"
+                self.write(source, 'char const* dir = getenv("NEWLIB_CACHE_DIR");\n')
+                self.assertEqual(self.undecided(), ["NEWLIB_CACHE_DIR"])
+                source.unlink()
+        self.package("newlib/README.md", 'Set "NEWLIB_CACHE_DIR".\n')
+        self.package("newlib/data/csrc/a.cuh", "#ifndef NEWLIB_CACHE_DIR\n")
+        self.assertEqual(self.undecided(), [])
+
     def test_reads_shared_libraries(self):
         self.package("newlib/_C.so", b"\x7fELF\0NEWLIB_CACHE_DIR\0x\0")
         self.package("newlib/lib.so.1", b"\x7fELF\0XDG_CACHE_HOME")

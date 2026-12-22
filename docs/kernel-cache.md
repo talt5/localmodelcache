@@ -127,8 +127,9 @@ the cache path, unless the runtime container sets the variable itself:
 | `TILELANG_CACHE_DIR` | `tilelang` | TileLang's kernels, such as those of vLLM 0.34 for DeepSeek V4 and later. |
 | `CUTE_DSL_CACHE_DIR` | `cutedsl` | The CuTeDSL kernels of functions with `@cute.jit`. See [Kernels that no cache can hold](#kernels-that-no-cache-can-hold) for the others. |
 | `CUDA_TILE_CACHE_DIR` | `cutile` | cuTile's kernels, which FlashInfer 0.7 uses. |
-| `B12X_COMPILE_CACHE_DIR` | `b12x` | The kernels of b12x, a part of FlashInfer that vLLM 0.35 uses on Blackwell GPUs. |
-| `QUACK_CACHE_DIR` | `quack` | The kernels of QuACK's own functions, which SGLang 1.0 multiplies matrices with on Blackwell GPUs. |
+| `TRTLLM_DG_CACHE_DIR` | `trtllm_dg` | The DeepGEMM kernels that FlashInfer 0.7 compiles with `nvcc` for FP8 models on Hopper GPUs, such as the H100 and H200. vLLM 0.35 uses them for models in block-scaled FP8, as those of Qwen and DeepSeek are. |
+| `B12X_COMPILE_CACHE_DIR` | `b12x` | The kernels of b12x, a part of FlashInfer that vLLM 0.35 uses on RTX PRO GPUs. |
+| `QUACK_CACHE_DIR` | `quack` | The kernels of QuACK's own functions. SGLang 1.0 can multiply matrices with them on RTX PRO GPUs, for language models only when `SGLANG_USE_QUACK_SWIGLU_GEMM` is `1`. |
 | `MINFER_FMHA_CACHE_DIR` | `minfer_fmha` | The attention kernels that vLLM 0.35 compiles with `nvcc` for MiniMax M3. |
 | `MM_SPARSE_ATTN_AOT_CACHE` | `minfer_mm_sparse_attn` | The CuTeDSL kernels of MiniMax M3's sparse attention in vLLM 0.35. |
 | `SGLANG_JIT_CACHE_DIR` | `sglang_jit` | SGLang 1.0's own kernels, which it compiles when it first needs them. The webhook does not set it when the container sets `SGLANG_CRASH_ON_JIT_COMPILE` to anything but a false value (`false`, `0`, `no`, `n` or `off`), since the image then has these kernels in the default folder. |
@@ -208,9 +209,10 @@ Pods that start; the controller needs no restart.
 - **To try one in a single workload**, set the variable in its runtime container instead, such as
   `NEWLIB_CACHE_DIR: /var/cache/vllm/newlib`.
 
-Helm refuses an entry that cannot work, such as one that sets `HOME` or takes a folder that vLLM uses.
-When the entry reaches the ConfigMap `localmodelcache-config` another way, Pods start without the kernel
-cache, and a `KernelCacheSkipped` event says what is wrong with it.
+Helm refuses an entry that cannot work, such as one that sets `HOME`, takes a folder that vLLM uses, or
+misspells the name of a built-in cache. When such an entry reaches the ConfigMap `localmodelcache-config`
+another way, it has no effect, and a `KernelCacheWarning` event on each workload says what is wrong with
+it. The other caches keep working.
 
 A library's documentation names its variable, or its source where it calls `getenv`. Some libraries compile
 again when they find their kernels in a copied folder, for example because they compare the times of

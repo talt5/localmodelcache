@@ -67,31 +67,103 @@ func TestChartRuntimeCaches(t *testing.T) {
 	}
 }
 
-// Helm refuses the entries that the controller would refuse, before they reach the cluster: the
-// controller cannot use a ConfigMap with a wrong one, and every Pod would start without its cache.
+// Helm refuses the entries that would have no effect in the cluster, for the same reasons as the
+// webhook, and takes the others.
 func TestChartRefusesWrongRuntimeCaches(t *testing.T) {
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		t.Skip("helm is not installed")
 	}
+	// Helm's own words, from the schema. An empty string is for the reason that the webhook gives.
 	for name, test := range map[string]struct{ entries, want string }{
-		"a wrong field":         {`{"newlib": {"folderenv": "NEWLIB_CACHE_DIR"}}`, "folderenv"},
-		"no variable":           {`{"newlib": {}}`, "newlib"},
-		"a refused variable":    {`{"newlib": {"folderEnv": "HOME"}}`, "folderEnv"},
-		"a refused other one":   {`{"newlib": {"folderEnv": "A", "env": {"HOME": "/tmp"}}}`, "HOME"},
-		"a folder of vLLM":      {`{"torch_compile_cache": {"folderEnv": "A"}}`, "torch_compile_cache"},
-		"a model's folder":      {`{"models--qwen": {"folderEnv": "A"}}`, "models--qwen"},
-		"a path":                {`{"a/b": {"folderEnv": "A"}}`, "a/b"},
+		"no variable":                   {`{"newlib": {}}`, "newlib"},
+		"on, without a variable":        {`{"newlib": {"enabled": true}}`, ""},
+		"a misspelled name, off":        {`{"sglang_jti": {"enabled": false}}`, ""},
+		"other variables only":          {`{"newlib": {"env": {"A": "1"}}}`, "newlib"},
+		"a variable for a built-in one": {`{"sglang": {"enabled": true, "env": {"A": "1"}}}`, ""},
+		"a refused variable":            {`{"newlib": {"folderEnv": "HOME"}}`, "folderEnv"},
+		"a refused other one":           {`{"newlib": {"folderEnv": "A", "env": {"HOME": "/tmp"}}}`, "HOME"},
+		"not a variable":                {`{"newlib": {"folderEnv": "NEWLIB-DIR"}}`, "folderEnv"},
+		"the folder variable twice":     {`{"newlib": {"folderEnv": "A", "env": {"A": "/tmp"}}}`, ""},
+		"a variable of two entries":     {`{"a": {"folderEnv": "A"}, "b": {"folderEnv": "A"}}`, ""},
+		"another variable of two":       {`{"a": {"folderEnv": "A", "env": {"ON": "1"}}, "b": {"folderEnv": "B", "env": {"ON": "1"}}}`, ""},
+		"a variable set and pointed":    {`{"a": {"folderEnv": "A"}, "b": {"folderEnv": "B", "env": {"A": "1"}}}`, ""},
+		"a variable pointed and set":    {`{"a": {"folderEnv": "A", "env": {"B": "1"}}, "b": {"folderEnv": "B"}}`, ""},
+		"next to a good one":            {`{"a": {"folderEnv": "A"}, "sglang": {"enabled": false}, "z": {"enabled": true}}`, ""},
+		"a folder of vLLM":              {`{"torch_compile_cache": {"folderEnv": "A"}}`, "torch_compile_cache"},
+		"a model's folder":              {`{"models--qwen": {"folderEnv": "A"}}`, "models--qwen"},
+		"a folder of unfinished files":  {`{"newlib.tmp": {"folderEnv": "A"}}`, "newlib.tmp"},
+		"a path":                        {`{"a/b": {"folderEnv": "A"}}`, "a/b"},
+		"a hidden folder":               {`{".newlib": {"folderEnv": "A"}}`, ".newlib"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, problems := resolveRuntimeCaches(t, test.entries)
+			require.Len(t, problems, 1, "the webhook takes %s", test.entries)
+			entry, reason, _ := strings.Cut(problems[0], " has no effect: ")
+			output, err := templateRuntimeCaches(t, helm, test.entries)
+			require.Error(t, err, "helm took %s", test.entries)
+			if test.want == "" {
+				test.want = "localmodelcache." + entry + ": " + reason
+			}
+			require.Contains(t, output, test.want)
+		})
+	}
+	for name, test := range map[string]struct{ entries, want string }{
+		"a wrong field":         {`{"newlib": {"folderEnv": "A", "folder": "newlib"}}`, "folder"},
 		"a number for a string": {`{"newlib": {"folderEnv": "A", "env": {"B": 1}}}`, "string"},
+		"a string for a switch": {`{"sglang": {"enabled": "false"}}`, "enabled"},
 		"a list":                {`[{"folderEnv": "A"}]`, "runtimeCaches"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			command := exec.CommandContext(t.Context(), helm, "template", "localmodelcache", "../../charts/localmodelcache", "--set-json", runtimeCachesValue+"="+test.entries) // #nosec G204 -- fixed arguments
-			output, err := command.CombinedOutput()
+			output, err := templateRuntimeCaches(t, helm, test.entries)
 			require.Error(t, err, "helm took %s", test.entries)
-			require.Contains(t, string(output), test.want)
+			require.Contains(t, output, test.want)
 		})
 	}
+	for name, entries := range map[string]string{
+		"new ones":                           `{"a": {"folderEnv": "A", "env": {"ON": "1"}}, "b": {"enabled": true, "folderEnv": "B"}}`,
+		"a built-in one on":                  `{"sglang": {"enabled": true}}`,
+		"a built-in one off, with the rest":  `{"sglang": {"enabled": false, "env": {"A": "1"}}}`,
+		"a built-in one in another folder":   `{"mine": {"folderEnv": "SGLANG_CACHE_DIR"}}`,
+		"a built-in one with a variable":     `{"sglang": {"folderEnv": "SGLANG_CACHE_DIR", "env": {"A": "1"}}}`,
+		"a built-in one off by its variable": `{"mine": {"enabled": false, "folderEnv": "SGLANG_CACHE_DIR"}}`,
+		"one off with another's variable":    `{"a": {"enabled": false, "folderEnv": "A"}, "b": {"folderEnv": "A"}, "c": {"enabled": false, "folderEnv": "A"}}`,
+		"one taken away":                     `{"a": null, "b": {"folderEnv": "A"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, problems := resolveRuntimeCaches(t, entries)
+			require.Empty(t, problems)
+			output, err := templateRuntimeCaches(t, helm, entries)
+			require.NoError(t, err, output)
+		})
+	}
+}
+
+func templateRuntimeCaches(t *testing.T, helm, entries string) (string, error) {
+	t.Helper()
+	command := exec.CommandContext(t.Context(), helm, "template", "localmodelcache", "../../charts/localmodelcache", "--set-json", runtimeCachesValue+"="+entries) // #nosec G204 -- fixed arguments
+	output, err := command.CombinedOutput()
+	return string(output), err
+}
+
+func resolveRuntimeCaches(t *testing.T, entries string) ([]kernelcache.CacheFolder, []string) {
+	t.Helper()
+	configured := map[string]*kernelcache.RuntimeCache{}
+	require.NoError(t, json.Unmarshal([]byte(entries), &configured))
+	return kernelcache.ResolveCacheFolders(configured)
+}
+
+// The chart tells a misspelled name from a built-in cache.
+func TestChartKnowsTheBuiltInCaches(t *testing.T) {
+	helpers, err := os.ReadFile("../../charts/localmodelcache/templates/_helpers.tpl")
+	require.NoError(t, err)
+	list := "{{- $builtIn := list"
+	var listSb161 strings.Builder
+	for _, cache := range kernelcache.BuiltInCacheFolders() {
+		listSb161.WriteString(" " + strconv.Quote(cache.Folder))
+	}
+	list += listSb161.String()
+	require.Contains(t, string(helpers), list+" -}}", "bring the list of localmodelcache.runtimeCaches up to date")
 }
 
 // Each release brings the built-in caches up to date with vLLM and SGLang: see docs/development.md.

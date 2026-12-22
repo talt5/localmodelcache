@@ -112,7 +112,7 @@ data:
 {{ end }}
       },
       "captureSizeLimit": {{ .Values.localmodelcache.kernelcache.captureSizeLimit | toJson }},
-      "runtimeCaches": {{ .Values.localmodelcache.kernelcache.runtimeCaches | default dict | toJson }},
+      "runtimeCaches": {{ include "localmodelcache.runtimeCaches" . }},
       "abandonedCapturePolicy": "{{ .Values.localmodelcache.kernelcache.abandonedCapturePolicy }}",
       "jobTTLSecondsAfterFinished": {{ .Values.localmodelcache.kernelcache.jobTTLSecondsAfterFinished | toJson }},
       "reconcileIntervalSeconds": {{ .Values.localmodelcache.kernelcache.reconcileIntervalSeconds | toJson }}

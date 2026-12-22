@@ -284,7 +284,7 @@ func TestPodMutatorWarnsThatItsVariablesWinOverEnvFrom(t *testing.T) {
 		"envFrom": {
 			envFrom: envFrom,
 			warning: `kernel cache: container "vllm" takes variables from envFrom, which the webhook cannot read; ` +
-				`its CUDA_CACHE_PATH, TRITON_CACHE_DIR, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR, ` +
+				`its CUDA_CACHE_PATH, TRITON_CACHE_DIR, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR, TRTLLM_DG_CACHE_DIR, ` +
 				`B12X_COMPILE_CACHE_DIR, QUACK_CACHE_DIR, MINFER_FMHA_CACHE_DIR, MM_SPARSE_ATTN_AOT_CACHE, SGLANG_JIT_CACHE_DIR, SGLANG_CACHE_DIR ` +
 				`under env win over the same variables there: set them, and SGLANG_CRASH_ON_JIT_COMPILE and SGLANG_USE_SGL_FA3_KERNEL, under env to choose their values`,
 		},
@@ -292,7 +292,7 @@ func TestPodMutatorWarnsThatItsVariablesWinOverEnvFrom(t *testing.T) {
 			envFrom: envFrom,
 			env:     []corev1.EnvVar{fa3Off},
 			warning: `kernel cache: container "vllm" takes variables from envFrom, which the webhook cannot read; ` +
-				`its CUDA_CACHE_PATH, TRITON_CACHE_DIR, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR, ` +
+				`its CUDA_CACHE_PATH, TRITON_CACHE_DIR, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR, TRTLLM_DG_CACHE_DIR, ` +
 				`B12X_COMPILE_CACHE_DIR, QUACK_CACHE_DIR, MINFER_FMHA_CACHE_DIR, MM_SPARSE_ATTN_AOT_CACHE, SGLANG_JIT_CACHE_DIR ` +
 				`under env win over the same variables there: set them, and SGLANG_CRASH_ON_JIT_COMPILE, under env to choose their values`,
 		},
@@ -515,13 +515,14 @@ func TestWarningsOfDeploymentPodsAreEventsOnIt(t *testing.T) {
 func TestPodMutatorPointsTheAddedCachesIntoTheCachePath(t *testing.T) {
 	const settings = `{"enabled": true, "artifactSecurity": {"mode": "none"}, "registry": {"endpoint": "registry.example"}, "runtimeCaches": %s}`
 	entry := map[string]*kernelcacheutil.RuntimeCache{"newlib": {FolderEnv: "NEWLIB_CACHE_DIR", Env: map[string]string{"NEWLIB_CACHE": "1"}}}
-	withEntry, err := kernelcacheutil.ResolveCacheFolders(entry)
-	require.NoError(t, err)
+	withEntry, problems := kernelcacheutil.ResolveCacheFolders(entry)
+	require.Empty(t, problems)
 	for name, test := range map[string]struct {
 		configured string
 		captured   []kernelcacheutil.CacheFolder
 		mounts     bool
 		added      bool
+		warnings   []string
 	}{
 		"captured with the entry": {
 			configured: `{"newlib": {"folderEnv": "NEWLIB_CACHE_DIR", "env": {"NEWLIB_CACHE": "1"}}}`,
@@ -532,6 +533,17 @@ func TestPodMutatorPointsTheAddedCachesIntoTheCachePath(t *testing.T) {
 			captured:   kernelcacheutil.BuiltInCacheFolders(), added: true,
 		},
 		"captured before the entry was taken away": {configured: `{}`, captured: withEntry},
+		// A wrong entry costs the Pod neither its cache nor the caches of the other entries.
+		"next to a wrong entry": {
+			configured: `{"home": {"folderEnv": "HOME"}, "newlib": {"folderEnv": "NEWLIB_CACHE_DIR", "env": {"NEWLIB_CACHE": "1"}}}`,
+			captured:   withEntry, mounts: true, added: true,
+			warnings: []string{"kernelcache.runtimeCaches.home has no effect: HOME cannot be set: it hides the models and tokens of Hugging Face from the runtime"},
+		},
+		"a wrong entry for a built-in cache": {
+			configured: `{"triton": {"folderEnv": "HOME"}}`,
+			captured:   kernelcacheutil.BuiltInCacheFolders(), mounts: true,
+			warnings: []string{"kernelcache.runtimeCaches.triton has no effect: HOME cannot be set: it hides the models and tokens of Hugging Face from the runtime"},
+		},
 		"no entry": {configured: `{}`, captured: kernelcacheutil.BuiltInCacheFolders(), mounts: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -554,7 +566,10 @@ func TestPodMutatorPointsTheAddedCachesIntoTheCachePath(t *testing.T) {
 			require.NoError(t, mutator.Client.Create(t.Context(), &node))
 			request := podCreateRequest(t, fixture.pod)
 
-			pod := patchedPod(t, request, mutator.Handle(t.Context(), request))
+			response := mutator.Handle(t.Context(), request)
+			require.Equal(t, test.warnings, response.Warnings)
+			response.Warnings = nil
+			pod := patchedPod(t, request, response)
 
 			variables := map[string]string{}
 			for _, variable := range pod.Spec.Containers[0].Env {
@@ -574,19 +589,27 @@ func TestPodMutatorPointsTheAddedCachesIntoTheCachePath(t *testing.T) {
 	}
 }
 
-// A wrong entry in the ConfigMap never holds up a Pod, and says what is wrong with it.
-func TestPodMutatorSaysWhichAddedCacheIsWrong(t *testing.T) {
+// A wrong entry reaches the ConfigMap when Helm did not write it. An event on the workload says what is
+// wrong with it, and with each other one.
+func TestPodMutatorSaysWhichAddedCachesAreWrong(t *testing.T) {
 	fixture := newPodMutatorFixture()
-	mutator := fixture.mutator(t, `{"enabled": true, "runtimeCaches": {"home": {"folderEnv": "HOME"}}}`)
+	mutator := fixture.mutator(t, `{"enabled": true, "runtimeCaches": {"sglang_jti": {"enabled": false}, "home": {"folderEnv": "HOME"}}}`)
 	recorder := &eventRecorder{}
 	mutator.Recorder = recorder
 	response := mutator.Handle(t.Context(), podCreateRequest(t, fixture.pod))
 	require.True(t, response.Allowed, response.Result)
-	require.False(t, patchesSpec(response))
-	warning := "kernel cache skipped: kernelcache.runtimeCaches.home: HOME cannot be set: it hides the models and tokens of Hugging Face from the runtime"
-	require.Equal(t, []string{warning}, response.Warnings)
-	require.Len(t, recorder.events, 1)
-	require.Contains(t, recorder.events[0], "Deployment")
-	require.Contains(t, recorder.events[0], "KernelCacheSkipped")
-	require.Contains(t, recorder.events[0], warning)
+	warnings := []string{
+		"kernelcache.runtimeCaches.home has no effect: HOME cannot be set: it hides the models and tokens of Hugging Face from the runtime",
+		"kernelcache.runtimeCaches.sglang_jti has no effect: there is no built-in cache of this name, so folderEnv must name the variable that places the cache",
+	}
+	require.Equal(t, warnings, response.Warnings[:2])
+	var events []string
+	for _, event := range recorder.events {
+		if strings.Contains(event, "Warning KernelCacheWarning ") {
+			events = append(events, event)
+		}
+	}
+	require.Len(t, events, 1)
+	require.Contains(t, events[0], "Deployment")
+	require.Contains(t, events[0], strings.Join(warnings, "; "))
 }

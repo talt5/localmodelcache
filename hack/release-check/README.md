@@ -34,9 +34,9 @@ The workflow `.github/workflows/runtime-release-test.yml` runs it daily and on d
 Each release of LocalModelCache adds the kernel caches that new versions of vLLM and SGLang brought in to
 the built-in ones, `runtimeCacheFolders` in `pkg/kernelcache/container.go`. The workflow
 `.github/workflows/runtime-caches.yml` finds them. It installs the newest stable release of each runtime
-and runs `runtime-caches.py`, which looks in the Python files and shared libraries of all its packages for
-variables that can place a cache. It fails while one is neither built in nor in `runtime-caches.json`, and
-prints the lines that name it.
+and runs `runtime-caches.py`, which looks in the Python and C++ sources and the shared libraries of all its
+packages for variables that can place a cache. It fails while one is neither built in nor in
+`runtime-caches.json`, and prints the lines that name it.
 
 It runs on each pull request that sets the version of a release (`deps.env`), weekly, and by hand. Locally:
 
@@ -52,8 +52,9 @@ It cannot tell whether a cache holds kernels, so whoever prepares the release de
 2. Try it, which needs no GPU when the library can compile for a named one: compile once, copy the folder
    as the kernel cache does (read-only, without `*.lock` files, with new file times), and load it as
    another user. The second start must be fast and write no new kernels.
-3. When it works, add a line to `runtimeCacheFolders`, the library's prefix to `runtimeEnvPrefixes` in
-   `pkg/kernelcache/identity/runtime.go`, and a row to the table in
+3. When it works, add a line to `runtimeCacheFolders`, its folder to the list in
+   `localmodelcache.runtimeCaches` (`charts/localmodelcache/templates/_helpers.tpl`), the library's prefix
+   to `runtimeEnvPrefixes` in `pkg/kernelcache/identity/runtime.go`, and a row to the table in
    [Settings of the runtime](../../docs/kernel-cache.md#settings-of-the-runtime). Each workload then
    captures once more after the upgrade, so say so in `docs/upgrade.md`.
 4. Otherwise add its variable to `leftAlone` in `runtime-caches.json`, with the reason.

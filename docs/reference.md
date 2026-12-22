@@ -82,7 +82,7 @@ The events of the kernel cache:
 | `KernelCache` | `ImageRetained` | Normal | The `KernelCache` was deleted, and its image stays, because another `KernelCache` uses it, or a capture that has no `KernelCache` yet. The message names it. |
 | `KernelCache` | `ImageDeletionFailed` | Warning | The `KernelCache` was deleted, and its image is still in the registry. The message says why. See [Troubleshooting](troubleshooting.md#a-kernelcache-stays-terminating-or-its-image-stays-in-the-registry). |
 | Deployment or LeaderWorkerSet | `KernelCacheSkipped` | Warning | A Pod starts without a kernel cache, or does not capture one. The message says why. |
-| Deployment or LeaderWorkerSet | `KernelCacheWarning` | Warning | The Pod gets its kernel cache, but a setting of its container can keep it from fitting: a model ID in offline mode without a commit, or variables from `envFrom` that the webhook overrides. |
+| Deployment or LeaderWorkerSet | `KernelCacheWarning` | Warning | The Pod gets its kernel cache, but a setting of its container can keep it from fitting: a model ID in offline mode without a commit, or variables from `envFrom` that the webhook overrides. Or an entry of `kernelcache.runtimeCaches` has no effect. |
 | `KernelCacheCapture` | `InvalidRequestedNodeGroup`, `ProducerNodePending`, `AmbiguousNodeGroup`, `NoMatchingNodeGroup`, `InvalidDefaultNodeGroup` | Warning | The capture cannot tell which `KernelCacheNodeGroup` its cache belongs to. |
 | `KernelCacheCapture` | `CaptureNotUsed` | Warning | The capture was not created by the controller for its revision, so no Pod captures into it. |
 | `KernelCacheCapture` | `KernelCacheDeleted` | Normal | Its `KernelCache` was deleted, and the controller does not create it again. |

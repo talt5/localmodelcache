@@ -142,11 +142,14 @@ var runtimeCacheFolders = []CacheFolder{
 	{Env: "CUTE_DSL_CACHE_DIR", Folder: "cutedsl"},
 	// cuTile's kernels, which some of FlashInfer's are, ~/.cache/cutile-python by default.
 	{Env: "CUDA_TILE_CACHE_DIR", Folder: "cutile"},
+	// The DeepGEMM kernels that FlashInfer compiles with nvcc for FP8 models on Hopper GPUs,
+	// ~/.tensorrt_llm by default. vLLM's and SGLang's own DeepGEMM have caches of their own.
+	{Env: "TRTLLM_DG_CACHE_DIR", Folder: "trtllm_dg"},
 	// The kernels of b12x, a part of FlashInfer that vLLM 0.35 uses for attention and quantized models on
-	// Blackwell GPUs, ~/.cache/b12x/compile by default.
+	// RTX PRO GPUs, ~/.cache/b12x/compile by default.
 	{Env: "B12X_COMPILE_CACHE_DIR", Folder: "b12x"},
-	// The kernels of QuACK's own functions, under /tmp by default. SGLang multiplies with them on
-	// Blackwell GPUs.
+	// The kernels of QuACK's own functions, under /tmp by default. SGLang can multiply with them on RTX
+	// PRO GPUs.
 	{Env: "QUACK_CACHE_DIR", Folder: "quack"},
 	// The kernels of MiniMax M3's sparse attention in vLLM, ~/.cache/minfer by default: those that nvcc
 	// compiles, and those of CuTeDSL.
