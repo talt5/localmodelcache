@@ -25,6 +25,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 
@@ -36,6 +37,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/constants"
 	"github.com/talt5/localmodelcache/pkg/credentials"
 	pkgtypes "github.com/talt5/localmodelcache/pkg/types"
 	"github.com/talt5/localmodelcache/pkg/utils"
@@ -66,7 +68,7 @@ type Download struct {
 	// URI is the source URI with the target prefix in place of the matched prefix, and OCI
 	// URIs in the oci:// form.
 	URI string
-	// Env is applied last, with ApplyEnv.
+	// Env is applied last, by ApplySettings.
 	Env []corev1.EnvVar
 	// ServiceAccountName gives the credentials when the cache names none.
 	ServiceAccountName string
@@ -118,6 +120,23 @@ func ApplyEnv(container *corev1.Container, env []corev1.EnvVar) {
 	}
 	kept = append(kept, env...)
 	container.Env = kept
+}
+
+// ApplySettings gives a download container the settings that say how it may reach its source. The
+// variables of the URI format come last, since they win.
+func ApplySettings(config *pkgtypes.StorageInitializerConfig, download *Download, container *corev1.Container, volumes *[]corev1.Volume) {
+	if config != nil {
+		if _, _, isOci := utils.ParseOciScheme(download.URI); isOci && config.OciInsecureRegistry {
+			credentials.SetOciInsecureRegistryEnv(container)
+		}
+		if len(config.AllowedPrivateHosts) > 0 {
+			ApplyEnv(container, []corev1.EnvVar{{
+				Name: constants.AllowedPrivateHostsEnvVarKey, Value: strings.Join(config.AllowedPrivateHosts, ","),
+			}})
+		}
+	}
+	credentials.MountCaBundle(config, container, volumes)
+	ApplyEnv(container, download.Env)
 }
 
 // ContainerFromConfig returns the fallback download container built from the
@@ -219,9 +238,10 @@ func storageContainerSpec(sc *v1alpha1.ClusterStorageContainer, format *v1alpha1
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// InjectCredentials injects storage credentials into the download container. Storage-spec
-// credentials take precedence over service-account credentials. Secrets are resolved in the
-// given namespace (the cache/Job namespace). It is a no-op when cb is nil.
+// InjectCredentials injects storage credentials into the download container, which has its arguments.
+// Storage-spec credentials take precedence over service-account credentials, and the parameters of
+// the storage spec apply to both. Secrets are resolved in the given namespace (the cache/Job
+// namespace). It is a no-op when cb is nil.
 func InjectCredentials(
 	ctx context.Context,
 	cb *credentials.CredentialBuilder,
@@ -237,18 +257,23 @@ func InjectCredentials(
 		return nil
 	}
 
-	if storage != nil && storage.StorageKey != nil {
-		var params map[string]string
-		if storage.Parameters != nil {
-			params = *storage.Parameters
-		}
-		log.Info("Injecting storage spec credentials", "storageKey", *storage.StorageKey)
-		return cb.CreateStorageSpecSecretEnvs(ctx, namespace, nil, *storage.StorageKey, params, container)
+	var params map[string]string
+	if storage != nil && storage.Parameters != nil {
+		params = maps.Clone(*storage.Parameters)
 	}
+	if storage != nil && storage.StorageKey != nil {
+		log.Info("Injecting storage spec credentials", "storageKey", *storage.StorageKey)
+		return cb.CreateStorageSpecSecretEnvs(ctx, namespace, *storage.StorageKey, params, container)
+	}
+	if len(params) > 0 && params["type"] == "" {
+		// The download reads the parameters by type, which the Secret of a storage key can give.
+		params["type"], _, _ = strings.Cut(container.Args[0], "://")
+	}
+	credentials.SetStorageParameters(container, params)
 
 	if serviceAccountName == "" {
 		serviceAccountName = "default"
 	}
 	log.Info("Injecting service account credentials", "serviceAccountName", serviceAccountName)
-	return cb.CreateSecretVolumeAndEnv(ctx, namespace, nil, serviceAccountName, container, volumes)
+	return cb.CreateSecretVolumeAndEnv(ctx, namespace, serviceAccountName, container, volumes)
 }

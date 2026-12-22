@@ -103,7 +103,7 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: precommit-go-${{ runner.os }}-${{ steps.key.outputs.image }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum', 'qpext/go.mod', 'qpext/go.sum', 'kernelcache/mcv/go.mod', 'kernelcache/mcv/go.sum') }}-${{ steps.key.outputs.tools }}
+          key: precommit-go-${{ runner.os }}-${{ steps.key.outputs.image }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum', 'kernelcache/mcv/go.mod', 'kernelcache/mcv/go.sum') }}-${{ steps.key.outputs.tools }}
           # Runs that don't save fall back to the newest master entry when the
           # dependency set differs. Master builds each entry from scratch, so
           # modules dropped from go.sum don't pile up in it.

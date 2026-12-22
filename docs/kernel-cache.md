@@ -515,8 +515,8 @@ A cache outlives its Deployment or LeaderWorkerSet, so that the next one with th
 model starts fast. To remove one, delete its `KernelCache`. The controller then deletes its image and signature
 from the registry. On OpenShift it deletes their tags from the image stream instead, and the
 cluster's image pruner frees the space. It keeps the image of a `KernelCache` that you created
-yourself, an image that another `KernelCache` uses, and an image outside `registry.endpoint`. Set
-`registry.imagePolicy: retain` to keep every image.
+yourself, an image that another `KernelCache` or an unfinished capture uses, and an image outside
+`registry.endpoint`. Set `registry.imagePolicy: retain` to keep every image.
 
 The registry must let the controller delete. Distribution (`registry:2`) does so only with
 `REGISTRY_STORAGE_DELETE_ENABLED=true`, and with `auth.type: none` the registry must allow it without

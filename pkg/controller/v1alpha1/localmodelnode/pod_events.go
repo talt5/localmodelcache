@@ -19,21 +19,18 @@ package localmodelnode
 import (
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	lmcutils "github.com/talt5/localmodelcache/pkg/utils"
 )
 
 // ModelDownloadErrorReason is the reason of the Warning event on a Pod that waits for a model whose
 // download to its node failed.
 const ModelDownloadErrorReason = "ModelDownloadError"
-
-// maxEventNote is the longest note that the API server takes for an event.
-const maxEventNote = 1024
 
 // podFolder is a model folder that a Pod waits for.
 type podFolder struct {
@@ -88,19 +85,5 @@ func waitingNote(models []v1alpha1.LocalModelInfo, node string, failure download
 	if len(names) > 1 {
 		subject = "models " + strings.Join(names, ", ")
 	}
-	note := fmt.Sprintf("Waits for the %s (%s), whose download to node %s failed: %s.", subject, models[0].SourceModelUri, node, failure.cause)
-	return truncateNote(note, maxEventNote)
-}
-
-// truncateNote shortens a note to at most limit bytes, without cutting a character in two.
-func truncateNote(note string, limit int) string {
-	if len(note) <= limit {
-		return note
-	}
-	const ellipsis = "..."
-	cut := limit - len(ellipsis)
-	for cut > 0 && !utf8.RuneStart(note[cut]) {
-		cut--
-	}
-	return note[:cut] + ellipsis
+	return lmcutils.EventNote(fmt.Sprintf("Waits for the %s (%s), whose download to node %s failed: %s.", subject, models[0].SourceModelUri, node, failure.cause))
 }

@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 const (
@@ -37,8 +38,6 @@ const (
 	// reasonKernelCacheWarning is the reason of the events that repeat its other warnings.
 	reasonKernelCacheWarning = "KernelCacheWarning"
 	actionAdmitPod           = "AdmitPod"
-	// maxEventNoteLength is the longest note of an event that the API server takes.
-	maxEventNoteLength = 1024
 )
 
 // recordWarnings records the warnings that the webhook gives a Pod of a Deployment or a
@@ -93,11 +92,8 @@ func (m *PodMutator) recordWarnings(req admission.Request, admitted admittedPod,
 	}
 	for _, reason := range []string{reasonKernelCacheSkipped, reasonKernelCacheWarning} {
 		if len(notes[reason]) > 0 {
-			note := pod + ": " + strings.Join(notes[reason], "; ")
-			if len(note) > maxEventNoteLength {
-				note = strings.ToValidUTF8(note[:maxEventNoteLength-len("...")], "") + "..."
-			}
-			m.Recorder.Eventf(regarding, related, corev1.EventTypeWarning, reason, actionAdmitPod, "%s", note)
+			m.Recorder.Eventf(regarding, related, corev1.EventTypeWarning, reason, actionAdmitPod, "%s",
+				utils.EventNote(pod+": "+strings.Join(notes[reason], "; ")))
 		}
 	}
 }

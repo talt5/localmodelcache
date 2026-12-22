@@ -32,6 +32,11 @@ serve it with `kiwix-serve --port 8080 localmodelcache-docs-@VERSION@.zim`. Kiwi
 3. For a shared-PVC cache (`pvcRef`), create the same objects in the cache's namespace. If the
    ConfigMap is missing, the download Pod waits in `ContainerCreating`.
 
+## Internal git repositories and archives
+
+Models from `https://` URIs download from internal hosts only when you list these in
+`localmodelcache.storage.allowedPrivateHosts` in values.yaml. The CA is that of step 2 above.
+
 The images keep their own licences: LocalModelCache and cert-manager (Apache-2.0), Red Hat UBI
 (Red Hat UBI EULA) and, in localmodelcache-mcv:@VERSION@-cuda, NVIDIA CUDA (NVIDIA Deep Learning
 Container License).

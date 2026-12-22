@@ -40,6 +40,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	controllerutils "github.com/talt5/localmodelcache/pkg/controller/v1alpha1/utils"
 	"github.com/talt5/localmodelcache/pkg/localmodelcache"
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 // NodeModelsReconciler writes the spec of each LocalModelNode: the models its node must hold.
@@ -280,7 +281,7 @@ func (c *NodeModelsReconciler) record(node *corev1.Node, caches []client.Object,
 		return
 	}
 	for _, cache := range caches {
-		c.Recorder.Eventf(cache, node, eventType, reason, action, "%s", note)
+		c.Recorder.Eventf(cache, node, eventType, reason, action, "%s", utils.EventNote(note))
 	}
 }
 

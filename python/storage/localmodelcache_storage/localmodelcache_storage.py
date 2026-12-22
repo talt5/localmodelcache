@@ -14,6 +14,7 @@
 
 import asyncio
 import base64
+import contextlib
 import fnmatch
 from functools import lru_cache, partial
 import glob
@@ -88,19 +89,52 @@ _MS_PREFIX = "modelscope://"
 _OCI_PREFIX = "oci://"
 _GIT_RE = r"^https://.+\.git/?$"
 _SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
+# The metadata services of AWS, Google Cloud and Alibaba Cloud that have no link-local address.
+_METADATA_ADDRESSES = {
+    ipaddress.ip_address("fd00:ec2::254"),
+    ipaddress.ip_address("fd20:ce::254"),
+    ipaddress.ip_address("100.100.100.200"),
+}
 _SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "proxy-authorization"}
+
+# Hosts that the administrator allows although they have a private address, separated by commas:
+# a name, "*.example.com" for every name below a domain, or "*" for every host. The Go side sets
+# it from storageInitializer.allowedPrivateHosts.
+_ALLOWED_PRIVATE_HOSTS_ENV = "LOCALMODELCACHE_ALLOWED_PRIVATE_HOSTS"
+
+
+def _is_allowed_private_host(host: str) -> bool:
+    for entry in os.environ.get(_ALLOWED_PRIVATE_HOSTS_ENV, "").split(","):
+        if entry.strip() == "*":
+            return True
+        allowed = entry.strip().rstrip(".").lower()
+        if allowed == host:
+            return True
+        if allowed.startswith("*.") and host.endswith(allowed[1:]):
+            return True
+    return False
 
 
 def _resolve_http_storage_uri(uri: str) -> tuple[str, ...]:
-    """Reject HTTP(S) model locations which target non-public networks."""
+    """Reject HTTP(S) model locations which target non-public networks.
+
+    The administrator can allow hosts with a private address, but not the addresses
+    of the node itself and of the metadata services of clouds.
+    """
     parsed = urlparse(uri)
     if parsed.scheme.lower() not in ("http", "https"):
         return ()
-    host = parsed.hostname
-    normalized_host = (host or "").rstrip(".").lower()
-    if (
-        not normalized_host
-        or normalized_host
+    blocked = f"HTTP storage URI targets a blocked host or IP: {uri}"
+    private = (
+        f"{blocked}. If it is a trusted private host, the administrator can add it to "
+        "the setting storageInitializer.allowedPrivateHosts"
+    )
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not host:
+        raise RuntimeError(blocked)
+    private_allowed = _is_allowed_private_host(host)
+    if not private_allowed and (
+        host
         in {
             "localhost",
             "metadata",
@@ -112,34 +146,37 @@ def _resolve_http_storage_uri(uri: str) -> tuple[str, ...]:
             "host.docker.internal",
             "host.containers.internal",
         }
-        or normalized_host.endswith(
-            (".localhost", ".svc", ".cluster.local", ".internal")
-        )
+        or host.endswith((".localhost", ".svc", ".cluster.local", ".internal"))
     ):
-        raise RuntimeError(f"HTTP storage URI targets a blocked host or IP: {uri}")
+        raise RuntimeError(private)
     try:
-        addresses = {ipaddress.ip_address(normalized_host)}
+        addresses = {ipaddress.ip_address(host)}
     except ValueError:
         try:
             addresses = {
                 ipaddress.ip_address(result[4][0])
-                for result in socket.getaddrinfo(normalized_host, parsed.port or 443)
+                for result in socket.getaddrinfo(host, parsed.port or 443)
             }
         except socket.gaierror as error:
             raise RuntimeError(
                 f"Unable to safely resolve HTTP storage URI host: {uri}"
             ) from error
 
-    if any(
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_multicast
-        or address.is_unspecified
-        or address in _SHARED_ADDRESS_SPACE
-        for address in addresses
-    ):
-        raise RuntimeError(f"HTTP storage URI targets a blocked host or IP: {uri}")
+    for address in addresses:
+        # An IPv4 address in an IPv6 one reaches the same host.
+        target = getattr(address, "ipv4_mapped", None) or address
+        if (
+            target.is_loopback
+            or target.is_link_local
+            or target.is_multicast
+            or target.is_unspecified
+            or target in _METADATA_ADDRESSES
+        ):
+            raise RuntimeError(blocked)
+        if not private_allowed and (
+            target.is_private or target in _SHARED_ADDRESS_SPACE
+        ):
+            raise RuntimeError(private)
     return tuple(str(address) for address in addresses)
 
 
@@ -1335,7 +1372,9 @@ class Storage(object):
 
         config = Storage._load_hdfs_configuration()
 
-        logger.info("Using the following hdfs config: %s", config)
+        # The headers can hold a token.
+        shown = {name: value for name, value in config.items() if name != "HEADERS"}
+        logger.info("Using the following hdfs config: %s", shown)
 
         # Remove hdfs:// or webhdfs:// from the uri to get just the path
         # e.g. hdfs://user/me/model -> user/me/model
@@ -1589,31 +1628,26 @@ class Storage(object):
             share_client = share_service_client.get_share_client(share_name)
             file_count = 0
             share_files = []
-            max_depth = 5
-            stack = [(prefix, max_depth)]
-            while stack:
-                curr_prefix, depth = stack.pop()
-                if depth < 0:
-                    continue
+            directories = [prefix]
+            while directories:
+                directory = directories.pop()
                 for item in share_client.list_directories_and_files(
-                    directory_name=curr_prefix
+                    directory_name=directory
                 ):
+                    path = f"{directory}/{item.name}".lstrip("/")
                     if item.is_directory:
-                        stack.append(
-                            ("/".join([curr_prefix, item.name]).strip("/"), depth - 1)
-                        )
+                        directories.append(path)
                     else:
-                        share_files.append((curr_prefix, item))
-            for prefix, file_item in share_files:
-                parts = [prefix] if prefix else []
-                parts.append(file_item.name)
-                file_path = "/".join(parts).lstrip("/")
-                if not _should_download(file_path, allow_patterns, ignore_patterns):
+                        share_files.append(path)
+            for file_path in share_files:
+                # Below the model's folder, a file has its path below that of the URI.
+                relative_path = file_path[len(prefix) :].lstrip("/")
+                if not _should_download(relative_path, allow_patterns, ignore_patterns):
                     logger.info("Skipping %s due to file pattern filter", file_path)
                     continue
-                dest_path = os.path.join(out_dir, file_path)
+                dest_path = os.path.join(out_dir, relative_path)
                 Path(os.path.dirname(dest_path)).mkdir(parents=True, exist_ok=True)
-                logger.info("Downloading: %s to %s", file_item.name, dest_path)
+                logger.info("Downloading: %s to %s", file_path, dest_path)
                 file_client = share_client.get_file_client(file_path)
                 with open(dest_path, "wb+") as f:
                     data = file_client.download_file()
@@ -1827,6 +1861,22 @@ class Storage(object):
                         if not rel:
                             continue
                         member.name = rel
+                        if member.islnk():
+                            # A hard link has the path of its target in the image.
+                            target = member.linkname
+                            if not target.startswith(_OCI_MODELS_PREFIX):
+                                raise RuntimeError(
+                                    "OCI image %s: %s is a hard link to %s, which is "
+                                    "not in /models/" % (uri, name, target)
+                                )
+                            member.linkname = target[len(_OCI_MODELS_PREFIX) :]
+                        # Refuses paths and links that leave the folder.
+                        member = tarfile.data_filter(member, out_dir)
+                        if not member.isdir():
+                            # A lower layer or an earlier attempt can have left a file here.
+                            # Writing into it would change every other link to it.
+                            with contextlib.suppress(FileNotFoundError):
+                                os.unlink(os.path.join(out_dir, member.name))
                         tar.extract(member, path=out_dir, filter="data")
                         extracted_any = True
 

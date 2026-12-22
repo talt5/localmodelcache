@@ -82,7 +82,7 @@ func (r *KernelCacheReconciler) reconcileCaptureKernelCache(ctx context.Context,
 		}
 		r.Log.Info("Skipping KernelCache creation", "capture", client.ObjectKeyFromObject(capture), "reason", selectionErr.Reason, "message", selectionErr.Message)
 		if r.Recorder != nil {
-			r.Recorder.Eventf(capture, nil, corev1.EventTypeWarning, selectionErr.Reason, "SelectNodeGroup", selectionErr.Message)
+			r.Recorder.Eventf(capture, nil, corev1.EventTypeWarning, selectionErr.Reason, "SelectNodeGroup", "%s", selectionErr.Message)
 		}
 		return nil
 	}

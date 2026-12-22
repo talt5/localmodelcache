@@ -104,7 +104,7 @@ func NewLocalModelConfig(configMap *corev1.ConfigMap) (*LocalModelConfig, error)
 
 // GetStorageInitializerConfigs parses the storageInitializer key, which configures the
 // container that download and import Jobs run. CPU and memory values must be valid
-// Kubernetes resource quantities, and ociModelMode, when set, must be a known mode.
+// Kubernetes resource quantities.
 func GetStorageInitializerConfigs(configMap *corev1.ConfigMap) (*types.StorageInitializerConfig, error) {
 	storageInitializerConfig := &types.StorageInitializerConfig{}
 	if initializerConfig, ok := configMap.Data[StorageInitializerConfigKeyName]; ok {
@@ -132,15 +132,5 @@ func GetStorageInitializerConfigs(configMap *corev1.ConfigMap) (*types.StorageIn
 		}
 	}
 
-	if storageInitializerConfig.OciModelMode != "" {
-		switch storageInitializerConfig.OciModelMode {
-		case types.OciModelModeModelcar, types.OciModelModeNative, types.OciModelModeFetch:
-		default:
-			return nil, fmt.Errorf("invalid %q.ociModelMode %q: must be one of %q, %q, %q",
-				StorageInitializerConfigKeyName,
-				storageInitializerConfig.OciModelMode,
-				types.OciModelModeModelcar, types.OciModelModeNative, types.OciModelModeFetch)
-		}
-	}
 	return storageInitializerConfig, nil
 }
