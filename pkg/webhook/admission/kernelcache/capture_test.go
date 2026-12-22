@@ -716,7 +716,7 @@ func TestDefaultCachePaths(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			paths, err := defaultCachePaths(&tc.container)
+			paths, err := defaultCachePaths(&corev1.PodSpec{}, &tc.container)
 			require.NoError(t, err)
 			require.Equal(t, []v1alpha1.KernelCachePath{
 				{ContainerName: tc.container.Name, ContainerPath: tc.wantVLLMPath, OCIPath: "io.vllm.cache"},

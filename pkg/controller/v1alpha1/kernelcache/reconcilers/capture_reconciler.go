@@ -951,11 +951,15 @@ func parseRuntimeInfo(result map[string]string) (map[string]string, error) {
 	return info, nil
 }
 
+// captureCachePaths returns the cache paths of the Pod that captured. The spec of a capture that the
+// controller made has those of the first Pod that did, and a later one can have its cache elsewhere,
+// such as after an upgrade.
 func captureCachePaths(capture *v1alpha1.KernelCacheCapture, result map[string]string) ([]v1alpha1.KernelCachePath, error) {
-	if len(capture.Spec.CachePaths) > 0 {
+	value := result[runtimeResultCachePathsKey]
+	generated := capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] == "true"
+	if len(capture.Spec.CachePaths) > 0 && (!generated || value == "") {
 		return append([]v1alpha1.KernelCachePath(nil), capture.Spec.CachePaths...), nil
 	}
-	value := result[runtimeResultCachePathsKey]
 	if value == "" {
 		return nil, errors.New("runtime result cachePaths is required when capture spec cachePaths is empty")
 	}

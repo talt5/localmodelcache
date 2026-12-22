@@ -77,11 +77,11 @@ LeaderWorkerSet: `KernelCacheSkipped` when the Pod starts without its cache or d
 `KernelCacheWarning` for the others. See them in `kubectl describe deployment <name>`, or list them
 with `kubectl get events --field-selector reason=KernelCacheSkipped`.
 
-The cache is the runtime container's `VLLM_CACHE_ROOT`, or `/var/cache/vllm` when it sets none.
-In that case the webhook sets `VLLM_CACHE_ROOT` to `/var/cache/vllm`, so vLLM writes there
-whatever `HOME` the image or the platform gives it. vLLM's own default, `~/.cache/vllm`, does not
-work on OpenShift: images run there with `HOME=/` and often cannot enter `/root`. A Pod whose own
-`VLLM_CACHE_ROOT` differs from the one its cache was captured with gets the cache at its own.
+The cache is the runtime container's `VLLM_CACHE_ROOT`. When it sets none, the webhook sets it: to
+`.cache/vllm` in the [`HOME` that the container sets](#a-cache-in-home), or else to `/var/cache/vllm`.
+The `HOME` that the image or the platform gives does not count: OpenShift runs images with `HOME=/`,
+and they often cannot enter `/root`. A Pod whose own `VLLM_CACHE_ROOT` differs from the one its cache
+was captured with gets the cache at its own.
 
 A cache fits a Pod with the same image, model, options, environment and user, because vLLM keys
 its compiled kernels by all of them. It loads only on the [GPU model](#gpu-models) it was made on, or
@@ -110,6 +110,58 @@ or its `KernelCache` was deleted, the next Pod of the revision that loads no cac
   count, and fails if it does (`hack/release-check/check-vllm-hash.py`).
 - The image must name a version tag or a digest. A Pod with a `latest` or untagged image is not
   captured, because no Pod could tell which image its cache was made with.
+
+## A cache in HOME
+
+When the runtime container sets `HOME` under `env`, the cache path is `.cache/vllm` in it, which is
+vLLM's own default. Only the cache path moves: everything else in `HOME` stays as it is. The cache
+follows `HOME` where the runtime can still write to the rest of `.cache`:
+
+| The runtime container | Cache path |
+| --- | --- |
+| runs as root with `runAsUser: 0` | `$HOME/.cache/vllm` |
+| has an `emptyDir` at `$HOME/.cache`, or at `$HOME` or a parent of it | `$HOME/.cache/vllm` |
+| has another volume inside `$HOME/.cache`, such as a claim at `$HOME/.cache/huggingface` | `$HOME/.cache/vllm` |
+| has none of these | `/var/cache/vllm` |
+
+The reason is that Kubernetes mounts the cache there, and the container runtime makes the folders that a
+mount lacks as root. Where the image has no `$HOME/.cache`, a user other than root could then write
+nothing else to it, and vLLM could not download a model. The webhook cannot see which user the image or
+OpenShift gives the container. So on OpenShift, or for an image with a user of its own, add an
+`emptyDir`:
+
+```yaml
+containers:
+  - name: vllm
+    env:
+      - {name: HOME, value: /home/app}
+    volumeMounts:
+      - {name: home-cache, mountPath: /home/app/.cache}
+volumes:
+  - name: home-cache
+    emptyDir: {}
+```
+
+It hides the files that the image has in that folder, such as a model.
+
+The cache path also stays `/var/cache/vllm` when:
+
+- a variable, the command or a volume of the container uses `/var/cache/vllm` or a folder in it, such
+  as `CUDA_CACHE_PATH: /var/cache/vllm/nv`;
+- `HOME` comes from `valueFrom` or another variable, or the container also sets `XDG_CACHE_HOME`, which
+  vLLM prefers to `HOME`;
+- the volume at `$HOME` or `$HOME/.cache` is not an `emptyDir`, since the folder that the mount needs
+  would stay in it;
+- an init container also mounts the `emptyDir` at `$HOME`, since it may not expect a `.cache` there.
+
+The cache works the same at both paths. A `KernelCacheWarning` event says why it stays where you may look
+for the kernels in `HOME`: when the container has a volume at `$HOME`, at `$HOME/.cache` or in
+`$HOME/.cache/vllm`, and when the webhook cannot read `HOME`.
+
+The webhook does not see a `HOME` that the container sets only through `envFrom`. A cache stays at the
+path that it was captured with, and moves when it is captured again. A Pod that cannot have it there
+gets it at `/var/cache/vllm`. To keep the cache path there with any `HOME`, set
+`VLLM_CACHE_ROOT: /var/cache/vllm`.
 
 ## Settings of the runtime
 
@@ -184,7 +236,7 @@ Some kernels are compiled again at every start, because the library never writes
   Hopper GPUs, vLLM uses neither.
 - Kernels that a runtime keeps outside the cache path, with a path that no variable moves.
 
-The webhook does not move `HOME` or `XDG_CACHE_HOME` to catch every library at once. That would hide the
+The webhook does not change `HOME` or `XDG_CACHE_HOME` to catch every library at once. That would hide the
 models and tokens that the runtime looks for under `~/.cache/huggingface`, and bring downloads into the
 cache.
 
@@ -477,8 +529,9 @@ loads on the GPU or CPU model that it names.
 A Pod that cannot use or capture a cache starts without it, with an admission warning. Reasons
 include:
 
-- a volume of its own at a parent of the cache path, such as `/var/cache`, or a volume other than
-  an `emptyDir` at the cache path itself, such as a PersistentVolumeClaim;
+- a volume of its own at a parent of the cache path, such as `/var/cache`, unless it is an `emptyDir`
+  that holds a [cache in `HOME`](#a-cache-in-home), or a volume other than an `emptyDir` at the cache
+  path itself, such as a PersistentVolumeClaim;
 - an invalid `local.cache.ai/kernelcache-supported` or `local.cache.ai/kernelcache-sidecar-injection`
   value;
 - an image without a version tag or digest, for capture;

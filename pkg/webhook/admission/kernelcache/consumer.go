@@ -230,7 +230,7 @@ func injectKernelCacheMount(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache, 
 			return err
 		}
 		cachePath.OCIPath = ociPath
-		containerPath, err := kernelcacheutil.ResolveConsumerContainerPath(&pod.Spec.Containers[containerIndex], ociPath, cachePath.ContainerPath)
+		containerPath, err := resolveConsumerCachePath(&pod.Spec, &pod.Spec.Containers[containerIndex], cachePath)
 		if err != nil {
 			return err
 		}
@@ -267,6 +267,9 @@ func injectKernelCacheMount(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache, 
 
 	for index, cachePath := range resolvedCachePaths {
 		container := &pod.Spec.Containers[containerIndexes[cachePath.ContainerName]]
+		if err := homeCacheOf(&pod.Spec, container).prepareParent(linker, cachePath.ContainerPath); err != nil {
+			return err
+		}
 		targetMount, err := ensureKernelCacheTargetMount(&pod.Spec, container, cachePath)
 		if err != nil {
 			return err
@@ -379,6 +382,7 @@ func ensureKernelCacheTargetMount(
 	container *corev1.Container,
 	cachePath v1alpha1.KernelCachePath,
 ) (corev1.VolumeMount, error) {
+	home := homeCacheOf(podSpec, container)
 	for _, existing := range container.VolumeMounts {
 		if path.Clean(existing.MountPath) == path.Clean(cachePath.ContainerPath) {
 			if existing.ReadOnly {
@@ -393,7 +397,7 @@ func ensureKernelCacheTargetMount(
 			}
 			return existing, nil
 		}
-		if volumeMountPathsOverlap(cachePath.ContainerPath, existing.MountPath) {
+		if !home.holds(existing, cachePath.ContainerPath) && volumeMountPathsOverlap(cachePath.ContainerPath, existing.MountPath) {
 			return corev1.VolumeMount{}, fmt.Errorf("cache path %q overlaps mount %q", cachePath.ContainerPath, existing.MountPath)
 		}
 	}

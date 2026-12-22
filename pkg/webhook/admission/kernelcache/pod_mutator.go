@@ -171,6 +171,9 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 		if warning := envFromWarning(&asAdmitted.Spec.Containers[admittedIndex], &pod.Spec.Containers[index]); warning != "" {
 			warnings = append(warnings, warning)
 		}
+		if warning := homeWarning(asAdmitted, &pod.Spec.Containers[index]); warning != "" {
+			warnings = append(warnings, warning)
+		}
 	}
 	logger.Info("KernelCache mutation completed", "pod", pod.Name, "namespace", req.Namespace)
 
