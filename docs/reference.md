@@ -13,7 +13,7 @@ kind.
 | `ClusterStorageContainer` | cluster | | | you |
 | `LocalModelNode` | cluster | | | the controller writes its spec, the node agent its status |
 | `KernelCacheNodeGroup` | cluster | `kcng` | | you |
-| `KernelCache` | namespace | `kc` | State, GPU, MountType, Pods-Using | the controller |
+| `KernelCache` | namespace | `kc` | State, GPU, CPU, MountType, Pods-Using, Ignored | the controller |
 | `KernelCacheCapture` | namespace | `kcc` | Phase, GPU, CPU, Worker, Image | the controller |
 | `KernelCacheNode` | cluster | `kcn` | GPU, Ready, Preparing, Error, Pods-Using | the kernel cache agent |
 
@@ -78,6 +78,11 @@ The events of the kernel cache:
 | --- | --- | --- | --- |
 | `KernelCache` | `RuntimeImagePrefetchFailed` | Warning | The runtime image could not be pulled onto the nodes ahead of the Pods. |
 | `KernelCache` and Pod | `KernelCacheIgnored` | Warning | The runtime of the Pod compiled again although it loaded the cache, so the cache does not fit it. The message names the Pod, its node and what was compiled. See [Caches that the runtime ignores](kernel-cache.md#caches-that-the-runtime-ignores). |
+| `KernelCache` | `ImageDeleted` | Normal | The `KernelCache` was deleted, and with it its image and signature in the registry. |
+| `KernelCache` | `ImageRetained` | Normal | The `KernelCache` was deleted, and its image stays, because another `KernelCache` uses it, or a capture that has no `KernelCache` yet. The message names it. |
+| `KernelCache` | `ImageDeletionFailed` | Warning | The `KernelCache` was deleted, and its image is still in the registry. The message says why. See [Troubleshooting](troubleshooting.md#a-kernelcache-stays-terminating-or-its-image-stays-in-the-registry). |
+| Deployment or LeaderWorkerSet | `KernelCacheSkipped` | Warning | A Pod starts without a kernel cache, or does not capture one. The message says why. |
+| Deployment or LeaderWorkerSet | `KernelCacheWarning` | Warning | The Pod gets its kernel cache, but a setting of its container can keep it from fitting: a model ID in offline mode without a commit, or variables from `envFrom` that the webhook overrides. |
 | `KernelCacheCapture` | `InvalidRequestedNodeGroup`, `ProducerNodePending`, `AmbiguousNodeGroup`, `NoMatchingNodeGroup`, `InvalidDefaultNodeGroup` | Warning | The capture cannot tell which `KernelCacheNodeGroup` its cache belongs to. |
 | `KernelCacheCapture` | `CaptureNotUsed` | Warning | The capture was not created by the controller for its revision, so no Pod captures into it. |
 | `KernelCacheCapture` | `KernelCacheDeleted` | Normal | Its `KernelCache` was deleted, and the controller does not create it again. |
@@ -88,7 +93,9 @@ The events of the kernel cache:
 | Pod | `KernelCacheCaptureFailed` | Warning | The capture of the Pod failed. The message says why. |
 | Pod | `KernelCacheNotLoaded` | Normal | The caches that fit the Pod are for other GPU models than its node has. The message names them. |
 | Pod | `KernelCacheNotLoaded` | Warning | The Pod's GPU model is not known, so it loads no cache and captures none. The message says why. See [GPU models](kernel-cache.md#gpu-models). |
+| `KernelCacheNode` | `ConfigError` | Warning | The kernel cache agent cannot read its settings in the `localmodelcache-config` ConfigMap. |
 | `KernelCacheNode` | `ReconcileError` | Warning | The kernel cache agent failed to reconcile the node. |
+| `KernelCacheNode` | `ImageValidationError` | Warning | The agent could not check that the images of the caches are still on the node. |
 
 The node agent records this event on a Pod that has not started and waits for a model whose download
 to its node failed, with the download Job, if there is one, as the related object. A Pod gets it once

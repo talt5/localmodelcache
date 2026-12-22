@@ -174,6 +174,9 @@ func TestAppendVolumeIfNotExists(t *testing.T) {
 }
 
 func TestMergeEnvs(t *testing.T) {
+	fromSecret := func(name string) *corev1.EnvVarSource {
+		return &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: "key"}}
+	}
 	scenarios := map[string]struct {
 		baseEnvs     []corev1.EnvVar
 		overrideEnvs []corev1.EnvVar
@@ -300,6 +303,11 @@ func TestMergeEnvs(t *testing.T) {
 					Value: "value4",
 				},
 			},
+		},
+		"OverridesWithAnotherKindOfValue": {
+			baseEnvs:     []corev1.EnvVar{{Name: "name1", Value: "value1"}, {Name: "name2", ValueFrom: fromSecret("secret1")}, {Name: "name3", ValueFrom: fromSecret("secret1")}},
+			overrideEnvs: []corev1.EnvVar{{Name: "name1", ValueFrom: fromSecret("secret2")}, {Name: "name2", Value: "value2"}, {Name: "name3", ValueFrom: fromSecret("secret2")}},
+			expectedEnvs: []corev1.EnvVar{{Name: "name1", ValueFrom: fromSecret("secret2")}, {Name: "name2", Value: "value2"}, {Name: "name3", ValueFrom: fromSecret("secret2")}},
 		},
 	}
 

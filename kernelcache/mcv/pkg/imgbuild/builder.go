@@ -52,7 +52,7 @@ func New() (ImageBuilder, error) {
 		logging.Infof("Using docker to build the image")
 		return &dockerBuilder{}, nil
 	}
-	return nil, errors.New("unsupported builder: neither buildah nor docker found")
+	return nil, errors.New("neither buildah nor docker is installed: use --builder oci, which pushes the image to its registry")
 }
 
 func NewWithBuilder(builder string) (ImageBuilder, error) {
