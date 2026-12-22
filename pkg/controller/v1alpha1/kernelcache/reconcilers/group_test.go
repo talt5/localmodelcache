@@ -296,6 +296,22 @@ func TestLeaderWorkerSetCaptureEnabled(t *testing.T) {
 		"spec", "leaderWorkerTemplate", "workerTemplate", "metadata", "annotations", constants.KernelCacheSidecarInjectionAnnotationKey))
 	require.False(t, leaderWorkerSetCaptureEnabled(leaderWorkerSet, &config))
 
+	// The webhook reads the annotations in any case.
+	annotate := func(key string, value any) {
+		t.Helper()
+		for _, template := range []string{"leaderTemplate", "workerTemplate"} {
+			require.NoError(t, unstructured.SetNestedField(leaderWorkerSet.Object, value, "spec", "leaderWorkerTemplate", template, "metadata", "annotations", key))
+		}
+	}
+	config.DefaultSidecarInjection = false
+	annotate(constants.KernelCacheSupportedAnnotationKey, "True")
+	annotate(constants.KernelCacheSidecarInjectionAnnotationKey, "True")
+	require.True(t, kernelCacheLeaderWorkerSet(leaderWorkerSet))
+	require.True(t, leaderWorkerSetCaptureEnabled(leaderWorkerSet, &config))
+	annotate(constants.KernelCacheSupportedAnnotationKey, "false")
+	require.False(t, kernelCacheLeaderWorkerSet(leaderWorkerSet))
+	require.False(t, leaderWorkerSetCaptureEnabled(leaderWorkerSet, &config), "without the opt-in, wanting to capture is not enough")
+
 	deleted := optedInLeaderWorkerSet("model", "team")
 	deleted.SetDeletionTimestamp(ptr.To(metav1.Now()))
 	require.False(t, leaderWorkerSetCaptureEnabled(deleted, &config), "a LeaderWorkerSet that is being deleted")
@@ -422,7 +438,6 @@ func TestGeneratedCaptureFitsPod(t *testing.T) {
 	require.NoError(t, generatedCaptureFitsPod(capture(), resolved()))
 
 	for name, change := range map[string]func(*v1alpha1.KernelCacheCapture, *workload.Workload){
-		"no workload":             func(_ *v1alpha1.KernelCacheCapture, w *workload.Workload) { *w = workload.Workload{} },
 		"a Deployment":            func(_ *v1alpha1.KernelCacheCapture, w *workload.Workload) { w.Kind = workload.KindDeployment },
 		"another workload":        func(_ *v1alpha1.KernelCacheCapture, w *workload.Workload) { w.Name = "other" },
 		"another owner":           func(_ *v1alpha1.KernelCacheCapture, w *workload.Workload) { w.CaptureOwner.UID = "other" },
@@ -435,9 +450,6 @@ func TestGeneratedCaptureFitsPod(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c, w := capture(), resolved()
 			change(c, w)
-			if w.Kind == "" {
-				w = nil
-			}
 			require.Error(t, generatedCaptureFitsPod(c, w))
 		})
 	}

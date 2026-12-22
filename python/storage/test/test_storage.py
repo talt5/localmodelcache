@@ -664,11 +664,12 @@ def test_download_azure_file_share_called_with_matching_uri(
         "https://raw.githubusercontent.com/org/repo/main/model.bin",
         "https://artifacts.gitlab.example/models/model.bin",
         "https://example.com/repo.git/model.bin",
+        "http://example.com/repo.git",
     ],
 )
 @mock.patch(STORAGE_MODULE + ".Storage._download_git_repo")
 @mock.patch(STORAGE_MODULE + ".Storage._download_from_uri")
-def test_only_a_uri_that_ends_in_git_is_a_repository(mock_http, mock_git, uri):
+def test_only_an_https_uri_that_ends_in_git_is_a_repository(mock_http, mock_git, uri):
     Storage.download(uri, out_dir="dest_path")
     mock_http.assert_called_once_with(uri, "dest_path")
     mock_git.assert_not_called()
