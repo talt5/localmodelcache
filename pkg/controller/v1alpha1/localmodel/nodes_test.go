@@ -243,6 +243,32 @@ var _ = Describe("Caches and the nodes that hold them", func() {
 		}
 	})
 
+	It("Should keep only the models that a node has once it left the group", func(ctx SpecContext) {
+		group, worker := unique("group"), unique("worker")
+		create(ctx, nodeGroup(group))
+		leaving := node(worker, group)
+		create(ctx, leaving)
+		has, lacks := clusterCache(unique("a-has"), group), clusterCache(unique("b-lacks"), group)
+		create(ctx, has)
+		create(ctx, lacks)
+		Eventually(held(ctx, worker), timeout, interval).Should(Equal([]string{has.Name, lacks.Name}))
+		markDownloaded(ctx, worker, has.Name)
+
+		setGroup(ctx, leaving, "none")
+		Eventually(held(ctx, worker), timeout, interval).Should(Equal([]string{has.Name}), "its volume lets no download run outside the group")
+
+		// Someone deleted the files, and the node agent reports that they have to download again.
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			localModelNode := &v1alpha1.LocalModelNode{}
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: worker}, localModelNode); err != nil {
+				return err
+			}
+			localModelNode.Status.ModelStatus = map[string]v1alpha1.ModelStatus{has.Name: v1alpha1.ModelDownloadPending}
+			return k8sClient.Status().Update(ctx, localModelNode)
+		})).To(Succeed())
+		Eventually(held(ctx, worker), timeout, interval).Should(BeEmpty())
+	})
+
 	It("Should forget a node that left the cluster", func(ctx SpecContext) {
 		group, worker := unique("group"), unique("worker")
 		create(ctx, nodeGroup(group))
@@ -277,6 +303,7 @@ var _ = Describe("Caches and the nodes that hold them", func() {
 			Eventually(func() error { return k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj) }, timeout, interval).Should(Succeed())
 		}
 		Eventually(held(ctx, worker), timeout, interval).Should(HaveLen(2))
+		markDownloaded(ctx, worker, cluster.Name, namespace+"/"+namespaced.Name)
 
 		Expect(k8sClient.Delete(ctx, deleted)).To(Succeed())
 		Consistently(held(ctx, worker), time.Second, interval).Should(HaveLen(2), "files stay while the caches exist")

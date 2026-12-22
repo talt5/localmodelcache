@@ -1,8 +1,32 @@
 # Upgrade
 
-## From v0.7.0 to v0.7.1
+## From v0.7 to v0.8
 
-The CRDs do not change.
+Upgrade the CRD chart first, then `localmodelcache`.
+
+**The node agent runs on the nodes of your node groups.** The controller now places it by the
+`nodeAffinity` of the `LocalModelNodeGroup`s, as it places the kernel cache agent by the
+`KernelCacheNodeGroup`s. Until now the agent ran on the nodes labelled `local.cache.ai/node=worker`.
+Keep the label where a node group selects it, as the ones in the samples do. It has no other use now.
+
+**Action required** if a node group selects nodes that should not store models, and only the missing
+label kept the agent off them: they now get an agent and download the pinned models. Narrow the
+group's `nodeAffinity` before the upgrade. This lists the nodes of each group:
+
+```sh
+kubectl get localmodelnodegroups -o custom-columns='GROUP:.metadata.name,NODES:.status.nodes[*].name'
+```
+
+- The chart values `localmodelcache.localmodelnode.controller.nodeSelector` and `affinity` are gone,
+  and ignored when set. `tolerations` stays and applies to all node groups. A `LocalModelNodeGroup`
+  can also have `tolerations` of its own.
+- A node in no group loses its agent, even with the label. An agent stays, or returns, where the
+  `LocalModelNode` still reports models for a group that the node left. It deletes them once their
+  caches are gone, and then leaves.
+- A node that left its group no longer lists the models that it had not downloaded.
+- The controller's role can now read and patch the DaemonSet `localmodelcache-node-agent`.
+- With a tool that renders the chart with `helm template`, such as Argo CD, the agent runs on every
+  node that has no taint from the first sync until the controller starts.
 
 **Kernel caches are captured once more.** The webhook now also points the caches of TileLang, CuTeDSL
 and cuTile into the cache path, and places Triton's with `TRITON_CACHE_DIR` instead of `TRITON_HOME`.
@@ -70,6 +94,14 @@ a private address were always refused. List these hosts in the new Helm value
 
 The Helm values `enableOciModelSupport`, `ociModelMode` and `storageSecretNameAnnotation` of
 `localmodelcache.storage` are gone. They did nothing.
+
+To go back to v0.7, label the nodes again and install the v0.7 charts with `helm upgrade`. Helm
+leaves the affinity that the controller set, so remove it afterwards:
+
+```sh
+kubectl patch daemonset localmodelcache-node-agent -n localmodelcache --type=json \
+  -p '[{"op": "remove", "path": "/spec/template/spec/affinity"}]'
+```
 
 ## From v0.6 to v0.7
 

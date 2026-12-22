@@ -97,7 +97,7 @@ A Pod that mounts several models starts only once all of them are on its node.
 | --- | --- | --- |
 | It waits for room on the node | A `WaitingForSpace` event on the cache | [A model waits for room](#a-model-waits-for-room-waitingforspace). |
 | The node has no node agent | No agent Pod on the node | [A node has no node agent](#a-node-has-no-node-agent). |
-| The download Pod cannot start: a taint, missing resources, or an image that cannot be pulled, as in an air-gapped cluster | `kubectl get pods -n localmodelcache-jobs -o wide`, and the events of the Pod | Set `localmodelcache.localmodelnode.controller.tolerations`, which also apply to the downloads, or make the download image available. |
+| The download Pod cannot start: a taint, missing resources, or an image that cannot be pulled, as in an air-gapped cluster | `kubectl get pods -n localmodelcache-jobs -o wide`, and the events of the Pod | Add the taint to the node group's `tolerations`, which also apply to the downloads, or make the download image available. |
 | The download Pod waits for the CA bundle ConfigMap | The Pod is in `ContainerCreating` with a `FailedMount` event that names the ConfigMap | Create it in `localmodelcache-jobs`, with the key `cabundle.crt`. |
 | The agent cannot create the Job, for example because of a quota in the job namespace | `Failed to launch download Job` in the agent's log | Fix what the error names. |
 | A `ClusterStorageContainer` changed, and the agent waits for the old Job to go | `Replacing a download Job made with other ClusterStorageContainer settings` in the agent's log | Wait: the next download starts once the old Job and its Pod are gone. |
@@ -266,8 +266,9 @@ kubectl describe daemonset localmodelcache-node-agent -n localmodelcache
 
 | Cause | Fix |
 | --- | --- |
-| The node lacks the agent's `nodeSelector`, `local.cache.ai/node=worker` by default | Label the node. |
-| The node has taints that the agent does not tolerate | Set `localmodelcache.localmodelnode.controller.tolerations`. They apply to the download Jobs too. |
+| No node group selects the node | Compare the node's labels with the `nodeAffinity` of your `LocalModelNodeGroup`s: `kubectl get localmodelnodegroup <group> -o jsonpath='{.spec.persistentVolumeSpec.nodeAffinity}'`. If they match, look for an `InvalidNodeAffinity` event in `kubectl describe localmodelnodegroup <group>`. |
+| The node has taints that the agent does not tolerate | Add them to the `tolerations` of the node group, or to `localmodelcache.localmodelnode.controller.tolerations` in the chart for all groups. They apply to the download Jobs too. If they are there, look for an `InvalidTolerations` event on the node group, or on the DaemonSet for those of the chart. |
+| The controller does not run, so nothing places the agents | Read the log of the Deployment `localmodelcache-controller-manager`. |
 | On OpenShift, the agent's Pod is refused by the SecurityContextConstraints | Install with `openshift.enabled=true`. |
 | The agent runs but does nothing, and logs `localModel.jobNamespace changed` | The setting changed while it ran. Restart the agents: `kubectl rollout restart daemonset/localmodelcache-node-agent -n localmodelcache`. |
 
@@ -281,7 +282,7 @@ The node agent and the downloads run as UID and GID 1000.
   The chart prepares it, with the SELinux label containers need.
 - **A custom download container that sets another `runAsUser`** writes files that the agent cannot
   delete. Remove its `runAsUser`, and give the files to UID 1000:
-  `chown -R 1000:1000 /mnt/models/models`.
+  `chown -R 1000:1000 /mnt/models/models /mnt/models/.partial`.
 - **The job namespace enforces the `restricted` Pod Security Standard:** the download Pods are refused.
   Relax it for `localmodelcache-jobs`.
 
@@ -294,7 +295,7 @@ The node agent and the downloads run as UID and GID 1000.
 | The node registered again, and the folder is not of a cache of its groups | It goes ten minutes after the agent found it, once no Pod uses it. |
 | The node left its group, and the caches still name the group | It goes when the caches are deleted, or no longer name the group. |
 | No node agent runs on the node | Remove the folder by hand. |
-| A download container wrote it as another user | `chown -R 1000:1000` the folder, or remove it by hand. |
+| A download container wrote it as another user, and the agent moved it to `<hostPath>/.partial/<storage key>.deleted` but cannot delete it | `chown -R 1000:1000` that folder, or remove it by hand. |
 | `.partial` folders after a rollback to v0.4 | Remove them by hand. |
 
 ## A Deployment exceeds its progress deadline

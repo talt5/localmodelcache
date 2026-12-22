@@ -20,6 +20,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // TestFileSystemHelper_hasModelFolder tests the hasModelFolder method.
@@ -110,6 +112,56 @@ func TestFileSystemHelper_removeModel(t *testing.T) {
 	if err == nil {
 		t.Errorf("expected error due to permission denied, got nil")
 	}
+}
+
+// A model folder is taken for a complete model, so a deletion that fails halfway must not leave one.
+func TestFileSystemHelper_removeModelHalfway(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root deletes everything")
+	}
+	root := t.TempDir()
+	helper := NewFileSystemHelper(filepath.Join(root, "models"))
+	locked := filepath.Join(root, "models", "model", "locked")
+	require.NoError(t, os.MkdirAll(locked, 0o750))
+	for _, file := range []string{filepath.Join(root, "models", "model", "config.json"), filepath.Join(locked, "weights")} {
+		require.NoError(t, os.WriteFile(file, []byte("data"), 0o600))
+	}
+	require.NoError(t, os.Chmod(locked, 0o500)) //nolint:gosec // its files cannot be deleted
+	require.Error(t, helper.removeModel("model"))
+	found, err := helper.hasModelFolder("model")
+	require.NoError(t, err)
+	require.False(t, found, "what is left would pass for the model")
+	staged, err := helper.hasStagedModel("model")
+	require.NoError(t, err)
+	require.False(t, staged, "what is left would pass for a finished download")
+	entries, err := helper.getStagedFolders()
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "the agent deletes the staging folders that it does not know, so it tries again")
+	require.Error(t, helper.removeStaged(entries[0].Name()))
+
+	// The model was downloaded again, and stays complete while the rest of the old one is there.
+	require.NoError(t, os.Mkdir(filepath.Join(root, "models", "model"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "models", "model", "config.json"), []byte("data"), 0o600))
+	require.Error(t, helper.removeModel("model"))
+	require.FileExists(t, filepath.Join(root, "models", "model", "config.json"))
+
+	require.NoError(t, os.Chmod(filepath.Join(root, stagingFolder, entries[0].Name(), "locked"), 0o700)) //nolint:gosec // a folder of the test
+	require.NoError(t, helper.removeModel("model"))
+	entries, err = helper.getStagedFolders()
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	require.NoDirExists(t, filepath.Join(root, "models", "model"))
+}
+
+// The kubelet made the folder of a model for a Pod that mounted it too early, in earlier releases.
+func TestFileSystemHelper_removeModelThatItCannotMove(t *testing.T) {
+	root := t.TempDir()
+	helper := NewFileSystemHelper(filepath.Join(root, "models"))
+	folder := filepath.Join(root, "models", "model")
+	require.NoError(t, os.MkdirAll(folder, 0o750))
+	require.NoError(t, os.Chmod(folder, 0o500)) //nolint:gosec // as a folder of another owner
+	require.NoError(t, helper.removeModel("model"))
+	require.NoDirExists(t, folder)
 }
 
 func TestFileSystemHelper_ensureModelRootFolderExists(t *testing.T) {

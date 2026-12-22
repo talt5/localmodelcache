@@ -6,14 +6,24 @@ metadata:
 spec:
   template:
     spec:
-      {{- with .Values.localmodelcache.localmodelnode.controller.nodeSelector }}
+      # The controller sets the affinity and tolerations from the LocalModelNodeGroups, and removes
+      # the node selector. Set neither here, or server-side apply refuses the next upgrade.
+      {{- /*
+      Until the controller has done so, the agent would run on every node. A new install starts with a
+      selector that matches no node, and an upgrade from v0.7 keeps the one that is there. `helm
+      template` cannot tell, and leaves it out, or a GitOps tool would put it back each time.
+      */}}
+      {{- if lookup "v1" "Namespace" "" "kube-system" }}
+      {{- $agent := lookup "apps/v1" "DaemonSet" .Release.Namespace "localmodelcache-node-agent" }}
+      {{- $selector := dict "local.cache.ai/node-agent" "disabled" }}
+      {{- if $agent }}
+      {{- $selector = $agent.spec.template.spec.nodeSelector }}
+      {{- end }}
+      {{- with $selector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      tolerations:
-        {{- toYaml (.Values.localmodelcache.localmodelnode.controller.tolerations | default list) | nindent 8 }}
-      affinity:
-        {{- toYaml (.Values.localmodelcache.localmodelnode.controller.affinity | default dict) | nindent 8 }}
+      {{- end }}
       containers:
       - name: manager
         image: "{{ .Values.localmodelcache.localmodelnode.controller.image }}:{{ .Values.localmodelcache.localmodelnode.controller.tag | default .Values.localmodelcache.version }}"

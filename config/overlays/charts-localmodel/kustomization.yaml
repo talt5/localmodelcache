@@ -5,17 +5,16 @@ resources:
 - ../../localmodels
 
 # Used by hack/setup/scripts/generate_chart_manifests.sh to build the
-# localmodelcache chart's files/resources.yaml. The chart sets the
-# DaemonSet nodeSelector from .Values.localmodelcache.localmodelnode.controller.nodeSelector
-# (files/daemonset-patch.yaml). The hardcoded selector must not remain in the
-# base: Helm would merge it back in, making it impossible to override or clear.
+# localmodelcache chart's files/resources.yaml. The controller sets the affinity of
+# the node agents from their node groups. The one that matches no node must not remain
+# in the base: each Helm upgrade would put it back and take the agents off their nodes.
 patches:
 - target:
     kind: DaemonSet
     name: localmodelcache-node-agent
   patch: |-
     - op: remove
-      path: /spec/template/spec/nodeSelector
+      path: /spec/template/spec/affinity
 - target:
     kind: DaemonSet
     name: localmodelcache-kernelcache-agent

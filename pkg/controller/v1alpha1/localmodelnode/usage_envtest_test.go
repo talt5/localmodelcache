@@ -260,6 +260,44 @@ var _ = Describe("Model usage on the node", func() {
 		Eventually(hasFolder(stale), timeout, interval).Should(BeFalse(), "the folder goes once the node agent can tell that no Pod uses it")
 	})
 
+	It("Should report a model until its folder is gone", func(ctx SpecContext) {
+		const uri = "hf://org/leaving"
+		key := v1alpha1.GetStorageKey(uri, nil)
+		fsMock.mockModel(&MockFileInfo{name: key, isDir: true})
+		hold(ctx, uri)
+		status := func() map[string]v1alpha1.ModelStatus {
+			localModelNode := &v1alpha1.LocalModelNode{}
+			if err := k8sClient.Get(ctx, client.ObjectKey{Name: worker}, localModelNode); err != nil {
+				return map[string]v1alpha1.ModelStatus{err.Error(): ""}
+			}
+			return localModelNode.Status.ModelStatus
+		}
+		Eventually(status, timeout, interval).Should(HaveKeyWithValue("model-0", v1alpha1.ModelDownloaded))
+
+		// While it cannot tell which models the Pods use, the agent deletes no folder.
+		restricted := namespace + "/restricted"
+		deniedClaims.Store(restricted, true)
+		DeferCleanup(func() { deniedClaims.Delete(restricted) })
+		pod := podOn(ctx, worker, "restricted", "restricted")
+		Eventually(observed(ctx), timeout, interval).Should(BeFalse())
+		Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			localModelNode := &v1alpha1.LocalModelNode{}
+			if err := k8sClient.Get(ctx, client.ObjectKey{Name: worker}, localModelNode); err != nil {
+				return err
+			}
+			localModelNode.Spec.LocalModels = []v1alpha1.LocalModelInfo{}
+			return k8sClient.Update(ctx, localModelNode)
+		})).To(Succeed())
+		Consistently(status, 3*time.Second, interval).Should(HaveKeyWithValue("model-0", v1alpha1.ModelDownloaded),
+			"without it, the controller takes the agent off a node that left its groups")
+		Expect(hasFolder(key)()).To(BeTrue())
+
+		deniedClaims.Delete(restricted)
+		finishPod(ctx, pod)
+		Eventually(status, timeout, interval).Should(BeEmpty())
+		Expect(hasFolder(key)()).To(BeFalse())
+	})
+
 	It("Should keep the folders it finds on a new LocalModelNode while the controller decides about them", func(ctx SpecContext) {
 		shortGrace()
 		const keptURI = "hf://org/kept"
@@ -291,6 +329,22 @@ var _ = Describe("Model usage on the node", func() {
 			}
 			return localModelNode.Status.ModelStatus["kept"]
 		}, timeout, interval).Should(Equal(v1alpha1.ModelDownloaded), "a complete folder needs no download")
+	})
+
+	It("Should report a folder that it found until it is gone", func(ctx SpecContext) {
+		shortGrace()
+		orphan := v1alpha1.GetStorageKey("hf://org/undeletable", nil)
+		fsMock.mockModel(&MockFileInfo{name: orphan, isDir: true})
+		fsMock.undeletable.Store(orphan, true)
+		DeferCleanup(func() { fsMock.undeletable.Delete(orphan) })
+		hold(ctx)
+		Eventually(found(ctx), timeout, interval).Should(ConsistOf(orphan))
+		Consistently(found(ctx), 4*time.Second, interval).Should(ConsistOf(orphan),
+			"without it, the controller takes the agent off a node that left its groups")
+
+		fsMock.undeletable.Delete(orphan)
+		Eventually(found(ctx), timeout, interval).Should(BeEmpty())
+		Expect(hasFolder(orphan)()).To(BeFalse())
 	})
 
 	It("Should keep the folders it found while its cache has not caught up with its report", func(ctx SpecContext) {

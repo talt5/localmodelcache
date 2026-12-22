@@ -18,6 +18,7 @@ package localmodelnode
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -60,6 +61,8 @@ type mockFileSystem struct {
 	stagedLock sync.Mutex
 	// onRemove, if set, is called before a model folder is removed.
 	onRemove func(model string)
+	// undeletable are the model folders that cannot be removed.
+	undeletable sync.Map
 	// progress is what stagedProgress returns for a model, and growing the models whose staging
 	// folder changes at every look.
 	progress map[string]stagedProgress
@@ -133,6 +136,9 @@ func (f *mockFileSystem) isStaged(model string) bool {
 func (f *mockFileSystem) removeModel(model string) error {
 	if f.onRemove != nil {
 		f.onRemove(model)
+	}
+	if _, ok := f.undeletable.Load(model); ok {
+		return errors.New("permission denied")
 	}
 	newEntries := []os.DirEntry{}
 	for _, dirEntry := range f.subDirs {

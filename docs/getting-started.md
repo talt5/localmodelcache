@@ -15,7 +15,7 @@ node's disk. After each step it shows what to check before you go on. It uses th
 
 ## 1. Choose the nodes that store models
 
-Label each node that keeps models. The node agent runs only on nodes with this label:
+Label each node that keeps models. The sample's node group in step 3 selects this label:
 
 ```sh
 kubectl label node <node> local.cache.ai/node=worker
@@ -47,15 +47,11 @@ helm upgrade -i localmodelcache charts/localmodelcache -n localmodelcache \
   --set localmodelcache.localmodelnode.controller.hostPath=/var/mnt/models
 ```
 
-**Check:** the controller runs, and so does one node agent on each labelled node:
+**Check:** the controller runs. The node agents run on no node until there is a node group:
 
 ```sh
 kubectl get deployment,daemonset -n localmodelcache
-kubectl get pods -n localmodelcache -o wide -l control-plane=localmodelcache-node-agent
 ```
-
-If a labelled node has no agent, see
-[A node has no node agent](troubleshooting.md#a-node-has-no-node-agent).
 
 ## 3. Create the node group and the cache
 
@@ -77,7 +73,14 @@ sed 's|path: /mnt/models|path: /var/mnt/models|' docs/samples/vllm-node-local.ya
 ```
 
 **Check** the node group. `kubectl get localmodelnodegroups` shows its limit, the space used on its
-fullest node and its eviction policy.
+fullest node and its eviction policy. A node agent now runs on each of its nodes:
+
+```sh
+kubectl get pods -n localmodelcache -o wide -l control-plane=localmodelcache-node-agent
+```
+
+If a labelled node has no agent, see
+[A node has no node agent](troubleshooting.md#a-node-has-no-node-agent).
 
 **Check** the cache:
 

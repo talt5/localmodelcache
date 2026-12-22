@@ -81,7 +81,8 @@ func ModelUsageChangedPredicate() predicate.Funcs {
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			oldNode := e.ObjectOld.(*v1alpha1.LocalModelNode)
 			newNode := e.ObjectNew.(*v1alpha1.LocalModelNode)
-			return !equality.Semantic.DeepEqual(oldNode.Status.ModelUsage, newNode.Status.ModelUsage) ||
+			return !equality.Semantic.DeepEqual(oldNode.Status.ModelStatus, newNode.Status.ModelStatus) ||
+				!equality.Semantic.DeepEqual(oldNode.Status.ModelUsage, newNode.Status.ModelUsage) ||
 				!equality.Semantic.DeepEqual(oldNode.Status.FoundModels, newNode.Status.FoundModels) ||
 				(oldNode.Status.UsageObservedTime == nil) != (newNode.Status.UsageObservedTime == nil)
 		},

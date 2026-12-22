@@ -46,6 +46,8 @@ var (
 	cfg       *rest.Config
 	k8sClient client.Client
 	fsMock    *mockFileSystem
+	// agentCache is what the node agent of the suite reads from.
+	agentCache client.Reader
 )
 
 // deniedClaims holds the claims, as namespace/name, that the node agent of the suite may not read.
@@ -107,6 +109,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 			return err
 		}
 
+		agentCache = mgr.GetClient()
 		return (&LocalModelNodeReconciler{
 			Client:    laggingClient{Client: mgr.GetClient()},
 			APIReader: claimDenyingReader{Reader: mgr.GetAPIReader()},

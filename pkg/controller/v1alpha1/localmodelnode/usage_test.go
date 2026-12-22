@@ -19,6 +19,8 @@ package localmodelnode
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -101,6 +103,33 @@ func TestNextFound(t *testing.T) {
 		{StorageKey: "used-long", FoundTime: minutesAgo(30)},
 		{StorageKey: "used-new", FoundTime: now},
 	}, nextFound(previous, unlisted, inUse, true, now), "on a new LocalModelNode, every folder that the spec does not list is found")
+}
+
+// The controller takes the agent off a node that left its groups once it reports no models there.
+func TestWithUndeleted(t *testing.T) {
+	root := t.TempDir()
+	previousHelper := fsHelper
+	fsHelper = NewFileSystemHelper(filepath.Join(root, "models"))
+	t.Cleanup(func() { fsHelper = previousHelper })
+	listed := v1alpha1.LocalModelInfo{ModelName: "listed", SourceModelUri: "hf://org/listed"}
+	for _, folder := range []string{"models/kept", "models/undeleted", "models/" + listed.StorageKey(), stagingFolder + "/" + removedModel("halfway"), stagingFolder + "/gone"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, folder), 0o750))
+	}
+	at := metav1.NewTime(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+	found := func(keys ...string) []v1alpha1.FoundModel {
+		models := make([]v1alpha1.FoundModel, 0, len(keys))
+		for _, key := range keys {
+			models = append(models, v1alpha1.FoundModel{StorageKey: key, FoundTime: at})
+		}
+		return models
+	}
+	localModelNode := &v1alpha1.LocalModelNode{
+		Spec:   v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{listed}},
+		Status: v1alpha1.LocalModelNodeStatus{FoundModels: found("kept")},
+	}
+	require.Equal(t, found("halfway", "kept", "undeleted"),
+		withUndeleted(localModelNode, found("undeleted", "kept", "halfway", "gone", listed.StorageKey())),
+		"not a folder that is gone, even if its download runs, nor one that the controller took back")
 }
 
 func TestNextCheck(t *testing.T) {
@@ -225,6 +254,50 @@ func TestRecordUsageWaitingPods(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"pending", "no-phase-yet"}, names)
 	require.Len(t, report.waiting, 1)
+}
+
+// Deleting a node group restarts the node agent, which then finds the models that Pods still use
+// without the path of the group.
+func TestRecordUsageWithoutTheNodeGroup(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	previousNode := nodeName
+	nodeName = "probe-node"
+	t.Cleanup(func() { nodeName = previousNode })
+	model := v1alpha1.LocalModelInfo{ModelName: "qwen3", SourceModelUri: "hf://Qwen/Qwen3-0.6B"}
+	nodePaths := map[string]string{
+		"listed":   "/data/" + v1alpha1.GetStorageSubPath(model.SourceModelUri, nil),
+		"inside":   "/data/" + v1alpha1.GetStorageSubPath(model.SourceModelUri, nil) + "/adapters",
+		"reported": "/data/models/reported",
+		"other":    "/data/models/other",
+	}
+	objects := make([]client.Object, 0, 3*len(nodePaths))
+	for name, nodePath := range nodePaths {
+		objects = append(objects,
+			&corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: corev1.PersistentVolumeSpec{
+				PersistentVolumeSource: corev1.PersistentVolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: nodePath}},
+			}},
+			&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: name}, Spec: corev1.PersistentVolumeClaimSpec{VolumeName: name}},
+			&corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: name, UID: types.UID("uid-" + name)},
+				Spec: corev1.PodSpec{NodeName: "probe-node", Volumes: []corev1.Volume{{Name: "model", VolumeSource: corev1.VolumeSource{
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: name},
+				}}}},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning},
+			})
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	reconciler := &LocalModelNodeReconciler{Client: cl, APIReader: cl}
+	localModelNode := &v1alpha1.LocalModelNode{
+		Spec:   v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{model}},
+		Status: v1alpha1.LocalModelNodeStatus{ModelUsage: []v1alpha1.ModelUsage{{StorageKey: "reported", Pods: 1, UseCount: 1}}},
+	}
+
+	report, err := reconciler.recordUsage(t.Context(), localModelNode, metav1.Now())
+	require.NoError(t, err)
+	require.True(t, report.complete)
+	require.ElementsMatch(t, []string{model.StorageKey(), "reported"}, sets.List(report.inUse))
 }
 
 func TestStripPod(t *testing.T) {
