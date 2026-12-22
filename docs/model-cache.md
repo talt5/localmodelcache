@@ -318,10 +318,27 @@ runs the download: `localmodelcache-jobs`, or the namespace of the cache when it
 
 For S3, the Secret holds `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Annotate it with
 `local.cache.ai/s3-endpoint` and the other `local.cache.ai/s3-*` settings if the storage is not AWS.
+A cache can set some of them for itself, over those of the Secret, in `spec.storage.parameters`:
+`endpoint_url` (with its scheme), `region`, `verify_ssl` and `anonymous`, each as a string.
 
 For a private CA, set the Helm value `localmodelcache.storage.caBundleConfigMapName`, and create that
-ConfigMap with the key `cabundle.crt` in the same namespaces. If it is missing, the download Pod waits
-in `ContainerCreating`.
+ConfigMap with the key `cabundle.crt` in the same namespaces. Downloads then trust it next to the public
+CAs. If the ConfigMap is missing, the download Pod waits in `ContainerCreating`.
+
+Downloads of `https://` and `http://` sources, such as archives, git repositories and Azure storage,
+refuse a host with a private name or address. Otherwise anyone who may create a cache could read from
+the internal services of the cluster. Allow your own hosts, and those that they redirect to:
+
+```yaml
+localmodelcache:
+  storage:
+    allowedPrivateHosts:
+      - git.corp.example
+      - "*.blob.core.windows.net"      # every name below the domain, for Azure private endpoints
+```
+
+`"*"` allows every host. Loopback and link-local addresses and the metadata services of clouds stay
+refused. Other sources, such as `s3://`, `hf://` and `oci://`, have no such check.
 
 ## Custom download container
 

@@ -119,17 +119,16 @@ func ResolveConsumerContainerPath(container *corev1.Container, ociPath, recorded
 // workspace. Some caches are left alone on purpose, and refusedCacheEnvs keeps users from adding them:
 //   - FLASHINFER_CUBIN_DIR replaces the cubins that the image installs (flashinfer-cubin), so a
 //     runtime would download them again, which fails in an air-gapped cluster.
-//   - TRITON_CACHE_DIR, when set, is where vLLM keeps the Triton kernels of the models it
-//     compiles, instead of in its folder of each model.
 //   - XDG_CACHE_HOME would bring the models that Hugging Face downloads into the cache.
 //   - HOME would move every cache at once, and hide the models and tokens of Hugging Face from the
 //     runtime.
 var runtimeCacheFolders = []CacheFolder{
 	// The CUDA driver's JIT cache, ~/.nv/ComputeCache by default.
 	{Env: "CUDA_CACHE_PATH", Folder: "nv"},
-	// Triton's home, ~/.triton by default: its cache of kernels and launchers that are compiled
-	// outside vLLM's models.
-	{Env: "TRITON_HOME", Folder: "triton"},
+	// Triton's kernels and launchers, ~/.triton/cache by default. While it is unset, torch moves them
+	// into the folder of a model that it compiles, but not when vLLM loads that model later, which
+	// then compiles Triton's other kernels, such as its sampler's, at every start.
+	{Env: tritonCacheDirEnv, Folder: "triton"},
 	// Inductor's cache, in /tmp by default. vLLM on GPUs sets its own for the models it compiles.
 	{Env: "TORCHINDUCTOR_CACHE_DIR", Folder: "inductor"},
 	// FlashInfer's JIT modules, autotuning and downloaded cubins, under ~/.cache/flashinfer by
@@ -167,6 +166,9 @@ func BuiltInCacheFolders() []CacheFolder {
 }
 
 const (
+	tritonCacheDirEnv = "TRITON_CACHE_DIR"
+	// tritonHomeEnv places Triton's cache as well, and TRITON_CACHE_DIR would win over it.
+	tritonHomeEnv        = "TRITON_HOME"
 	sglangCacheDirEnv    = "SGLANG_CACHE_DIR"
 	sglangJITCacheDirEnv = "SGLANG_JIT_CACHE_DIR"
 )
@@ -204,7 +206,9 @@ func RuntimeCacheFolders(container *corev1.Container, caches []CacheFolder) []Ca
 	}
 	folders := make([]CacheFolder, 0, len(caches))
 	for _, cache := range caches {
-		if set[cache.Env] || !movesCache(container, cache.Env) {
+		if set[cache.Env] ||
+			(cache.Env == tritonCacheDirEnv && set[tritonHomeEnv]) ||
+			!movesCache(container, cache.Env) {
 			continue
 		}
 		folders = append(folders, cache)

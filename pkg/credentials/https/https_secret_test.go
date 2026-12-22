@@ -57,7 +57,7 @@ func TestHTTPSSecret(t *testing.T) {
 		},
 		"secretEnvs": {
 			secret: &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{},
+				ObjectMeta: metav1.ObjectMeta{Name: "artifactory"},
 				Data: map[string][]byte{
 					HTTPSHost: []byte(uriHost),
 					HEADERS:   []byte(`{` + NEWLINE + header1 + ColonSeparator + headerValue1 + NEWLINE + header2 + ColonSeparator + headerValue2 + NEWLINE + `}`),
@@ -65,8 +65,10 @@ func TestHTTPSSecret(t *testing.T) {
 			},
 			expected: []corev1.EnvVar{
 				{
-					Name:  uriHost + HeadersSuffix,
-					Value: `{` + NEWLINE + header1 + ColonSeparator + headerValue1 + NEWLINE + header2 + ColonSeparator + headerValue2 + NEWLINE + `}`,
+					Name: uriHost + HeadersSuffix,
+					ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "artifactory"}, Key: HEADERS,
+					}},
 				},
 			},
 		},

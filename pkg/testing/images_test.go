@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/util/sets"
 )
 
 // TestChartImagesArePublished fails when the chart names an image that no workflow publishes: the
@@ -55,6 +56,23 @@ func TestChartImagesArePublished(t *testing.T) {
 	require.NotEmpty(t, charted)
 	require.Equal(t, charted, names(`(?m)^  IMAGE_NAME: ([\w-]+)$`, published))
 	require.Equal(t, charted, names(`(?m)_IMG \?= ([\w-]+)$`, read("images.env")))
+}
+
+// TestEveryImageIsScanned fails when an image is missing in the scheduled scan for vulnerabilities, or
+// is there under a name that nobody publishes.
+func TestEveryImageIsScanned(t *testing.T) {
+	names := func(path, pattern string) []string {
+		data, err := os.ReadFile(filepath.Join("..", "..", path)) // #nosec G304 -- fixed paths in the repository
+		require.NoError(t, err)
+		found := sets.New[string]()
+		for _, match := range regexp.MustCompile(pattern).FindAllStringSubmatch(string(data), -1) {
+			found.Insert(match[1])
+		}
+		return sets.List(found)
+	}
+	scanned := names(".github/workflows/scheduled-image-scan.yml", `(?m)^ +- ([\w-]+):latest(?:-\w+)?$`)
+	require.NotEmpty(t, scanned)
+	require.Equal(t, names("images.env", `(?m)_IMG \?= ([\w-]+)$`), scanned)
 }
 
 // TestImagesArePublishedForBothArchitectures fails when a workflow publishes an image for one

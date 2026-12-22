@@ -28,6 +28,8 @@ data:
     }
   # Resources and options of the download container. caBundleConfigMapName names a ConfigMap
   # (key cabundle.crt) that must exist in each namespace that runs download Jobs.
+  # allowedPrivateHosts lists the hosts of http(s) sources that may have a private address, such as
+  # git.corp.example, *.blob.core.windows.net for every name below a domain, or * for every host.
   storageInitializer: |-
     {
         "image" : "ghcr.io/talt5/localmodelcache-storage-initializer:latest",
@@ -36,13 +38,13 @@ data:
         "cpuRequest": "100m",
         "cpuLimit": "2",
         "caBundleConfigMapName": "",
-        "caBundleVolumeMountPath": "/etc/ssl/custom-certs"
+        "caBundleVolumeMountPath": "/etc/ssl/custom-certs",
+        "allowedPrivateHosts": []
     }
   # How download Jobs find storage credentials.
   credentials: |-
     {
        "storageSpecSecretName": "storage-config",
-       "storageSecretNameAnnotation": "local.cache.ai/storageSecretName",
        "gcs": {
            "gcsCredentialFileName": "gcloud-application-credentials.json"
        },

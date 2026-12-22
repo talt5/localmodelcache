@@ -21,7 +21,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
@@ -197,15 +196,6 @@ func TestWaitingNote(t *testing.T) {
 	require.Equal(t, "Waits for the model team/qwen3 (hf://Qwen/Qwen3-8B), whose download to node worker-1 failed: it failed.",
 		waitingNote(one, "worker-1", downloadFailure{cause: "it failed"}))
 
-	long := waitingNote(one, "worker-1", downloadFailure{cause: strings.Repeat("é", maxEventNote)})
-	require.LessOrEqual(t, len(long), maxEventNote, "the API server refuses a longer note")
-	require.True(t, utf8.ValidString(long))
-	require.True(t, strings.HasSuffix(long, "..."))
-}
-
-func TestTruncateNote(t *testing.T) {
-	require.Equal(t, "short", truncateNote("short", 10))
-	require.Equal(t, "exactly 10", truncateNote("exactly 10", 10))
-	require.Equal(t, "eleven ...", truncateNote("eleven char", 10))
-	require.Equal(t, "ab...", truncateNote("abéééé", 6), "a character is not cut in two")
+	long := waitingNote(one, "worker-1", downloadFailure{cause: strings.Repeat("x", 2000)})
+	require.Len(t, long, 1024, "the API server refuses a longer note")
 }

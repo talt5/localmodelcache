@@ -364,7 +364,7 @@ func TestCaptureNextToACacheKeepsTheIdentity(t *testing.T) {
 		},
 		"the runtime sets other variables": {
 			env:      []corev1.EnvVar{{Name: "VLLM_USE_DEEP_GEMM", Value: "1"}, {Name: "TRITON_CACHE_AUTOTUNING", Value: "1"}},
-			variable: "TRITON_HOME", want: "/var/cache/vllm/triton",
+			variable: "TRITON_CACHE_DIR", want: "/var/cache/vllm/triton",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -121,6 +121,27 @@ def test_download_model_from_gcs_as_single_file(mock_client):
     assert "/mock.object" in arg_list[0][0]
 
 
+@pytest.mark.parametrize("gcs_path", ["gs://foo", "gs://foo/"])
+@mock.patch("google.cloud.storage.Client")
+def test_download_model_from_gcs_bucket_root(mock_client, gcs_path, tmp_path):
+    files = [create_mock_dir("config.json"), create_mock_dir("weights/model.bin")]
+
+    mock_bucket = mock.MagicMock()
+    mock_bucket.list_blobs.side_effect = lambda prefix: [
+        file for file in files if file.name.startswith(prefix)
+    ]
+    mock_bucket.blob.side_effect = create_mock_dir
+    mock_client.return_value.bucket.return_value = mock_bucket
+
+    Storage.download(gcs_path, str(tmp_path))
+
+    downloads = [file.download_to_filename.call_args.args[0] for file in files]
+    assert downloads == [
+        str(tmp_path / "config.json"),
+        str(tmp_path / "weights/model.bin"),
+    ]
+
+
 @mock.patch("os.remove")
 @mock.patch("os.mkdir")
 @mock.patch("zipfile.ZipFile")

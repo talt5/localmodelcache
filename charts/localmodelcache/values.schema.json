@@ -43,7 +43,6 @@
         "enum": [
           "VLLM_CACHE_ROOT",
           "FLASHINFER_CUBIN_DIR",
-          "TRITON_CACHE_DIR",
           "HOME",
           "XDG_CACHE_HOME",
           "HF_HOME",

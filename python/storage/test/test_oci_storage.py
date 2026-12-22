@@ -19,8 +19,10 @@ import os
 import ssl
 import tarfile
 import unittest.mock as mock
+from pathlib import Path
 from urllib.error import HTTPError
 
+import certifi
 import pytest
 import zstandard
 
@@ -37,7 +39,6 @@ from localmodelcache_storage.localmodelcache_storage import (
     _oci_ssl_context_for_probe,
     _pick_platform,
     _rewrite_with_digest,
-    _setup_oci_tls,
 )
 
 _REAL_OS_PATH_EXISTS = os.path.exists
@@ -284,8 +285,6 @@ def test_oci_auth_backend_probe_bearer_401():
 
 
 def test_oci_ssl_context_for_probe_uses_requests_ca_bundle(monkeypatch):
-    import certifi
-
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", certifi.where())
 
     ctx = _oci_ssl_context_for_probe("https://registry.local:5000/v2/", insecure=False)
@@ -303,8 +302,6 @@ def test_oci_ssl_context_for_probe_insecure_skips_verify():
 def test_oci_auth_backend_probe_passes_ca_context(monkeypatch):
     """Custom CA must be wired into urlopen or Basic-only HTTPS registries
     never surface Www-Authenticate and we fall back to token incorrectly."""
-    import certifi
-
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", certifi.where())
 
     err = HTTPError(
@@ -615,6 +612,97 @@ def test_oci_multi_arch_index_no_matching_platform_errors(tmp_path):
     client.get_blob.assert_not_called()
 
 
+def _layer(*entries):
+    """An uncompressed layer: (name, content), (name, "->", target) for a symbolic link, or
+    (name, "=", target) for a hard link."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name, *rest in entries:
+            info = tarfile.TarInfo(name=name)
+            if len(rest) == 1:
+                info.size = len(rest[0])
+                tar.addfile(info, io.BytesIO(rest[0].encode()))
+                continue
+            info.type = tarfile.SYMTYPE if rest[0] == "->" else tarfile.LNKTYPE
+            info.linkname = rest[1]
+            tar.addfile(info)
+    return buf.getvalue()
+
+
+def _pull_layers(out, *layers):
+    client = mock.MagicMock()
+    client.get_manifest.return_value = {
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "layers": [
+            {"digest": f"sha256:{index}", "mediaType": _TAR_LAYER}
+            for index in range(len(layers))
+        ],
+    }
+    client.get_blob.side_effect = lambda target, digest, stream=True: _FakeBlobResponse(
+        layers[int(digest.split(":")[1])]
+    )
+    with mock.patch("oras.client.OrasClient", return_value=client):
+        return Storage._download_oci("oci://registry.io/mymodel:v1", str(out))
+
+
+def test_oci_links_stay_links(tmp_path):
+    layers = [
+        _layer(
+            ("models/blobs/a1", "weights"),
+            ("models/model.safetensors", "=", "models/blobs/a1"),
+            ("models/snapshots/main/model.safetensors", "->", "../../blobs/a1"),
+        ),
+        _layer(("models/copy/model.safetensors", "=", "models/blobs/a1")),
+    ]
+    # The Pod of a download that failed is tried again in the same folder.
+    for _ in range(2):
+        _pull_layers(tmp_path, *layers)
+        names = ("model.safetensors", "copy/model.safetensors")
+        for name in (*names, "snapshots/main/model.safetensors"):
+            assert (tmp_path / name).read_text() == "weights"
+        for name in names:
+            assert (tmp_path / name).samefile(tmp_path / "blobs/a1")
+        assert (tmp_path / "snapshots/main/model.safetensors").is_symlink()
+
+
+def test_oci_upper_layer_replaces_only_its_own_file(tmp_path):
+    _pull_layers(
+        tmp_path,
+        _layer(
+            ("models/a", "old"),
+            ("models/b", "=", "models/a"),
+            ("models/c", "->", "a"),
+            ("models/d", "->", "a"),
+        ),
+        _layer(("models/b", "new b"), ("models/c", "new c")),
+    )
+    assert {f.name: f.read_text() for f in tmp_path.iterdir()} == {
+        "a": "old",
+        "b": "new b",
+        "c": "new c",
+        "d": "old",
+    }
+
+
+def test_oci_hard_link_out_of_models_errors(tmp_path):
+    layer = _layer(("opt/a", "data"), ("models/a", "=", "opt/a"))
+    with pytest.raises(RuntimeError, match="models/a is a hard link to opt/a"):
+        _pull_layers(tmp_path, layer)
+
+
+@pytest.mark.parametrize(
+    "entry", [("models/../../kept", "x"), ("models/a", "=", "models/../../kept")]
+)
+def test_oci_does_not_touch_files_outside_of_the_folder(tmp_path, entry):
+    kept = tmp_path / "kept"
+    kept.write_text("mine")
+    with pytest.raises(tarfile.FilterError):
+        _pull_layers(tmp_path / "models" / "out", _layer(entry))
+    with pytest.raises(tarfile.FilterError):
+        _pull_layers(tmp_path / "out", _layer(entry))
+    assert kept.read_text() == "mine"
+
+
 def test_oci_no_models_subpath_errors(tmp_path):
     out = str(tmp_path / "out")
     client = _make_client(_IMAGE_MANIFEST, models_dir=False, extra_dirs=("bin", "etc"))
@@ -752,23 +840,31 @@ def test_oci_insecure_registry_opt_in(tmp_path):
     assert captured["insecure"] is True
 
 
-def test_oci_uses_ca_bundle_from_env(tmp_path):
-    ca_cert = tmp_path / "cabundle.crt"
-    ca_cert.write_text("---CERT---")
-    with mock.patch.dict(
-        os.environ, {"CA_BUNDLE_VOLUME_MOUNT_POINT": str(tmp_path)}, clear=False
+def test_oci_private_ca_keeps_public_cas(private_ca, tmp_path):
+    client = _make_client(_IMAGE_MANIFEST)
+    trust_stores = []
+
+    def get_manifest(target):
+        # requests reads it at each request.
+        trust_stores.append(Path(os.environ["REQUESTS_CA_BUNDLE"]).read_text())
+        return _IMAGE_MANIFEST
+
+    client.get_manifest.side_effect = get_manifest
+    env = {
+        "CA_BUNDLE_CONFIGMAP_NAME": "cabundle",
+        "CA_BUNDLE_VOLUME_MOUNT_POINT": str(private_ca.parent),
+    }
+    with (
+        mock.patch("oras.client.OrasClient", return_value=client),
+        mock.patch.dict(os.environ, env),
     ):
         os.environ.pop("REQUESTS_CA_BUNDLE", None)
-        _setup_oci_tls()
-        assert os.environ["REQUESTS_CA_BUNDLE"] == str(ca_cert)
+        os.environ.pop("SSL_CERT_FILE", None)
+        Storage.download("oci://registry.io/mymodel:v1", str(tmp_path / "out"))
 
-
-def test_oci_no_ca_bundle_no_env_change():
-    with mock.patch.dict(os.environ, {}, clear=False):
-        os.environ.pop("CA_BUNDLE_VOLUME_MOUNT_POINT", None)
-        os.environ.pop("REQUESTS_CA_BUNDLE", None)
-        _setup_oci_tls()
-        assert "REQUESTS_CA_BUNDLE" not in os.environ
+    assert len(trust_stores) == 1
+    assert private_ca.read_text() in trust_stores[0]
+    assert Path(certifi.where()).read_text() in trust_stores[0]
 
 
 def test_oci_login_from_docker_config(tmp_path):

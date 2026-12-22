@@ -128,7 +128,7 @@
     {
       "reason": "The folder of a built-in cache when that cache's own variable is not set.",
       "variables": [
-        "TRITON_CACHE_DIR",
+        "TRITON_HOME",
         "cutile_cache:XDG_CACHE_HOME",
         "flashinfer:XDG_CACHE_HOME",
         "nvidia_cutlass_dsl:XDG_CACHE_HOME",

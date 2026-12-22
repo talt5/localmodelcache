@@ -46,6 +46,7 @@ import (
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 // podMutatorFixture is a vLLM Deployment, its ReplicaSet and a Pod about to be created from it.
@@ -283,7 +284,7 @@ func TestPodMutatorWarnsThatItsVariablesWinOverEnvFrom(t *testing.T) {
 		"envFrom": {
 			envFrom: envFrom,
 			warning: `kernel cache: container "vllm" takes variables from envFrom, which the webhook cannot read; ` +
-				`its CUDA_CACHE_PATH, TRITON_HOME, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR, ` +
+				`its CUDA_CACHE_PATH, TRITON_CACHE_DIR, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR, ` +
 				`B12X_COMPILE_CACHE_DIR, QUACK_CACHE_DIR, MINFER_FMHA_CACHE_DIR, MM_SPARSE_ATTN_AOT_CACHE, SGLANG_JIT_CACHE_DIR, SGLANG_CACHE_DIR ` +
 				`under env win over the same variables there: set them, and SGLANG_CRASH_ON_JIT_COMPILE and SGLANG_USE_SGL_FA3_KERNEL, under env to choose their values`,
 		},
@@ -291,7 +292,7 @@ func TestPodMutatorWarnsThatItsVariablesWinOverEnvFrom(t *testing.T) {
 			envFrom: envFrom,
 			env:     []corev1.EnvVar{fa3Off},
 			warning: `kernel cache: container "vllm" takes variables from envFrom, which the webhook cannot read; ` +
-				`its CUDA_CACHE_PATH, TRITON_HOME, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR, ` +
+				`its CUDA_CACHE_PATH, TRITON_CACHE_DIR, TORCHINDUCTOR_CACHE_DIR, FLASHINFER_WORKSPACE_BASE, TILELANG_CACHE_DIR, CUTE_DSL_CACHE_DIR, CUDA_TILE_CACHE_DIR, ` +
 				`B12X_COMPILE_CACHE_DIR, QUACK_CACHE_DIR, MINFER_FMHA_CACHE_DIR, MM_SPARSE_ATTN_AOT_CACHE, SGLANG_JIT_CACHE_DIR ` +
 				`under env win over the same variables there: set them, and SGLANG_CRASH_ON_JIT_COMPILE, under env to choose their values`,
 		},
@@ -505,7 +506,7 @@ func TestWarningsOfDeploymentPodsAreEventsOnIt(t *testing.T) {
 		[]string{"kernel cache skipped: " + long, "kernel cache mount skipped: " + long})
 	require.Len(t, recorder.events, 1)
 	note := recorder.events[0][strings.Index(recorder.events[0], "AdmitPod: ")+len("AdmitPod: "):]
-	require.Len(t, note, maxEventNoteLength)
+	require.Len(t, note, utils.MaxEventNote)
 	require.True(t, strings.HasSuffix(note, "..."))
 }
 
@@ -559,7 +560,7 @@ func TestPodMutatorPointsTheAddedCachesIntoTheCachePath(t *testing.T) {
 			for _, variable := range pod.Spec.Containers[0].Env {
 				variables[variable.Name] = variable.Value
 			}
-			require.Equal(t, "/cache/vllm/triton", variables["TRITON_HOME"])
+			require.Equal(t, "/cache/vllm/triton", variables["TRITON_CACHE_DIR"])
 			if test.added {
 				require.Equal(t, "/cache/vllm/newlib", variables["NEWLIB_CACHE_DIR"])
 				require.Equal(t, "1", variables["NEWLIB_CACHE"])

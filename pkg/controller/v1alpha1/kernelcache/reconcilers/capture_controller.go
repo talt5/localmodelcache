@@ -169,7 +169,7 @@ func (r *KernelCacheCaptureControllerReconciler) reconcileCapturePod(
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: captureName}, capture); err != nil {
 		return ctrl.Result{}, err
 	}
-	if session := capture.Status.ActiveSession; session != nil && session.PodName == pod.Name && !isTerminalCapture(capture) {
+	if capture.Status.ActiveSession != nil && producedBy(capture, pod) && !isTerminalCapture(capture) {
 		return r.followCapture(ctx, pod, plan, capture, cfg)
 	}
 	outdated, wait, err := r.outdatedCapture(ctx, capture, pod, plan)
@@ -223,7 +223,7 @@ func mayCapture(capture *v1alpha1.KernelCacheCapture, pod *corev1.Pod, outdated 
 	if !isTerminalCapture(capture) || outdated {
 		return true
 	}
-	return isReopenableCapture(capture) && failedCapturePod(capture) != pod.Name
+	return isReopenableCapture(capture) && !producedBy(capture, pod)
 }
 
 // outdatedCapture returns why the cache of a complete capture no longer serves the Pod, which
@@ -365,7 +365,7 @@ func (r *KernelCacheCaptureControllerReconciler) recordCaptureResult(ctx context
 			current.Status.RuntimeResult[runtimeResultStateKey] != runtimeResultCapturingState {
 			return nil
 		}
-		status, err := captureResultStatus(result, plan, active, current.Status.RuntimeResult[runtimeResultStartedAtKey])
+		status, err := captureResultStatus(result, plan, active, current.Status.RuntimeResult)
 		if err != nil {
 			return err
 		}
@@ -513,7 +513,7 @@ func (r *KernelCacheCaptureControllerReconciler) existingCaptureFits(ctx context
 		message = fmt.Sprintf("the capture belongs to another workload than %s %s, so no Pod captures into it; delete it, and the next Pod of the revision captures", resolved.Kind, resolved.Name)
 	}
 	if r.Recorder != nil {
-		r.Recorder.Eventf(capture, nil, corev1.EventTypeWarning, "CaptureNotUsed", "AdmitCapturePod", message)
+		r.Recorder.Eventf(capture, nil, corev1.EventTypeWarning, "CaptureNotUsed", "AdmitCapturePod", "%s", message)
 	}
 	return false, nil
 }
@@ -659,7 +659,7 @@ func (r *KernelCacheCaptureControllerReconciler) ensureRoleBinding(ctx context.C
 // kernelCacheDeployment reports whether a Deployment's Pods opt into the kernel cache.
 func kernelCacheDeployment(obj client.Object) bool {
 	deployment, ok := obj.(*appsv1.Deployment)
-	return ok && deployment.Spec.Template.Annotations[constants.KernelCacheSupportedAnnotationKey] == "true"
+	return ok && kernelcacheutil.OptedIn(deployment.Spec.Template.Annotations)
 }
 
 // captureEnabled reports whether the Pods of an opted-in Deployment may capture.
@@ -667,11 +667,8 @@ func captureEnabled(deployment *appsv1.Deployment, cfg *kernelcacheconfig.Kernel
 	if deployment.GetDeletionTimestamp() != nil || !kernelCacheDeployment(deployment) {
 		return false
 	}
-	value, set := deployment.Spec.Template.Annotations[constants.KernelCacheSidecarInjectionAnnotationKey]
-	if set {
-		return value == "true"
-	}
-	return cfg.DefaultSidecarInjection
+	wanted, _ := kernelcacheutil.CaptureWanted(deployment.Spec.Template.Annotations, cfg.DefaultSidecarInjection)
+	return wanted
 }
 
 func (r *KernelCacheCaptureControllerReconciler) hasCaptureWorkload(ctx context.Context, ns string, cfg *kernelcacheconfig.KernelCacheConfig) (bool, error) {
@@ -730,7 +727,7 @@ func leaderWorkerSetTemplateAnnotations(object client.Object) []map[string]strin
 // kernelCacheLeaderWorkerSet reports whether Pods of a LeaderWorkerSet opt into the kernel cache.
 func kernelCacheLeaderWorkerSet(object client.Object) bool {
 	for _, annotations := range leaderWorkerSetTemplateAnnotations(object) {
-		if annotations[constants.KernelCacheSupportedAnnotationKey] == "true" {
+		if kernelcacheutil.OptedIn(annotations) {
 			return true
 		}
 	}
@@ -743,11 +740,7 @@ func leaderWorkerSetCaptureEnabled(object client.Object, cfg *kernelcacheconfig.
 		return false
 	}
 	for _, annotations := range leaderWorkerSetTemplateAnnotations(object) {
-		if annotations[constants.KernelCacheSupportedAnnotationKey] != "true" {
-			continue
-		}
-		value, set := annotations[constants.KernelCacheSidecarInjectionAnnotationKey]
-		if (set && value == "true") || (!set && cfg.DefaultSidecarInjection) {
+		if wanted, _ := kernelcacheutil.CaptureWanted(annotations, cfg.DefaultSidecarInjection); wanted && kernelcacheutil.OptedIn(annotations) {
 			return true
 		}
 	}

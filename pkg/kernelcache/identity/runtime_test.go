@@ -204,7 +204,7 @@ func TestRuntimeEnvHashCountsTheCachesThatTheWebhookMoves(t *testing.T) {
 	// A container that places every cache itself counts only its own variables.
 	own := []corev1.EnvVar{
 		{Name: "CUDA_CACHE_PATH", Value: "/cache/nv"},
-		{Name: "TRITON_HOME", Value: "/cache/triton"},
+		{Name: "TRITON_CACHE_DIR", Value: "/cache/triton"},
 		{Name: "TORCHINDUCTOR_CACHE_DIR", Value: "/cache/inductor"},
 		{Name: "FLASHINFER_WORKSPACE_BASE", Value: "/cache/flashinfer"},
 		{Name: "TILELANG_CACHE_DIR", Value: "/cache/tilelang"},

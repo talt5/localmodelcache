@@ -420,22 +420,25 @@ def describe_kernels(kernels):
 
 def check_cache(cache_dir, source_dir):
     """Tell whether the runtime compiled its kernels again although the linker gave it the cache in
-    source_dir: it did when its cache folder has compile folders that the cache does not have, or as
-    many new compiled files of a library as the cache holds of it. A runtime that found the cache
-    fitting writes few or none, so the cache does not fit it."""
+    source_dir: it did when its cache folder has compile folders that the cache does not have. A cache
+    that has none itself, of a model that runs without torch.compile, is judged by its libraries: the
+    runtime made as many new compiled files of one as the cache holds of it. A runtime that found the
+    cache fitting writes few or none, so the cache does not fit it."""
     try:
-        new = compile_folders(cache_dir) - compile_folders(source_dir)
+        models = compile_folders(source_dir)
+        new = compile_folders(cache_dir) - models
         cached = library_kernels(source_dir)
         compiled = library_kernels(cache_dir, frozenset().union(*cached.values()))
     except OSError as error:
         return {"state": "Failed", "message": f"the check could not read the caches: {error}"}
     # A new folder of a configuration holds new folders of ranks, which need no name of their own.
     named = sorted(folder for folder in new if folder.rsplit("/", 1)[0] not in new)
-    named += [
-        f"{library} ({len(files)} new compiled files, and the cache has {len(cached[library])})"
-        for library, files in sorted(compiled.items())
-        if library in cached and len(files) >= len(cached[library])
-    ]
+    if not models:
+        named += [
+            f"{library} ({len(files)} new compiled files, and the cache has {len(cached[library])})"
+            for library, files in sorted(compiled.items())
+            if library in cached and len(files) >= len(cached[library])
+        ]
     if named:
         message = "the runtime compiled again: " + ", ".join(named[:MAX_NAMED_FOLDERS])
         if len(named) > MAX_NAMED_FOLDERS:

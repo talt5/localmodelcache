@@ -36,6 +36,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 func TestReconcileRecordsConfigErrorEvent(t *testing.T) {
@@ -99,6 +100,17 @@ func TestRunImageValidationRecordsImageValidationEvent(t *testing.T) {
 		}
 	default:
 		t.Fatal("expected an ImageValidation warning event")
+	}
+}
+
+func TestErrorEventFitsAnEvent(t *testing.T) {
+	recorder := events.NewFakeRecorder(1)
+	reconciler := &KernelCacheNodeReconciler{Recorder: recorder}
+	reconciler.recordErrorEvent(&v1alpha1.KernelCacheNode{}, "Reconcile", "ReconcileError", errors.New(strings.Repeat("100% ", 1000)))
+
+	note := strings.TrimPrefix(<-recorder.Events, "Warning ReconcileError ")
+	if len(note) != utils.MaxEventNote || !strings.HasPrefix(note, "100% 100%") {
+		t.Fatalf("expected a note of %d bytes, got %d: %.40s", utils.MaxEventNote, len(note), note)
 	}
 }
 

@@ -69,7 +69,6 @@ func (c CacheFolder) SetVariables(container *corev1.Container) []corev1.EnvVar {
 var refusedCacheEnvs = map[string]string{
 	vllmCacheRootEnv:        "it is the cache path itself, which the webhook sets",
 	"FLASHINFER_CUBIN_DIR":  "it replaces the cubins that the image installs",
-	"TRITON_CACHE_DIR":      "vLLM then keeps the Triton kernels of its compiled models there; TRITON_HOME places Triton's cache",
 	"HOME":                  "it hides the models and tokens of Hugging Face from the runtime",
 	"XDG_CACHE_HOME":        "it brings the models that Hugging Face downloads into the cache",
 	"HF_HOME":               "it places the models that Hugging Face downloads",

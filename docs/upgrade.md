@@ -5,12 +5,21 @@
 The CRDs do not change.
 
 **Kernel caches are captured once more.** The webhook now also points the caches of TileLang, CuTeDSL,
-cuTile, b12x, QuACK, MiniMax M3's attention and SGLang's own kernels into the cache path. The caches
-that it moves are part of a cache's identity, so the caches captured before the upgrade do not fit: each
-workload's Pods start once without their cache, and the next Pod on each GPU or CPU model captures.
-Delete the old `KernelCache`s once the new ones are `Ready`. If a workload sets one of the variables in
+cuTile, b12x, QuACK, MiniMax M3's attention and SGLang's own kernels into the cache path, and places
+Triton's with `TRITON_CACHE_DIR` instead of `TRITON_HOME`. The caches that it moves are part of a cache's
+identity, so the caches captured before the upgrade do not fit: each workload's Pods start once without
+their cache, and the next Pod on each GPU or CPU model captures. Delete the old `KernelCache`s once the
+new ones are `Ready`. If a workload sets one of the variables in
 [Settings of the runtime](kernel-cache.md#settings-of-the-runtime) through `envFrom`, set it under `env`
 to keep it.
+
+**vLLM starts faster from its cache.** With `TRITON_HOME`, vLLM 0.35 did not find the Triton kernels of
+its sampler in the cache, and compiled them again at every start, which took five to ten seconds.
+
+**Captured caches load where a policy pins image digests.** Where a policy engine replaces the tag of
+the runtime's image with its digest after LocalModelCache admits the Pod, as Kyverno's `verifyImages`
+does by default, captured caches never loaded. The caches that these workloads capture after the
+upgrade do.
 
 **Models that vLLM runs without `torch.compile` get a cache**, such as DeepSeek V4.1. Before, their
 capture failed with `NoKernels`. If you set `TRITON_CACHE_DIR` and `TILELANG_CACHE_DIR` to work around it, you can remove
@@ -30,8 +39,43 @@ before the upgrade.
 **Events say whether a start used its cache.** See
 [Did this start use the cache?](troubleshooting.md#did-this-start-use-the-cache)
 
+**A private CA no longer replaces the public ones.** With
+`localmodelcache.storage.caBundleConfigMapName` set, `s3://` and `oci://` downloads trusted only the CAs
+of that ConfigMap, so AWS S3 and public registries failed with `CERTIFICATE_VERIFY_FAILED`. They now
+trust both, as other downloads did. For S3 to trust only your own CA, name its file on the Secret with
+the credentials: `local.cache.ai/s3-cabundle: /etc/ssl/custom-certs/cabundle.crt`.
+
 If you set `kernelcache.mcvImage` to an image of your own, build it from this release: the capture
-program of an earlier one still fails for these models.
+program of an earlier one still fails for models that vLLM runs without `torch.compile`.
+
+**Action required if you run the capture image yourself:** it no longer has the `buildah` program,
+whose build had known vulnerabilities and which captures never used. To create an image in it, run
+`mcv --create` with `--builder oci`, which pushes the image to its registry.
+
+**S3 and Azure sources take only their own folder.** `s3://bucket/models/llama` also downloaded
+`models/llama-instruct`, and every other name that starts with the same text, into the model's folder.
+Now it takes the object of that name or the folder, as `gs://` sources do. A source that relies on
+the start of a name, such as `s3://bucket/models/llama-`, finds no model: name the folder. The models
+that are on the nodes stay as they are. To drop the extra files, delete the cache and create it again.
+
+**Action required for Azure file shares:** their files are now at the root of the model's folder, as
+those of blob containers are. Before, the files of
+`https://<account>.file.core.windows.net/share/models/llama` were in `models/llama/` inside it. The
+models that are on the nodes stay as they are, so delete the caches of such sources, create them
+again, and drop `models/llama/` from the model path of your workloads.
+
+**Credentials and settings of a cache count as given.** `spec.storage.parameters` had no effect
+without `spec.storage.key`. A cache with `pvcRef` whose ServiceAccount does not exist imported without
+credentials. It now waits and reports `ImportCredentialError`: create the ServiceAccount, or remove
+the field.
+
+**You can allow your own private hosts.** Archives, git repositories and Azure storage on a host with
+a private address were always refused. List these hosts in the new Helm value
+`localmodelcache.storage.allowedPrivateHosts`, see
+[Credentials and internal sources](model-cache.md#credentials-and-internal-sources).
+
+The Helm values `enableOciModelSupport`, `ociModelMode` and `storageSecretNameAnnotation` of
+`localmodelcache.storage` are gone. They did nothing.
 
 ## From v0.6 to v0.7
 

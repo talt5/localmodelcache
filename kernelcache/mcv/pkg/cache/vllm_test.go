@@ -446,6 +446,17 @@ func TestVLLMCacheSummary_WithoutGPUNamesTheTargetOfTheKernels(t *testing.T) {
 			want: SummaryTargetInfo{Backend: HIPBackend, Arch: "gfx942", WarpSize: 64},
 		},
 		{
+			// The webhook sets TRITON_CACHE_DIR, so torch and vLLM keep all Triton kernels there.
+			name: "mega-AOT bundle, kernels in the folder of TRITON_CACHE_DIR",
+			build: func(t *testing.T, cacheDir string) string {
+				newMegaAOTCache(t, cacheDir, []string{testRank00})
+				writeTestFile(t, filepath.Join(cacheDir, "modelinfos", "model.json"), []byte(`{"hash":"5d41402a","modelinfo":{}}`))
+				return filepath.Join(cacheDir, "triton", "QW3J5Y2L")
+			},
+			backend: "cuda", arch: 120, warpSize: 32,
+			want: SummaryTargetInfo{Backend: CUDABackend, Arch: "sm_120", WarpSize: 32},
+		},
+		{
 			name:    "per-piecewise binary cache keeps the CUDA version of its environment",
 			build:   newBinaryCache,
 			backend: "cuda", arch: 89, warpSize: 32,
@@ -457,7 +468,9 @@ func TestVLLMCacheSummary_WithoutGPUNamesTheTargetOfTheKernels(t *testing.T) {
 			cacheDir := t.TempDir()
 			writeTritonKernel(t, tc.build(t, cacheDir), tc.backend, tc.arch, tc.warpSize)
 
-			assert.Equal(t, []SummaryTargetInfo{tc.want}, summaryTargets(t, DetectVLLMCache(cacheDir)))
+			vllmCache := DetectVLLMCache(cacheDir)
+			assert.Equal(t, []SummaryTargetInfo{tc.want}, summaryTargets(t, vllmCache))
+			assert.Len(t, vllmCache.compiledKernels, 1, "only Triton's files are its kernels")
 		})
 	}
 }

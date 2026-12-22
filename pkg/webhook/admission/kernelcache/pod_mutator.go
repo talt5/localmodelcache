@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/talt5/localmodelcache/pkg/constants"
+	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
@@ -79,7 +80,7 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 	admitted.name = pod.Name
 
 	// Pods opt in through their template with the kernelcache-supported annotation.
-	supported, valid := parseAnnotationBool(pod.Annotations, constants.KernelCacheSupportedAnnotationKey)
+	supported, valid := kernelcacheutil.ParseAnnotationBool(pod.Annotations, constants.KernelCacheSupportedAnnotationKey)
 	if !valid {
 		return skipped(fmt.Errorf("%s must be true or false, got %q", constants.KernelCacheSupportedAnnotationKey, pod.Annotations[constants.KernelCacheSupportedAnnotationKey]))
 	}
@@ -133,13 +134,9 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 		return skipped(err)
 	}
 
-	sidecarInjection := kernelCacheConfig.DefaultSidecarInjection
-	if value := pod.Annotations[constants.KernelCacheSidecarInjectionAnnotationKey]; strings.TrimSpace(value) != "" {
-		parsed, valid := parseAnnotationBool(pod.Annotations, constants.KernelCacheSidecarInjectionAnnotationKey)
-		if !valid {
-			return skipped(fmt.Errorf("%s must be true or false, got %q", constants.KernelCacheSidecarInjectionAnnotationKey, value))
-		}
-		sidecarInjection = parsed
+	sidecarInjection, valid := kernelcacheutil.CaptureWanted(pod.Annotations, kernelCacheConfig.DefaultSidecarInjection)
+	if !valid {
+		return skipped(fmt.Errorf("%s must be true or false, got %q", constants.KernelCacheSidecarInjectionAnnotationKey, pod.Annotations[constants.KernelCacheSidecarInjectionAnnotationKey]))
 	}
 	// Both change the Pod only when they succeed.
 	var warnings []string
@@ -184,19 +181,6 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
 	return admission.PatchResponseFromRaw(req.Object.Raw, patchedPod).WithWarnings(warnings...)
-}
-
-// parseAnnotationBool reads a true or false annotation, in any case. A missing or empty one is
-// false; valid is false for any other value.
-func parseAnnotationBool(annotations map[string]string, key string) (value, valid bool) {
-	switch strings.ToLower(strings.TrimSpace(annotations[key])) {
-	case "true":
-		return true, true
-	case "false", "":
-		return false, true
-	default:
-		return false, false
-	}
 }
 
 // skipped admits a Pod unchanged and tells its creator why.
