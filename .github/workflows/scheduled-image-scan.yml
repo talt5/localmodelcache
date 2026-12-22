@@ -1,5 +1,5 @@
-name: Twice a week image scan
-# Temporarily adding on push for testing
+name: Image scan
+
 on:
   schedule:
     - cron: "0 0 * * 0,3"
@@ -9,51 +9,41 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  # The findings go to code scanning, on the Security tab.
+  security-events: write
+
 jobs:
-  base-image-scan:
-    name: scan images
+  scan:
+    name: Scan
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        # Every tag that the publishing workflows push from master.
         image:
-          [
-            { name: storage-initializer, file: python/storage-initializer.Dockerfile },
-            { name: localmodelcache-controller, file: localmodel.Dockerfile },
-            { name: localmodelcache-node-agent, file: localmodel-agent.Dockerfile },
-            { name: localmodelcache-kernelcache-agent, file: kernelcache-agent.Dockerfile },
-          ]
+          - localmodelcache-storage-initializer:latest
+          - localmodelcache-controller:latest
+          - localmodelcache-node-agent:latest
+          - localmodelcache-kernelcache-agent:latest
+          - localmodelcache-mcv:latest-minimal
+          - localmodelcache-mcv:latest-unified
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-
-      - name: Security scan on docker image
-        uses: snyk/actions/docker@9adf32b1121593767fc3c057af55b55db032dc04
-        id: docker-image-scan
-        continue-on-error: true
-        env:
-          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+      # Grype needs no account. It reports what an update of a package fixes.
+      - name: Scan the image
+        id: scan
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
-          image: ghcr.io/${{ github.repository_owner }}/${{ matrix.image.name }}
-          args: --severity-threshold=low
-            --file=${{ matrix.image.file }}
-            --sarif-file-output=./application/${{ matrix.image.name }}/docker.snyk.sarif
-          sarif: false
+          image: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          output-format: sarif
+          only-fixed: true
+          fail-build: false
 
-      # Replace any "undefined" or "null" security severity values with 0. The undefined value is used in the case
-      # of license-related findings, which do not indicate a security vulnerability.
-      # See https://github.com/github/codeql-action/issues/2187 for more context.
-      # This can be removed once https://github.com/snyk/cli/pull/5409 is merged.
-      - name: Replace security-severity undefined for license-related findings
-        run: |
-          sudo sed -i 's/"security-severity": "undefined"/"security-severity": "0"/g' ./application/${{ matrix.image.name }}/docker.snyk.sarif
-          sudo sed -i 's/"security-severity": "null"/"security-severity": "0"/g' ./application/${{ matrix.image.name }}/docker.snyk.sarif
-
-      - name: Upload sarif file to Github Code Scanning
-        if: always()
+      - name: Upload the findings
         uses: github/codeql-action/upload-sarif@5c8a8a642e79153f5d047b10ec1cba1d1cc65699 # v3.35.1
         with:
-          sarif_file: application/${{ matrix.image.name }}/docker.snyk.sarif
-          category: ${{ matrix.image.name }}
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+          category: ${{ matrix.image }}
