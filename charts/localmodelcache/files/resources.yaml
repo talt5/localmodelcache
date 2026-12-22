@@ -700,7 +700,8 @@ data:
         "cpuRequest": "100m",
         "cpuLimit": "2",
         "caBundleConfigMapName": "",
-        "caBundleVolumeMountPath": "/etc/ssl/custom-certs"
+        "caBundleVolumeMountPath": "/etc/ssl/custom-certs",
+        "allowedPrivateHosts": []
     }
 kind: ConfigMap
 metadata:

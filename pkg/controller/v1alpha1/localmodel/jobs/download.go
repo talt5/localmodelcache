@@ -36,6 +36,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/constants"
 	"github.com/talt5/localmodelcache/pkg/credentials"
 	pkgtypes "github.com/talt5/localmodelcache/pkg/types"
 	"github.com/talt5/localmodelcache/pkg/utils"
@@ -66,7 +67,7 @@ type Download struct {
 	// URI is the source URI with the target prefix in place of the matched prefix, and OCI
 	// URIs in the oci:// form.
 	URI string
-	// Env is applied last, with ApplyEnv.
+	// Env is applied last, by ApplySettings.
 	Env []corev1.EnvVar
 	// ServiceAccountName gives the credentials when the cache names none.
 	ServiceAccountName string
@@ -118,6 +119,23 @@ func ApplyEnv(container *corev1.Container, env []corev1.EnvVar) {
 	}
 	kept = append(kept, env...)
 	container.Env = kept
+}
+
+// ApplySettings gives a download container the settings that say how it may reach its source. The
+// variables of the URI format come last, since they win.
+func ApplySettings(config *pkgtypes.StorageInitializerConfig, download *Download, container *corev1.Container, volumes *[]corev1.Volume) {
+	if config != nil {
+		if _, _, isOci := utils.ParseOciScheme(download.URI); isOci && config.OciInsecureRegistry {
+			credentials.SetOciInsecureRegistryEnv(container)
+		}
+		if len(config.AllowedPrivateHosts) > 0 {
+			ApplyEnv(container, []corev1.EnvVar{{
+				Name: constants.AllowedPrivateHostsEnvVarKey, Value: strings.Join(config.AllowedPrivateHosts, ","),
+			}})
+		}
+	}
+	credentials.MountCaBundle(config, container, volumes)
+	ApplyEnv(container, download.Env)
 }
 
 // ContainerFromConfig returns the fallback download container built from the

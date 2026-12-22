@@ -32,13 +32,8 @@ data:
         "cpuRequest": "{{ .Values.localmodelcache.storage.resources.requests.cpu }}",
         "cpuLimit": "{{ .Values.localmodelcache.storage.resources.limits.cpu }}",
         "caBundleConfigMapName": "{{ .Values.localmodelcache.storage.caBundleConfigMapName }}",
-        "caBundleVolumeMountPath": "{{ .Values.localmodelcache.storage.caBundleVolumeMountPath }}"
-        {{- if .Values.localmodelcache.storage.enableOciModelSupport }},
-        "enableOciModelSupport": {{ .Values.localmodelcache.storage.enableOciModelSupport | toJson }}
-        {{- end }}
-        {{- if .Values.localmodelcache.storage.ociModelMode }},
-        "ociModelMode": "{{ .Values.localmodelcache.storage.ociModelMode }}"
-        {{- end }}
+        "caBundleVolumeMountPath": "{{ .Values.localmodelcache.storage.caBundleVolumeMountPath }}",
+        "allowedPrivateHosts": {{ .Values.localmodelcache.storage.allowedPrivateHosts | default list | toJson }}
     }
   credentials: |-
     {

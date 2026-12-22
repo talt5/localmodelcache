@@ -323,6 +323,21 @@ For a private CA, set the Helm value `localmodelcache.storage.caBundleConfigMapN
 ConfigMap with the key `cabundle.crt` in the same namespaces. If it is missing, the download Pod waits
 in `ContainerCreating`.
 
+Downloads of `https://` and `http://` sources, such as archives, git repositories and Azure storage,
+refuse a host with a private name or address. Otherwise anyone who may create a cache could read from
+the internal services of the cluster. Allow your own hosts, and those that they redirect to:
+
+```yaml
+localmodelcache:
+  storage:
+    allowedPrivateHosts:
+      - git.corp.example
+      - "*.blob.core.windows.net"      # every name below the domain, for Azure private endpoints
+```
+
+`"*"` allows every host. Loopback and link-local addresses and the metadata services of clouds stay
+refused. Other sources, such as `s3://`, `hf://` and `oci://`, have no such check.
+
 ## Custom download container
 
 Download Jobs run the `localmodelcache-storage-initializer` image built from `python/storage`. To use another

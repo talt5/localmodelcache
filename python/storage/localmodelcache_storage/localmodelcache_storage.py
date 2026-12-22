@@ -88,19 +88,52 @@ _MS_PREFIX = "modelscope://"
 _OCI_PREFIX = "oci://"
 _GIT_RE = r"^https://.+\.git/?$"
 _SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
+# The metadata services of AWS, Google Cloud and Alibaba Cloud that have no link-local address.
+_METADATA_ADDRESSES = {
+    ipaddress.ip_address("fd00:ec2::254"),
+    ipaddress.ip_address("fd20:ce::254"),
+    ipaddress.ip_address("100.100.100.200"),
+}
 _SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "proxy-authorization"}
+
+# Hosts that the administrator allows although they have a private address, separated by commas:
+# a name, "*.example.com" for every name below a domain, or "*" for every host. The Go side sets
+# it from storageInitializer.allowedPrivateHosts.
+_ALLOWED_PRIVATE_HOSTS_ENV = "LOCALMODELCACHE_ALLOWED_PRIVATE_HOSTS"
+
+
+def _is_allowed_private_host(host: str) -> bool:
+    for entry in os.environ.get(_ALLOWED_PRIVATE_HOSTS_ENV, "").split(","):
+        if entry.strip() == "*":
+            return True
+        allowed = entry.strip().rstrip(".").lower()
+        if allowed == host:
+            return True
+        if allowed.startswith("*.") and host.endswith(allowed[1:]):
+            return True
+    return False
 
 
 def _resolve_http_storage_uri(uri: str) -> tuple[str, ...]:
-    """Reject HTTP(S) model locations which target non-public networks."""
+    """Reject HTTP(S) model locations which target non-public networks.
+
+    The administrator can allow hosts with a private address, but not the addresses
+    of the node itself and of the metadata services of clouds.
+    """
     parsed = urlparse(uri)
     if parsed.scheme.lower() not in ("http", "https"):
         return ()
-    host = parsed.hostname
-    normalized_host = (host or "").rstrip(".").lower()
-    if (
-        not normalized_host
-        or normalized_host
+    blocked = f"HTTP storage URI targets a blocked host or IP: {uri}"
+    private = (
+        f"{blocked}. If it is a trusted private host, the administrator can add it to "
+        "the setting storageInitializer.allowedPrivateHosts"
+    )
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not host:
+        raise RuntimeError(blocked)
+    private_allowed = _is_allowed_private_host(host)
+    if not private_allowed and (
+        host
         in {
             "localhost",
             "metadata",
@@ -112,34 +145,37 @@ def _resolve_http_storage_uri(uri: str) -> tuple[str, ...]:
             "host.docker.internal",
             "host.containers.internal",
         }
-        or normalized_host.endswith(
-            (".localhost", ".svc", ".cluster.local", ".internal")
-        )
+        or host.endswith((".localhost", ".svc", ".cluster.local", ".internal"))
     ):
-        raise RuntimeError(f"HTTP storage URI targets a blocked host or IP: {uri}")
+        raise RuntimeError(private)
     try:
-        addresses = {ipaddress.ip_address(normalized_host)}
+        addresses = {ipaddress.ip_address(host)}
     except ValueError:
         try:
             addresses = {
                 ipaddress.ip_address(result[4][0])
-                for result in socket.getaddrinfo(normalized_host, parsed.port or 443)
+                for result in socket.getaddrinfo(host, parsed.port or 443)
             }
         except socket.gaierror as error:
             raise RuntimeError(
                 f"Unable to safely resolve HTTP storage URI host: {uri}"
             ) from error
 
-    if any(
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_multicast
-        or address.is_unspecified
-        or address in _SHARED_ADDRESS_SPACE
-        for address in addresses
-    ):
-        raise RuntimeError(f"HTTP storage URI targets a blocked host or IP: {uri}")
+    for address in addresses:
+        # An IPv4 address in an IPv6 one reaches the same host.
+        target = getattr(address, "ipv4_mapped", None) or address
+        if (
+            target.is_loopback
+            or target.is_link_local
+            or target.is_multicast
+            or target.is_unspecified
+            or target in _METADATA_ADDRESSES
+        ):
+            raise RuntimeError(blocked)
+        if not private_allowed and (
+            target.is_private or target in _SHARED_ADDRESS_SPACE
+        ):
+            raise RuntimeError(private)
     return tuple(str(address) for address in addresses)
 
 

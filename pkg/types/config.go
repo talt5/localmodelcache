@@ -49,6 +49,12 @@ type StorageInitializerConfig struct {
 	// false (secure/verified HTTPS) -- this must be an explicit opt-in, never inferred
 	// from the registry host. Wired via the LOCALMODELCACHE_OCI_INSECURE_REGISTRY env var.
 	OciInsecureRegistry bool `json:"ociInsecureRegistry"`
+	// AllowedPrivateHosts are the hosts of http:// and https:// sources, such as archives, git
+	// repositories and Azure storage, that may have a private address: a host name,
+	// "*.example.com" for every name below a domain, or "*" for every host. Downloads from any
+	// other private host are refused, since whoever creates a cache could read internal services
+	// with them. No entry allows the addresses of the node itself or of cloud metadata services.
+	AllowedPrivateHosts []string `json:"allowedPrivateHosts"`
 	// ModelVolumeSource overrides the default emptyDir volume used as the shared
 	// model staging area between the storage-initializer init container and the
 	// serving container. When nil, emptyDir is used. Any valid corev1.VolumeSource

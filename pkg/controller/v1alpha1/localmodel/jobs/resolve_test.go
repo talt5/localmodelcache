@@ -17,6 +17,7 @@ limitations under the License.
 package jobs
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -31,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	"github.com/talt5/localmodelcache/pkg/constants"
 	"github.com/talt5/localmodelcache/pkg/credentials"
 	pkgtypes "github.com/talt5/localmodelcache/pkg/types"
 )
@@ -189,7 +191,71 @@ func TestApplyEnv(t *testing.T) {
 	}, container.Env)
 }
 
-func TestInjectCredentialsServiceAccounts(t *testing.T) {
+func TestApplySettings(t *testing.T) {
+	for name, tc := range map[string]struct {
+		config      *pkgtypes.StorageInitializerConfig
+		uri         string
+		env         []corev1.EnvVar
+		want        map[string]string
+		wantVolumes int
+	}{
+		"no settings": {uri: "https://git.corp.example/model.git"},
+		"settings that are not set": {
+			config: &pkgtypes.StorageInitializerConfig{}, uri: "oci://registry.example/model",
+		},
+		"private hosts": {
+			config: &pkgtypes.StorageInitializerConfig{AllowedPrivateHosts: []string{"git.corp.example", "*.blob.core.windows.net"}},
+			uri:    "https://git.corp.example/model.git",
+			want:   map[string]string{constants.AllowedPrivateHostsEnvVarKey: "git.corp.example,*.blob.core.windows.net"},
+		},
+		"a registry without TLS": {
+			config: &pkgtypes.StorageInitializerConfig{OciInsecureRegistry: true}, uri: "oci://registry.example/model",
+			want: map[string]string{credentials.OciInsecureRegistryEnvVar: "true"},
+		},
+		"another source does not read the setting of registries": {
+			config: &pkgtypes.StorageInitializerConfig{OciInsecureRegistry: true}, uri: "hf://org/model",
+		},
+		"a CA bundle": {
+			config: &pkgtypes.StorageInitializerConfig{CaBundleConfigMapName: "corp-ca"}, uri: "hf://org/model",
+			want: map[string]string{
+				constants.CaBundleConfigMapNameEnvVarKey:   "corp-ca",
+				constants.CaBundleVolumeMountPathEnvVarKey: constants.DefaultCaBundleVolumeMountPath,
+			},
+			wantVolumes: 1,
+		},
+		"the variables of the URI format win": {
+			config: &pkgtypes.StorageInitializerConfig{AllowedPrivateHosts: []string{"*"}}, uri: "https://git.corp.example/model.git",
+			env:  []corev1.EnvVar{{Name: constants.AllowedPrivateHostsEnvVarKey, Value: "git.corp.example"}},
+			want: map[string]string{constants.AllowedPrivateHostsEnvVarKey: "git.corp.example"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			container := &corev1.Container{Env: []corev1.EnvVar{{Name: "KEPT", Value: "yes"}}}
+			var volumes []corev1.Volume
+			ApplySettings(tc.config, &Download{URI: tc.uri, Env: tc.env}, container, &volumes)
+
+			want := map[string]string{"KEPT": "yes"}
+			maps.Copy(want, tc.want)
+			require.Equal(t, want, envOf(container))
+			require.Len(t, volumes, tc.wantVolumes)
+			require.Len(t, container.VolumeMounts, tc.wantVolumes)
+		})
+	}
+}
+
+// envOf returns the variables of a container, with the Secret and key of those that come from one.
+func envOf(container *corev1.Container) map[string]string {
+	env := map[string]string{}
+	for _, variable := range container.Env {
+		env[variable.Name] = variable.Value
+		if variable.ValueFrom != nil {
+			env[variable.Name] += variable.ValueFrom.SecretKeyRef.Name + "/" + variable.ValueFrom.SecretKeyRef.Key
+		}
+	}
+	return env
+}
+
+func TestInjectCredentials(t *testing.T) {
 	const ns = "jobs"
 	secret := func(name, key string) *corev1.Secret {
 		return &corev1.Secret{
