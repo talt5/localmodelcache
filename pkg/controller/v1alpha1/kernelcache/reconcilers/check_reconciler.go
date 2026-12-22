@@ -47,14 +47,18 @@ const (
 	// The check container mounts the runtime's cache folder and the cache that the linker loaded.
 	checkCacheRoot  = "/workspace/cache"
 	checkSourceRoot = "/workspace/source"
-	// checkIgnoredState is the result of a check that found what the runtime compiled again.
+	// checkUsedState is the result of a check that found nothing that the runtime compiled again,
+	// checkIgnoredState of one that did, and checkFailedState of one that could not tell.
+	checkUsedState    = "Used"
 	checkIgnoredState = "Ignored"
+	checkFailedState  = "Failed"
 )
 
 // KernelCacheCheckReconciler adds the check container to a Pod whose linker loaded a cache, once
 // its runtime is ready: vLLM is ready after it compiled or loaded its kernels. The check lists the
-// compile folders that the runtime made and the cache lacks, and the KernelCacheReconciler reports
-// them. A cache that the runtime ignores does not fit it, and the Pod started as slowly as without.
+// compile folders and the compiled files that the runtime made and the cache lacks, and the
+// KernelCacheReconciler reports them. A cache that the runtime ignores does not fit it, and the Pod
+// started as slowly as without. The KernelCacheLinkerReconciler reports a cache that was used.
 type KernelCacheCheckReconciler struct {
 	client.Client
 	// Reader reads Pods from the API server, so that the update of the ephemeral containers of one

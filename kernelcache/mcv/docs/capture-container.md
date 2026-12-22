@@ -50,14 +50,14 @@ The termination message is the JSON that `mcv --result` writes, at most 4096 byt
 at most 1024 characters:
 
 ```json
-{"state": "Succeeded", "imageReference": "quay.io/example/kernel-cache@sha256:...", "cacheSizeBytes": 123, "completedAt": "..."}
+{"state": "Succeeded", "imageReference": "quay.io/example/kernel-cache@sha256:...", "cacheSizeBytes": 123, "completedAt": "...", "kernels": "tilelang 10, triton 28"}
 ```
 
 | `state` | `reason` | Meaning |
 | --- | --- | --- |
 | `Succeeded` | | The image was pushed. |
 | `Unchanged` | | Nothing changed after `changedAfter`. |
-| `Failed` | `NoKernels` | The files hold no cache that MCV can pack. Not retried. |
+| `Failed` | `NoKernels` | No file is a compiled kernel. Not tried again in this container. |
 | `Failed` | `CaptureFailed` | The push failed three times, the configuration is invalid, the registry token did not arrive, or the deadline passed. |
 
 ## Registry access

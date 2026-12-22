@@ -69,6 +69,7 @@ func TestRestartedGroupCapturesAgain(t *testing.T) {
 	for name, result := range map[string]string{
 		"its producer went while it captured": "",
 		"its capture failed":                  `{"state":"Failed","reason":"CaptureFailed","message":"the registry is down"}`,
+		"its capture found no kernels":        `{"state":"Failed","reason":"NoKernels","message":"no compiled kernels found"}`,
 		"its capture found nothing new":       `{"state":"Unchanged","message":"nothing new"}`,
 	} {
 		t.Run(name, func(t *testing.T) {

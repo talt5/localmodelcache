@@ -58,12 +58,12 @@ func failedTestCapture(reason string) *v1alpha1.KernelCacheCapture {
 }
 
 // A registry that is down fails one capture, and a runtime that had compiled nothing yet finds
-// nothing new. The next Pod of the revision captures again; a runtime that compiled nothing that
-// the capture can pack would not.
+// nothing, or no kernels. The next Pod of the revision captures again; one whose cache is too large
+// would not.
 func TestFailedCaptureReopensForTheNextPod(t *testing.T) {
 	require.True(t, isReopenableCapture(failedTestCapture(kernelCacheCaptureReasonFailed)))
 	require.True(t, isReopenableCapture(failedTestCapture(kernelCacheCaptureReasonProducerGone)))
-	require.False(t, isReopenableCapture(failedTestCapture(kernelCacheCaptureReasonNoKernels)))
+	require.True(t, isReopenableCapture(failedTestCapture(kernelCacheCaptureReasonNoKernels)), "the runtime may not have compiled yet")
 	require.False(t, isReopenableCapture(failedTestCapture(kernelCacheCaptureReasonTooLarge)), "the next Pod's cache is as large")
 	manual := failedTestCapture(kernelCacheCaptureReasonFailed)
 	manual.Labels = nil

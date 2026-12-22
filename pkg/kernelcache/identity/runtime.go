@@ -84,7 +84,9 @@ var serveOnlyFlags = map[string]int{
 
 // runtimeEnvPrefixes name the variables that can change what a runtime compiles, or where it
 // looks for the caches.
-var runtimeEnvPrefixes = []string{"VLLM_", "SGLANG_", "TORCH_", "TORCHINDUCTOR_", "TRITON_", "CUDA_", "FLASHINFER_"}
+var runtimeEnvPrefixes = []string{
+	"VLLM_", "SGLANG_", "TORCH_", "TORCHINDUCTOR_", "TRITON_", "CUDA_", "FLASHINFER_", "TILELANG_", "CUTE_DSL_",
+}
 
 // runtimeEnvNames name the user, since torch names some of its caches after the user and the keys
 // of vLLM's compiled models differ between users.

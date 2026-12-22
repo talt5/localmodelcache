@@ -4,17 +4,39 @@
 
 The CRDs do not change.
 
+**Kernel caches are captured once more.** The webhook now also points the caches of TileLang, CuTeDSL
+and cuTile into the cache path. The caches that it moves are part of a cache's identity, so the caches
+captured before the upgrade do not fit: each workload's Pods start once without their cache, and the
+next Pod on each GPU or CPU model captures. Delete the old `KernelCache`s once the new ones are
+`Ready`. If a workload sets `TILELANG_CACHE_DIR`, `CUTE_DSL_CACHE_DIR` or `CUDA_TILE_CACHE_DIR` through
+`envFrom`, set it under `env` to keep it.
+
+**Captured caches load where a policy pins image digests.** Where a policy engine replaces the tag of
+the runtime's image with its digest after LocalModelCache admits the Pod, as Kyverno's `verifyImages`
+does by default, captured caches never loaded. The caches that these workloads capture after the
+upgrade do.
+
+**Models that vLLM runs without `torch.compile` get a cache**, such as DeepSeek V4.1. Before, their
+capture failed with `NoKernels`. If you set `TRITON_CACHE_DIR` and `TILELANG_CACHE_DIR` to work around it, you can remove
+both. Some of these models' kernels are still compiled at every start: see
+[Kernels that no cache can hold](kernel-cache.md#kernels-that-no-cache-can-hold).
+
+**A capture that finds no kernels is tried again.** After one that failed with `NoKernels`, the later
+Pods of the revision did not capture, and the webhook no longer pointed their caches into the cache
+path, until the Pod template changed. Now the next Pod captures again, also where a capture failed
+before the upgrade.
+
+**Events say whether a start used its cache.** See
+[Did this start use the cache?](troubleshooting.md#did-this-start-use-the-cache)
+
+If you set `kernelcache.mcvImage` to an image of your own, build it from this release: the capture
+program of an earlier one still fails for these models.
+
 **S3 and Azure sources take only their own folder.** `s3://bucket/models/llama` also downloaded
 `models/llama-instruct`, and every other name that starts with the same text, into the model's folder.
 Now it takes the object of that name or the folder, as `gs://` sources do. A source that relies on
 the start of a name, such as `s3://bucket/models/llama-`, finds no model: name the folder. The models
 that are on the nodes stay as they are. To drop the extra files, delete the cache and create it again.
-
-**A policy that pins image digests costs one more capture.** Where a policy engine replaces the tag of
-the runtime's image with its digest after LocalModelCache admits the Pod, as Kyverno's `verifyImages`
-does by default, captured caches never loaded. They do now: the next Pod of each of these workloads
-captures once more, and the Pods after it load that cache. The `KernelCache`s that these workloads
-captured before are of no more use, and you can delete them.
 
 ## From v0.6 to v0.7
 

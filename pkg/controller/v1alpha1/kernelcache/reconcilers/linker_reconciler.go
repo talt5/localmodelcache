@@ -30,10 +30,16 @@ import (
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 )
 
-const kernelCacheNotLoadedEventReason = "KernelCacheNotLoaded"
+const (
+	kernelCacheNotLoadedEventReason   = "KernelCacheNotLoaded"
+	kernelCacheUsedEventReason        = "KernelCacheUsed"
+	kernelCacheCheckFailedEventReason = "KernelCacheCheckFailed"
+)
 
 // KernelCacheLinkerReconciler records an event on a Pod whose linker loaded none of the kernel
-// caches that the Pod has, so that its owner learns why the Pod starts slowly.
+// caches that the Pod has, so that its owner learns why the Pod starts slowly, and on one whose
+// runtime used the cache that its linker loaded. The KernelCacheReconciler reports a runtime that
+// did not use it.
 type KernelCacheLinkerReconciler struct {
 	client.Client
 	Recorder events.EventRecorder
@@ -45,7 +51,14 @@ func (r *KernelCacheLinkerReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	decision, _ := gpumodel.DecisionOf(pod)
-	if decision == nil || decision.Message == "" {
+	if decision == nil {
+		return ctrl.Result{}, nil
+	}
+	if result, _, checked := podCheckResult(pod); checked && decision.KernelCache != "" {
+		r.recordCheck(pod, decision.KernelCache, result)
+		return ctrl.Result{}, nil
+	}
+	if decision.Message == "" {
 		return ctrl.Result{}, nil
 	}
 	// The first Pod on another GPU model is normal. A GPU that nobody can name needs attention.
@@ -57,17 +70,42 @@ func (r *KernelCacheLinkerReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	return ctrl.Result{}, nil
 }
 
+// recordCheck tells the owner of a Pod that its runtime used the cache, and which kernels the cache
+// has, or that the check could not tell.
+func (r *KernelCacheLinkerReconciler) recordCheck(pod *corev1.Pod, kernelCache string, result checkResult) {
+	message := result.Message
+	if len(message) > maxIgnoredEventMessageLength {
+		message = message[:maxIgnoredEventMessageLength] + "..."
+	}
+	switch result.State {
+	case checkUsedState:
+		r.Recorder.Eventf(pod, nil, corev1.EventTypeNormal, kernelCacheUsedEventReason, "CheckKernelCache",
+			"The runtime started with KernelCache %s: %s", kernelCache, message)
+	case checkFailedState:
+		r.Recorder.Eventf(pod, nil, corev1.EventTypeWarning, kernelCacheCheckFailedEventReason, "CheckKernelCache",
+			"Nothing tells whether the runtime used KernelCache %s: %s", kernelCache, message)
+	}
+}
+
 func (r *KernelCacheLinkerReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	// Each Pod passes once, so the event is recorded once.
+	// Each Pod passes once when its linker ends and once when its check does, so each event is
+	// recorded once.
 	finished := predicate.Funcs{
 		CreateFunc:  func(event.CreateEvent) bool { return false },
-		UpdateFunc:  linkerFinished,
+		UpdateFunc:  linkerOrCheckFinished,
 		DeleteFunc:  func(event.DeleteEvent) bool { return false },
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
 	return ctrl.NewControllerManagedBy(mgr).Named("kernelcache-linker").
 		For(&corev1.Pod{}, builder.WithPredicates(finished)).
 		Complete(r)
+}
+
+// linkerOrCheckFinished reports whether the linker of a Pod, or its check, finished with this update.
+func linkerOrCheckFinished(e event.UpdateEvent) bool {
+	oldPod, oldOK := e.ObjectOld.(*corev1.Pod)
+	newPod, newOK := e.ObjectNew.(*corev1.Pod)
+	return linkerFinished(e) || (oldOK && newOK && checkFinished(oldPod, newPod))
 }
 
 // linkerFinished reports whether the linker of a Pod finished with this update.

@@ -404,6 +404,31 @@ func requireWritableCopy(t *testing.T, path string) {
 	require.NoError(t, file.Close())
 }
 
+// SQLite updates the database of cuTile's kernels at each lookup, which a link into the read-only
+// image volume refuses, so the runtime gets a copy of databases of any size.
+func TestKernelCacheLinkerCopiesDatabases(t *testing.T) {
+	requireGNUTools(t)
+	source, target := t.TempDir(), filepath.Join(t.TempDir(), "cache")
+	require.NoError(t, os.MkdirAll(filepath.Join(source, "cutile"), 0o750))
+	content := append([]byte("captured"), make([]byte, 2<<20)...)
+	for _, name := range []string{"cache.db", "cache.db-wal", "kernel.so"} {
+		require.NoError(t, os.WriteFile(filepath.Join(source, "cutile", name), content, 0o400))
+	}
+	require.Equal(t, "team/cache", runLinker(t, driverRoot(t, nil), nil, "", testCPU, "team/cache", source, target).KernelCache)
+
+	for _, name := range []string{"cache.db", "cache.db-wal"} {
+		path := filepath.Join(target, "cutile", name)
+		info, err := os.Lstat(path)
+		require.NoError(t, err)
+		require.True(t, info.Mode().IsRegular(), name)
+		file, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- test directory
+		require.NoError(t, err)
+		require.NoError(t, file.Close())
+	}
+	_, err := os.Readlink(filepath.Join(target, "cutile", "kernel.so"))
+	require.NoError(t, err, "other large files stay linked")
+}
+
 // Inductor opens the lock files it captured for writing. Links to them would point into the
 // read-only image volume and fail with EROFS, so the linker leaves them out.
 func TestKernelCacheLinkerSkipsLockFiles(t *testing.T) {

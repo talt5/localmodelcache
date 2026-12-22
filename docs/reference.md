@@ -81,6 +81,11 @@ The events of the kernel cache:
 | `KernelCacheCapture` | `InvalidRequestedNodeGroup`, `ProducerNodePending`, `AmbiguousNodeGroup`, `NoMatchingNodeGroup`, `InvalidDefaultNodeGroup` | Warning | The capture cannot tell which `KernelCacheNodeGroup` its cache belongs to. |
 | `KernelCacheCapture` | `CaptureNotUsed` | Warning | The capture was not created by the controller for its revision, so no Pod captures into it. |
 | `KernelCacheCapture` | `KernelCacheDeleted` | Normal | Its `KernelCache` was deleted, and the controller does not create it again. |
+| Pod | `KernelCacheUsed` | Normal | The runtime started with the cache that the Pod loaded. The message counts the compiled files of the cache and the new ones by library. |
+| Pod | `KernelCacheCheckFailed` | Warning | The check could not tell whether the runtime used the cache. The message says why. |
+| Pod | `KernelCacheCaptured` | Normal | The Pod captured what its runtime compiled. The message counts the compiled files by library. |
+| Pod | `KernelCacheNotCaptured` | Warning | The capture found nothing in the cache path of the Pod. See [The capture finds nothing](troubleshooting.md#the-capture-finds-nothing). |
+| Pod | `KernelCacheCaptureFailed` | Warning | The capture of the Pod failed. The message says why. |
 | Pod | `KernelCacheNotLoaded` | Normal | The caches that fit the Pod are for other GPU models than its node has. The message names them. |
 | Pod | `KernelCacheNotLoaded` | Warning | The Pod's GPU model is not known, so it loads no cache and captures none. The message says why. See [GPU models](kernel-cache.md#gpu-models). |
 | `KernelCacheNode` | `ReconcileError` | Warning | The kernel cache agent failed to reconcile the node. |

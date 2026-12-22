@@ -68,6 +68,7 @@ const (
 	runtimeResultCapturedAtKey                   = "capturedAt"
 	runtimeResultCompletedAtKey                  = "completedAt"
 	runtimeResultCacheSizeBytesKey               = "cacheSizeBytes"
+	runtimeResultKernelsKey                      = "kernels"
 	runtimeResultSourcePodNameKey                = kernelcacheutil.RuntimeResultSourcePodNameKey
 	runtimeResultSourcePodUIDKey                 = kernelcacheutil.RuntimeResultSourcePodUIDKey
 	runtimeResultCaptureSessionIDKey             = kernelcacheutil.RuntimeResultCaptureSessionIDKey

@@ -480,6 +480,45 @@ func TestCompleteCaptureIsPreparedAgainWhenItsCacheIsOutdated(t *testing.T) {
 	}
 }
 
+// A capture that failed for good leaves the Pods of its revision without a cache, and the webhook
+// says so for each of them. After any other failure the next Pod captures again. That includes a
+// capture that found no kernels: only a Pod that captures gets the variables that move the caches
+// of the runtime into the cache path.
+func TestFailedCaptureIsReportedOrTriedAgain(t *testing.T) {
+	for reason, final := range map[string]bool{"NoKernels": false, "CaptureFailed": false, "CacheTooLarge": true, "CaptureRefused": true} {
+		t.Run(reason, func(t *testing.T) {
+			capture := &v1alpha1.KernelCacheCapture{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: constants.KernelCacheCaptureRevisionName("vllm", "669889f77f", ""), Namespace: "team",
+					Labels: map[string]string{constants.KernelCacheCaptureGeneratedLabelKey: "true"},
+				},
+				Spec: v1alpha1.KernelCacheCaptureSpec{SourceRef: v1alpha1.KernelCacheSourceRef{Kind: workload.KindDeployment, Name: "vllm"}},
+				Status: v1alpha1.KernelCacheCaptureStatus{
+					Phase:      v1alpha1.KernelCacheCapturePhaseFailed,
+					Conditions: []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: reason, Message: "it did not work"}},
+				},
+			}
+			fixture := newPodMutatorFixture()
+			fixture.pod.Annotations[constants.KernelCacheSidecarInjectionAnnotationKey] = "true"
+			fixture.pod.Spec.Containers[0].ReadinessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt(8000)},
+			}}
+			mutator := fixture.mutator(t, `{"enabled": true, "artifactSecurity": {"mode": "none"}, "registry": {"endpoint": "registry.example"}}`, capture)
+
+			response := mutator.Handle(t.Context(), podCreateRequest(t, fixture.pod))
+
+			require.True(t, response.Allowed, response.Result)
+			require.Equal(t, !final, patchesSpec(response))
+			if !final {
+				require.Empty(t, response.Warnings)
+				return
+			}
+			require.Equal(t, []string{"kernel cache capture skipped: KernelCacheCapture " + capture.Name +
+				" failed (" + reason + ": it did not work), and no other Pod captures until it is deleted"}, response.Warnings)
+		})
+	}
+}
+
 // The webhook and the controller compare a capture's artifact with the identity of the cache that
 // a Pod's plan captures, which must be the identity that the Pod looks for.
 func TestThePlanCapturesTheIdentityThatThePodLooksFor(t *testing.T) {
@@ -528,6 +567,7 @@ func TestCaptureFinished(t *testing.T) {
 		{name: "producer gone with artifact", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "ProducerGone", generated: true, hasArtifact: true, wantFinished: true},
 		{name: "producer gone generated capture", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "ProducerGone", generated: true},
 		{name: "capture failed", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "CaptureFailed", generated: true},
+		{name: "no kernels", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "NoKernels", generated: true},
 		// Kubernetes would refuse the capture container of every Pod of the revision.
 		{name: "capture refused", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "CaptureRefused", generated: true, wantFinished: true},
 		{name: "producer gone with ready condition", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "ProducerGone", conditionStatus: metav1.ConditionTrue, generated: true, wantFinished: true},
@@ -586,6 +626,7 @@ func TestCaptureMountUsesTheRuntimesMount(t *testing.T) {
 		"folder by expression": {mount: corev1.VolumeMount{Name: "existing", MountPath: "/cache", SubPathExpr: "$(POD_NAME)"}, err: "subPathExpr"},
 		"read-only":            {mount: corev1.VolumeMount{Name: "existing", MountPath: "/cache", ReadOnly: true}, err: "read-only"},
 		"overlapping parent":   {mount: corev1.VolumeMount{Name: "existing", MountPath: "/"}, err: "overlaps"},
+		"another spelling":     {mount: corev1.VolumeMount{Name: "existing", MountPath: "/cache/"}, want: captureconfig.Volume{Name: "existing"}},
 		"mount somewhere else": {mount: corev1.VolumeMount{Name: "existing", MountPath: "/data"}, want: captureconfig.Volume{Name: "kernel-cache-runtime-0"}},
 	} {
 		t.Run(name, func(t *testing.T) {

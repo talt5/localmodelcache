@@ -23,8 +23,8 @@ const (
 	// complete, such as when its image could not be pulled or the registry did not take the
 	// image.
 	KernelCacheCaptureReasonFailed = "CaptureFailed"
-	// KernelCacheCaptureReasonNoKernels marks a capture of a runtime that wrote nothing that a
-	// kernel cache holds. Capturing it again would find nothing either.
+	// KernelCacheCaptureReasonNoKernels marks a capture of a runtime that wrote no compiled kernels
+	// to its cache path. It may not have compiled yet, such as when its probe passes too early.
 	KernelCacheCaptureReasonNoKernels = "NoKernels"
 	// KernelCacheCaptureReasonTooLarge marks a capture of a cache larger than
 	// kernelcache.captureSizeLimit. Capturing it again would find as much.
@@ -40,7 +40,13 @@ const (
 )
 
 // CaptureCanRetry reports whether the next Pod of a revision captures again after the
-// revision's capture failed for this reason.
+// revision's capture failed for this reason. One that found no kernels pushed nothing, so trying
+// again costs next to nothing, and only a Pod that captures gets the variables that move the
+// runtime's caches into the cache path.
 func CaptureCanRetry(reason string) bool {
-	return reason == KernelCacheCaptureReasonProducerGone || reason == KernelCacheCaptureReasonFailed
+	switch reason {
+	case KernelCacheCaptureReasonProducerGone, KernelCacheCaptureReasonFailed, KernelCacheCaptureReasonNoKernels:
+		return true
+	}
+	return false
 }

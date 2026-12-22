@@ -336,16 +336,73 @@ the Pod, which for a Deployment is the ReplicaSet controller, so read the contro
 kubectl logs -n localmodelcache deployment/localmodelcache-controller-manager | grep -i 'kernel cache'
 ```
 
+### Did this start use the cache?
+
+The events of the Pod say it, about when its runtime becomes ready:
+
+```sh
+kubectl get events -n <namespace> --field-selector involvedObject.name=<pod>
+```
+
+| Event | Means |
+| --- | --- |
+| `KernelCacheUsed` | The runtime started with the cache. The message counts the compiled files that the cache holds, by library, and the new ones that the runtime added. |
+| `KernelCacheIgnored` | The Pod loaded the cache, and its runtime compiled again. |
+| `KernelCacheNotLoaded` | The Pod had caches, and none was for its GPU or CPU model. |
+| `KernelCacheCaptured` | The Pod started without a cache, and captured what it compiled for the next ones. The message counts the compiled files by library. |
+| `KernelCacheNotCaptured`, `KernelCacheCaptureFailed` | The Pod started without a cache, and its capture found nothing or failed. The message says why. |
+
+A Pod without any of them has no kernel cache: look for a `KernelCacheSkipped` event on its
+Deployment. The log of the init container `kernel-cache-linker` names the cache that it linked, as
+long as the Pod exists:
+
+```sh
+kubectl logs <pod> -n <namespace> -c kernel-cache-linker
+```
+
+The runtime's own log shows it too. vLLM reports the kernels of Triton, TileLang and CuTeDSL in the
+line `JIT kernel warmup finished in`. TileLang writes `TileLang begins to compile kernel` for each
+kernel that it compiles, and nothing for those that it loads from the cache. When that time stays high
+although the cache was used, see
+[Kernels that no cache can hold](kernel-cache.md#kernels-that-no-cache-can-hold).
+
+### The capture finds nothing
+
+A `KernelCacheCapture` that is `Unchanged` with `the runtime wrote nothing`, or `Failed` with
+`NoKernels`, found no compiled kernels in the cache path of the runtime container, `/var/cache/vllm`
+unless the container sets `VLLM_CACHE_ROOT`. The webhook sets this path in the variables of the
+container, and `HOME` does not change it. Look at what is in the folder now, and which variables the
+processes really have:
+
+```sh
+kubectl exec <pod> -n <namespace> -c <container> -- sh -c 'ls -A "$VLLM_CACHE_ROOT"
+  for p in /proc/[0-9]*; do
+    tr "\0" " " <$p/cmdline | cut -c1-60
+    tr "\0" "\n" <$p/environ | grep -E "^(VLLM_CACHE_ROOT|TRITON_HOME|TILELANG_CACHE_DIR)="
+  done 2>/dev/null'
+```
+
+| What you see | Cause | Fix |
+| --- | --- | --- |
+| The folder has kernels now, such as in `tilelang` or `triton` | The container was ready before the runtime compiled, so the capture was too early | Use a readiness probe that passes only then, such as vLLM's `/health` on its port. |
+| The folder is empty, and vLLM's processes lack the variables or have others | A start script or an entrypoint replaces them | Keep the variables of the container in the script. |
+| The folder is empty, and the container runs no vLLM | `local.cache.ai/kernelcache-container` names another container | Name the runtime container. |
+| The folder has only files such as `modelinfos` | The runtime compiles nothing, or a library keeps its kernels elsewhere | Point the library's cache there, as [Settings of the runtime](kernel-cache.md#settings-of-the-runtime) shows. |
+
+The next Pod of the revision captures again.
+
+### Signs and causes
+
 | Sign | Cause | Fix |
 | --- | --- | --- |
 | No kernel cache, no log | The Pod is not owned by a Deployment, lacks `local.cache.ai/kernelcache-supported: "true"`, or the controller was down when it was created | See [Opt in a Deployment](kernel-cache.md#opt-in-a-deployment). |
 | `Kernel cache mount skipped` in the controller's log, or a `KernelCacheSkipped` event on the Deployment | The cache could not be mounted, for example because its registry does not answer, or a volume of the Pod overlaps its path | Fix what the log names. |
 | `Kernel cache capture skipped` in the controller's log, or a `KernelCacheSkipped` event on the Deployment | The Pod cannot capture, for example because the runtime container has no readiness or startup probe | Fix what the log names. |
-| The `KernelCacheCapture` is `Failed` with `NoKernels` | The runtime compiled nothing into the cache path | See [Settings of the runtime](kernel-cache.md#settings-of-the-runtime). |
+| The `KernelCacheCapture` is `Failed` with `NoKernels`, or `Unchanged` with `the runtime wrote nothing` | The capture found no compiled kernels in the cache path | See [The capture finds nothing](#the-capture-finds-nothing). |
+| A `KernelCacheSkipped` event on the Deployment says that `no other Pod captures until it is deleted` | The capture of the revision failed in a way that its other Pods would repeat | See the two rows about `CacheTooLarge` and `CaptureRefused`. |
 | The `KernelCacheCapture` is `Failed` with `CaptureFailed` | The registry did not take the image, or the capture container did not start in five minutes, for example because its image cannot be pulled, or ran out of the Pod's memory. The message says which | The next Pod of the revision captures again. To make one now, delete a Pod of the Deployment. |
 | The `KernelCacheCapture` is `Failed` with `CacheTooLarge` | The runtime wrote more than `kernelcache.captureSizeLimit` into the cache path, such as a model that it downloads or converts there | Move the data out of the cache path, or raise the limit, then delete the `KernelCacheCapture`. The next Pod captures. |
 | The `KernelCacheCapture` is `Failed` with `CaptureRefused` | A policy of the cluster refuses ephemeral containers. The message names it | Allow the controller's ServiceAccount, then delete the `KernelCacheCapture`. See [Capture](kernel-cache.md#capture). |
-| The `KernelCacheCapture` is `Unchanged` with `the runtime wrote nothing` | The runtime does not keep its compile caches in the cache path | Point them there, as [Settings of the runtime](kernel-cache.md#settings-of-the-runtime) shows. |
 | A `KernelCacheCapture` gets a `CaptureNotUsed` event | The capture was not created by the controller for this revision | Delete it. The next Pod of the revision captures. |
 | The `KernelCacheCapture` is `Complete`, and its `Ready` condition says `SignerUnavailable`, `SigningFailed` or `RegistryUnavailable` | The image is in the registry, but the controller could not sign it, for example because cert-manager has not issued the Secret `kernelcache-signer` | Fix what the message names. The controller tries again every minute. |
 | A deleted `KernelCache` is not created again | The controller does not create it again from its capture | Nothing: the next Pod of the revision that loads no cache captures a new one. To stop using the kernel cache, remove the opt-in annotation. |

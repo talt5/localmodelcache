@@ -287,7 +287,7 @@ func (r *KernelCacheCaptureControllerReconciler) followCapture(
 	if !hasEphemeralContainer(pod, name) {
 		container, err := captureContainer(pod, plan, capture, session.ID, cfg)
 		if err != nil {
-			return ctrl.Result{}, r.recordCaptureResult(ctx, capture, plan, failedCaptureResult(fmt.Sprintf("cannot capture in Pod %s: %s", pod.Name, err)))
+			return ctrl.Result{}, r.recordCaptureResult(ctx, pod, capture, plan, failedCaptureResult(fmt.Sprintf("cannot capture in Pod %s: %s", pod.Name, err)))
 		}
 		if cfg.Registry.Auth.Type == kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken {
 			if result, err := r.issueRegistryAccess(ctx, pod, capture, cfg); err != nil || result.RequeueAfter > 0 {
@@ -311,7 +311,7 @@ func (r *KernelCacheCaptureControllerReconciler) followCapture(
 				// refuse it in every Pod of the revision.
 				result := failedCaptureResult(fmt.Sprintf("Kubernetes refused the capture container in Pod %s: %s", pod.Name, err))
 				result[runtimeResultReasonKey] = kernelcacheutil.KernelCacheCaptureReasonRefused
-				return ctrl.Result{}, r.recordCaptureResult(ctx, capture, plan, result)
+				return ctrl.Result{}, r.recordCaptureResult(ctx, pod, capture, plan, result)
 			}
 			return ctrl.Result{}, err
 		}
@@ -319,7 +319,7 @@ func (r *KernelCacheCaptureControllerReconciler) followCapture(
 		return ctrl.Result{RequeueAfter: captureCheckInterval}, nil
 	}
 	if result, done := captureContainerResult(pod, session.ID, startedAt, time.Now()); done {
-		return ctrl.Result{}, r.recordCaptureResult(ctx, capture, plan, result)
+		return ctrl.Result{}, r.recordCaptureResult(ctx, pod, capture, plan, result)
 	}
 	if cfg.Registry.Auth.Type == kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken {
 		if result, err := r.issueRegistryAccess(ctx, pod, capture, cfg); err != nil || result.RequeueAfter > 0 {
@@ -352,9 +352,10 @@ func (r *KernelCacheCaptureControllerReconciler) issueRegistryAccess(ctx context
 
 // recordCaptureResult records the result of the capture's session. The capture reconciler
 // completes the capture from it.
-func (r *KernelCacheCaptureControllerReconciler) recordCaptureResult(ctx context.Context, capture *v1alpha1.KernelCacheCapture, plan captureconfig.Plan, result map[string]string) error {
+func (r *KernelCacheCaptureControllerReconciler) recordCaptureResult(ctx context.Context, pod *corev1.Pod, capture *v1alpha1.KernelCacheCapture, plan captureconfig.Plan, result map[string]string) error {
 	session := *capture.Status.ActiveSession
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	recorded := false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &v1alpha1.KernelCacheCapture{}
 		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(capture), current); err != nil {
 			return client.IgnoreNotFound(err)
@@ -369,8 +370,46 @@ func (r *KernelCacheCaptureControllerReconciler) recordCaptureResult(ctx context
 			return err
 		}
 		current.Status.RuntimeResult = status
-		return r.Status().Update(ctx, current)
+		if err := r.Status().Update(ctx, current); err != nil {
+			return err
+		}
+		recorded = true
+		return nil
 	})
+	if recorded {
+		r.recordCaptureEvent(pod, capture, result)
+	}
+	return err
+}
+
+// recordCaptureEvent tells the owner of the Pod what came of its capture: which kernels the next
+// Pods start with, or why they compile them again.
+func (r *KernelCacheCaptureControllerReconciler) recordCaptureEvent(pod *corev1.Pod, capture *v1alpha1.KernelCacheCapture, result map[string]string) {
+	if r.Recorder == nil {
+		return
+	}
+	message := result[runtimeResultMessageKey]
+	if len(message) > maxIgnoredEventMessageLength {
+		message = message[:maxIgnoredEventMessageLength] + "..."
+	}
+	switch result[runtimeResultStateKey] {
+	case runtimeResultSucceededState:
+		// vLLM's compiled models are no compiled files of a library.
+		kernels := "vLLM's compiled models"
+		if libraries := result[runtimeResultKernelsKey]; libraries != "" {
+			kernels = "compiled files of " + libraries
+		}
+		r.Recorder.Eventf(pod, capture, corev1.EventTypeNormal, "KernelCacheCaptured", "CaptureKernelCache",
+			"KernelCacheCapture %s has what the runtime compiled: %s", capture.Name, kernels)
+	case runtimeResultUnchangedState:
+		// Only a Pod that loaded no cache captures, so it compiled its kernels, and not where the
+		// capture looks.
+		r.Recorder.Eventf(pod, capture, corev1.EventTypeWarning, "KernelCacheNotCaptured", "CaptureKernelCache",
+			"KernelCacheCapture %s found nothing, so the next Pods compile their kernels again: %s", capture.Name, message)
+	case runtimeResultFailedState:
+		r.Recorder.Eventf(pod, capture, corev1.EventTypeWarning, "KernelCacheCaptureFailed", "CaptureKernelCache",
+			"KernelCacheCapture %s failed, so the next Pods compile their kernels again: %s", capture.Name, message)
+	}
 }
 
 // ensureCaptureForPod returns the name of the capture for the Pod's revision, place in its group
