@@ -14,6 +14,7 @@
 
 import asyncio
 import base64
+import contextlib
 import fnmatch
 from functools import partial
 import glob
@@ -1620,31 +1621,26 @@ class Storage(object):
             share_client = share_service_client.get_share_client(share_name)
             file_count = 0
             share_files = []
-            max_depth = 5
-            stack = [(prefix, max_depth)]
-            while stack:
-                curr_prefix, depth = stack.pop()
-                if depth < 0:
-                    continue
+            directories = [prefix]
+            while directories:
+                directory = directories.pop()
                 for item in share_client.list_directories_and_files(
-                    directory_name=curr_prefix
+                    directory_name=directory
                 ):
+                    path = f"{directory}/{item.name}".lstrip("/")
                     if item.is_directory:
-                        stack.append(
-                            ("/".join([curr_prefix, item.name]).strip("/"), depth - 1)
-                        )
+                        directories.append(path)
                     else:
-                        share_files.append((curr_prefix, item))
-            for prefix, file_item in share_files:
-                parts = [prefix] if prefix else []
-                parts.append(file_item.name)
-                file_path = "/".join(parts).lstrip("/")
-                if not _should_download(file_path, allow_patterns, ignore_patterns):
+                        share_files.append(path)
+            for file_path in share_files:
+                # Below the model's folder, a file has its path below that of the URI.
+                relative_path = file_path[len(prefix) :].lstrip("/")
+                if not _should_download(relative_path, allow_patterns, ignore_patterns):
                     logger.info("Skipping %s due to file pattern filter", file_path)
                     continue
-                dest_path = os.path.join(out_dir, file_path)
+                dest_path = os.path.join(out_dir, relative_path)
                 Path(os.path.dirname(dest_path)).mkdir(parents=True, exist_ok=True)
-                logger.info("Downloading: %s to %s", file_item.name, dest_path)
+                logger.info("Downloading: %s to %s", file_path, dest_path)
                 file_client = share_client.get_file_client(file_path)
                 with open(dest_path, "wb+") as f:
                     data = file_client.download_file()
@@ -1860,6 +1856,22 @@ class Storage(object):
                         if not rel:
                             continue
                         member.name = rel
+                        if member.islnk():
+                            # A hard link has the path of its target in the image.
+                            target = member.linkname
+                            if not target.startswith(_OCI_MODELS_PREFIX):
+                                raise RuntimeError(
+                                    "OCI image %s: %s is a hard link to %s, which is "
+                                    "not in /models/" % (uri, name, target)
+                                )
+                            member.linkname = target[len(_OCI_MODELS_PREFIX) :]
+                        # Refuses paths and links that leave the folder.
+                        member = tarfile.data_filter(member, out_dir)
+                        if not member.isdir():
+                            # A lower layer or an earlier attempt can have left a file here.
+                            # Writing into it would change every other link to it.
+                            with contextlib.suppress(FileNotFoundError):
+                                os.unlink(os.path.join(out_dir, member.name))
                         tar.extract(member, path=out_dir, filter="data")
                         extracted_any = True
 
