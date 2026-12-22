@@ -98,7 +98,7 @@ $ helm install localmodelcache oci://ghcr.io/talt5/charts/localmodelcache --vers
 | localmodelcache.localmodelnode.controller.tag | string | `""` |  |
 | localmodelcache.localmodelnode.controller.tolerations | list | `[]` | Tolerations of the node agent, and of the download Jobs it creates on its node. Example: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]. |
 | localmodelcache.storage.allowedPrivateHosts | list | `[]` | Hosts of `https://` and `http://` sources, such as archives, git repositories and Azure storage, that may have a private address. Example: ["git.corp.example", "*.blob.core.windows.net"], where `*.` stands for every name below the domain. `"*"` allows every host. Downloads from other private hosts are refused. |
-| localmodelcache.storage.caBundleConfigMapName | string | `""` | ConfigMap with the CA certificates (key cabundle.crt) that downloads trust. Create it in every namespace that runs download Jobs: localmodelcache.localmodel.jobNamespace, and the namespace of each shared-PVC cache. A ConfigMap named by the storage credentials takes precedence. |
+| localmodelcache.storage.caBundleConfigMapName | string | `""` | ConfigMap with the CA certificates (key cabundle.crt) that downloads trust next to the public ones. Create it in every namespace that runs download Jobs: localmodelcache.localmodel.jobNamespace, and the namespace of each shared-PVC cache. A ConfigMap named by the storage credentials takes precedence. |
 | localmodelcache.storage.caBundleVolumeMountPath | string | `"/etc/ssl/custom-certs"` |  |
 | localmodelcache.storage.image | string | `"ghcr.io/talt5/localmodelcache-storage-initializer"` |  |
 | localmodelcache.storage.resources.limits.cpu | string | `"2"` |  |

@@ -40,7 +40,7 @@ trust both, as other downloads did. For S3 to trust only your own CA, name its f
 the credentials: `local.cache.ai/s3-cabundle: /etc/ssl/custom-certs/cabundle.crt`.
 
 If you set `kernelcache.mcvImage` to an image of your own, build it from this release: the capture
-program of an earlier one still fails for these models.
+program of an earlier one still fails for models that vLLM runs without `torch.compile`.
 
 **S3 and Azure sources take only their own folder.** `s3://bucket/models/llama` also downloaded
 `models/llama-instruct`, and every other name that starts with the same text, into the model's folder.

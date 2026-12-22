@@ -13,7 +13,7 @@ localmodelcache:
         # -- Memory of the download container. Hugging Face downloads buffer up to about a quarter of it.
         memory: 4Gi
         cpu: '2'
-    # -- ConfigMap with the CA certificates (key cabundle.crt) that downloads trust. Create it in every namespace that runs download Jobs: localmodelcache.localmodel.jobNamespace, and the namespace of each shared-PVC cache. A ConfigMap named by the storage credentials takes precedence.
+    # -- ConfigMap with the CA certificates (key cabundle.crt) that downloads trust next to the public ones. Create it in every namespace that runs download Jobs: localmodelcache.localmodel.jobNamespace, and the namespace of each shared-PVC cache. A ConfigMap named by the storage credentials takes precedence.
     caBundleConfigMapName: ''
     caBundleVolumeMountPath: /etc/ssl/custom-certs
     # -- Hosts of `https://` and `http://` sources, such as archives, git repositories and Azure storage, that may have a private address. Example: ["git.corp.example", "*.blob.core.windows.net"], where `*.` stands for every name below the domain. `"*"` allows every host. Downloads from other private hosts are refused.
