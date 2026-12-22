@@ -195,7 +195,7 @@ func TestPinCacheEnvironment(t *testing.T) {
 	defaults := func(root string) []corev1.EnvVar {
 		return []corev1.EnvVar{
 			{Name: "CUDA_CACHE_PATH", Value: root + "/nv"},
-			{Name: "TRITON_HOME", Value: root + "/triton"},
+			{Name: "TRITON_CACHE_DIR", Value: root + "/triton"},
 			{Name: "TORCHINDUCTOR_CACHE_DIR", Value: root + "/inductor"},
 			{Name: "FLASHINFER_WORKSPACE_BASE", Value: root + "/flashinfer"},
 			{Name: "TILELANG_CACHE_DIR", Value: root + "/tilelang"},
@@ -274,7 +274,7 @@ func TestPinCacheEnvironment(t *testing.T) {
 			env: []corev1.EnvVar{
 				{Name: vllmCacheRootEnv, Value: "/a"},
 				{Name: "CUDA_CACHE_PATH", Value: "/b"},
-				{Name: "TRITON_HOME", Value: "/c"},
+				{Name: "TRITON_CACHE_DIR", Value: "/c"},
 				{Name: "TORCHINDUCTOR_CACHE_DIR", Value: "/d"},
 				{Name: "FLASHINFER_WORKSPACE_BASE", Value: "/e"},
 				{Name: "TILELANG_CACHE_DIR", Value: "/g"},
@@ -289,7 +289,7 @@ func TestPinCacheEnvironment(t *testing.T) {
 			want: []corev1.EnvVar{
 				{Name: vllmCacheRootEnv, Value: "/a"},
 				{Name: "CUDA_CACHE_PATH", Value: "/b"},
-				{Name: "TRITON_HOME", Value: "/c"},
+				{Name: "TRITON_CACHE_DIR", Value: "/c"},
 				{Name: "TORCHINDUCTOR_CACHE_DIR", Value: "/d"},
 				{Name: "FLASHINFER_WORKSPACE_BASE", Value: "/e"},
 				{Name: "TILELANG_CACHE_DIR", Value: "/g"},
@@ -327,6 +327,15 @@ func TestPinCacheEnvironment(t *testing.T) {
 				defaults(defaultVLLMCachePath)...),
 		},
 		{
+			// TRITON_CACHE_DIR would win over it.
+			name:          "leaves Triton's cache where TRITON_HOME puts it",
+			env:           []corev1.EnvVar{{Name: "TRITON_HOME", Value: "/elsewhere"}},
+			ociPath:       defaultOCIPath,
+			containerPath: defaultVLLMCachePath,
+			want: append([]corev1.EnvVar{{Name: "TRITON_HOME", Value: "/elsewhere"}, {Name: vllmCacheRootEnv, Value: defaultVLLMCachePath}},
+				without(defaults(defaultVLLMCachePath), "TRITON_CACHE_DIR")...),
+		},
+		{
 			name:          "leaves a Triton cache path alone",
 			ociPath:       tritonOCIPath,
 			containerPath: "/cache/triton",
@@ -354,7 +363,7 @@ func TestPinCacheEnvironment(t *testing.T) {
 }
 
 // The webhook sets only the variables that move a cache into the cache path, never one that
-// changes what a runtime loads or where the vLLM keeps its compiled models.
+// changes what a runtime loads.
 func TestPinCacheEnvironmentLeavesTheseAlone(t *testing.T) {
 	container := &corev1.Container{}
 	PinCacheEnvironment(container, defaultOCIPath, defaultVLLMCachePath)
@@ -365,8 +374,6 @@ func TestPinCacheEnvironmentLeavesTheseAlone(t *testing.T) {
 	for _, name := range []string{
 		// Replaces the cubins that the image installs with flashinfer-cubin.
 		"FLASHINFER_CUBIN_DIR",
-		// Moves the Triton kernels of vLLM's compiled models out of their folders.
-		"TRITON_CACHE_DIR",
 		// vLLM keeps DeepGEMM's kernels in VLLM_CACHE_ROOT, and SGLang in SGLANG_CACHE_DIR.
 		"DG_JIT_CACHE_DIR",
 		// Holds Humming's locks, which are no kernels.

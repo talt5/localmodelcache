@@ -121,7 +121,7 @@ the cache path, unless the runtime container sets the variable itself:
 | --- | --- | --- |
 | `VLLM_CACHE_ROOT` | the cache path | vLLM's compiled models. vLLM 0.35 also keeps DeepGEMM's kernels there (`deep_gemm`). |
 | `CUDA_CACHE_PATH` | `nv` | The CUDA driver's JIT cache. Without it, the driver compiles its kernels again at every start: in a test of vLLM 0.35.0 with Qwen3-0.6B, a start from the kernel cache took 109 seconds without it and 53 with it. |
-| `TRITON_HOME` | `triton` | Triton's kernels and launchers that are compiled outside vLLM's models. |
+| `TRITON_CACHE_DIR` | `triton` | Triton's kernels and launchers. Without it, vLLM 0.35 does not find those of its sampler in the cache, and compiles them again at every start. The webhook does not set it when the container sets `TRITON_HOME`, which places them as well. |
 | `TORCHINDUCTOR_CACHE_DIR` | `inductor` | Inductor's cache, for runtimes that do not set their own, such as SGLang before 1.0 with `--enable-torch-compile`. vLLM on GPUs sets its own in its compiled models. |
 | `FLASHINFER_WORKSPACE_BASE` | `flashinfer` | FlashInfer's autotuning, which vLLM 0.35 runs at every start, and its JIT modules and the cubins that it downloads, for images without `flashinfer-jit-cache` and `flashinfer-cubin`. |
 | `TILELANG_CACHE_DIR` | `tilelang` | TileLang's kernels, such as those of vLLM 0.34 for DeepSeek V4 and later. |
@@ -129,7 +129,7 @@ the cache path, unless the runtime container sets the variable itself:
 | `CUDA_TILE_CACHE_DIR` | `cutile` | cuTile's kernels, which FlashInfer 0.7 uses. |
 | `FLASH_ATTENTION_CUTE_DSL_CACHE_DIR` | `flashattention` | FlashAttention 4's kernels, which vLLM uses on Blackwell GPUs. FlashAttention writes them to disk only when `FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED` is `1`, so the webhook sets that too, unless the container sets either variable itself. |
 | `HUMMING_CACHE_DIR` | `humming` | Humming's kernels, which vLLM 0.32 and later prefer for quantized models on Hopper GPUs, such as the H100. |
-| `SGLANG_CACHE_DIR` | `sglang` | SGLang 1.0's caches: DeepGEMM, CuTe, Triton and its other compiled kernels. The capture leaves out the data that SGLang keeps there too: folders named `paged_experts`, `model_streamer` or `ple`, wherever they are in the cache path. The webhook does not set it when the container sets `SGLANG_USE_SGL_FA3_KERNEL` to anything but a true value (`true`, `1`, `yes`, `y` or `on`), since SGLang then needs the `kernels.lock` that its image keeps in its own cache folder. The cache of such a Pod lacks what SGLang compiles into that folder. |
+| `SGLANG_CACHE_DIR` | `sglang` | SGLang 1.0's caches: DeepGEMM, CuTe and its other compiled kernels. The capture leaves out the data that SGLang keeps there too: folders named `paged_experts`, `model_streamer` or `ple`, wherever they are in the cache path. The webhook does not set it when the container sets `SGLANG_USE_SGL_FA3_KERNEL` to anything but a true value (`true`, `1`, `yes`, `y` or `on`), since SGLang then needs the `kernels.lock` that its image keeps in its own cache folder. The cache of such a Pod lacks what SGLang compiles into that folder. |
 
 The capture takes any compiled kernels in the cache path, whatever library made them. To add a
 library that is not in this table, set its variable to a folder of the cache path in the runtime
@@ -166,8 +166,6 @@ The webhook leaves some variables alone on purpose:
 
 - `FLASHINFER_CUBIN_DIR` would replace the cubins that the image installs with `flashinfer-cubin`,
   as the vLLM images do, and FlashInfer would download them, which fails in an air-gapped cluster.
-- `TRITON_CACHE_DIR`, when it is set, is where vLLM keeps the Triton kernels of the models that it
-  compiles, instead of in their folders.
 - `XDG_CACHE_HOME` would bring the models that Hugging Face downloads into the cache.
 
 vLLM images before 0.11.1 download FlashInfer's cubins into `~/.cache/flashinfer` when they are built.
@@ -176,15 +174,15 @@ air-gapped cluster. Set `FLASHINFER_WORKSPACE_BASE: /root` in the runtime contai
 Later images install the cubins with `flashinfer-cubin`, which the variable does not move.
 
 The caches that the webhook moves, and their folders, are part of the cache's identity: a cache
-captured before it moved one lacks it, and does not fit. These runtimes need a setting of their own:
+captured before it moved one lacks it, and does not fit. So are the variables that you set, so the next
+Pod captures once more after you set one.
 
-| Runtime | Variables | Without them |
-| --- | --- | --- |
-| vLLM with Humming's kernels, where `HOME` cannot be written, as on OpenShift when nothing sets it | `HUMMING_TMP_DIR: /tmp/humming` | Humming fails with `Permission denied: '/.humming'`, with or without the kernel cache, because it keeps its locks under `HOME`. |
-| vLLM on CPUs, on OpenShift | `TRITON_CACHE_DIR: /var/cache/vllm/triton` | vLLM does not start, with or without the kernel cache, because `HOME` is `/`. This was found before the webhook set `TRITON_HOME`, which may be enough now; it has not been tested since. |
+On OpenShift, vLLM on CPUs does not start without a `TRITON_CACHE_DIR` that it can write to, because
+`HOME` is `/`. The webhook sets it in the Pods that use the kernel cache. Set it yourself in others.
 
-The variables that you set are part of the cache's identity, so the next Pod captures once more after you
-set one.
+Humming keeps its locks under `HOME`, with or without the kernel cache. Where `HOME` cannot be written,
+as on OpenShift when nothing sets it, vLLM fails with `Permission denied: '/.humming'` once it uses a
+kernel of Humming. Set `HUMMING_TMP_DIR` to a folder that it can write to, such as `/tmp/humming`.
 
 ### Kernels that no cache can hold
 
@@ -356,8 +354,9 @@ holds and what the runtime added:
 KernelCacheUsed: The runtime started with KernelCache inference/deepseek-v41: compiled files in the cache: tilelang 10, triton 28; new compiled files: none
 ```
 
-A runtime compiled again when it made a new folder of compiled models, or as many new compiled files of
-a library as the cache holds of it.
+A runtime compiled again when it made a new folder of compiled models. A cache without any, such as that
+of DeepSeek V4.1, is judged by its libraries: the runtime compiled again when it made as many new compiled
+files of one as the cache holds of it.
 
 When the runtime compiled again, the controller records a Warning event `KernelCacheIgnored` on the
 Pod and on the `KernelCache`, and lists the Pod in `status.ignoredBy`, which keeps the last ten. The

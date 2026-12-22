@@ -320,8 +320,8 @@ For S3, the Secret holds `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Annota
 `local.cache.ai/s3-endpoint` and the other `local.cache.ai/s3-*` settings if the storage is not AWS.
 
 For a private CA, set the Helm value `localmodelcache.storage.caBundleConfigMapName`, and create that
-ConfigMap with the key `cabundle.crt` in the same namespaces. If it is missing, the download Pod waits
-in `ContainerCreating`.
+ConfigMap with the key `cabundle.crt` in the same namespaces. Downloads then trust it next to the public
+CAs. If the ConfigMap is missing, the download Pod waits in `ContainerCreating`.
 
 ## Custom download container
 

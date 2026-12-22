@@ -220,7 +220,7 @@ def test_deep_blob(mock_storage, mock_makedirs):  # pylint: disable=unused-argum
 def test_blob_file(mock_storage, mock_makedirs):  # pylint: disable=unused-argument
     # given
     blob_path = "https://accountname.blob.core.windows.net/container/somefile.text"
-    paths = ["somefile"]
+    paths = ["somefile.text"]
     fq_item_paths = paths
     expected_calls = [(f,) for f in fq_item_paths]
 
@@ -240,7 +240,7 @@ def test_blob_fq_file(mock_storage, mock_makedirs):  # pylint: disable=unused-ar
     blob_path = (
         "https://accountname.blob.core.windows.net/container/folder/somefile.text"
     )
-    paths = ["somefile"]
+    paths = ["somefile.text"]
     fq_item_paths = ["folder/" + p for p in paths]
     expected_calls = [(f,) for f in fq_item_paths]
 
@@ -251,6 +251,25 @@ def test_blob_fq_file(mock_storage, mock_makedirs):  # pylint: disable=unused-ar
     # then
     actual_calls = get_call_args(mock_container.get_blob_client.call_args_list)
     assert actual_calls == expected_calls
+
+
+@pytest.mark.parametrize("end", ["", "/"])
+@mock.patch(STORAGE_MODULE + ".os.makedirs")
+@mock.patch("azure.storage.blob.aio.BlobServiceClient")
+def test_blob_leaves_out_folders_with_a_longer_name(mock_storage, mock_makedirs, end):  # pylint: disable=unused-argument
+    # given what Azure lists for the prefix models/llama
+    paths = ["models/llama/config.json", "models/llama-instruct/config.json"]
+    _, mock_container = create_mock_blob(mock_storage, paths)
+
+    # when
+    Storage._download_azure_blob(
+        "https://accountname.blob.core.windows.net/container/models/llama" + end,
+        "some/dest/path",
+    )
+
+    # then
+    actual_calls = get_call_args(mock_container.get_blob_client.call_args_list)
+    assert actual_calls == [("models/llama/config.json",)]
 
 
 @mock.patch(STORAGE_MODULE + ".os.makedirs")

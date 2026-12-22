@@ -138,7 +138,7 @@ func (r *KernelCacheReconciler) kcRequestsForCompletedKCCs(ctx context.Context, 
 		}
 		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
 			Namespace: capture.Namespace,
-			Name:      generatedKernelCacheName(capture.Name, capture.Status.Artifact.ImageReference),
+			Name:      capturedKernelCacheName(capture),
 		}})
 	}
 	return requests

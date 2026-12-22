@@ -114,17 +114,6 @@ func TestKernelCacheMountLeavesOtherVolumesAlone(t *testing.T) {
 	}
 }
 
-func TestParseAnnotationBool(t *testing.T) {
-	for value, want := range map[string][2]bool{
-		"true": {true, true}, "True": {true, true}, "TRUE": {true, true},
-		"false": {false, true}, "False": {false, true}, "": {false, true},
-		"yes": {false, false}, "1": {false, false},
-	} {
-		got, valid := parseAnnotationBool(map[string]string{"key": value}, "key")
-		require.Equal(t, want, [2]bool{got, valid}, value)
-	}
-}
-
 func securityTestClient(t *testing.T, objects ...*corev1.Namespace) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()

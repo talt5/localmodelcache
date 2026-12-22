@@ -67,6 +67,12 @@ func TestDetectCachesWithoutTorchCompile(t *testing.T) {
 		"CuTeDSL":              {map[string]string{"cutedsl/cute_dsl_1.mlir": "ML\xefR\x0d"}, []string{constants.VLLM}},
 		"NVIDIA fat binary":    {map[string]string{"x/kernel.fatbin": "\x50\xed\x55\xba\x01\x00"}, []string{constants.VLLM}},
 		"AMD fat binary":       {map[string]string{"x/kernel.hipfb": "__CLANG_OFFLOAD_BUNDLE__\x00"}, []string{constants.VLLM}},
+		"Triton under TRITON_CACHE_DIR": {map[string]string{
+			"triton/ABC/__grp__k.json": `{"k.cubin":"/x"}`,
+			"triton/ABC/k.json":        tritonKernelJSON,
+			"triton/ABC/k.cubin":       elfFile,
+			tileLang + "executable.so": elfFile,
+		}, []string{constants.Triton}},
 		"Triton under TRITON_HOME": {map[string]string{
 			"triton/.triton/cache/ABC/__grp__k.json": `{"k.cubin":"/x"}`,
 			"triton/.triton/cache/ABC/k.json":        tritonKernelJSON,
@@ -125,4 +131,28 @@ func TestDescribeKernelsStaysShort(t *testing.T) {
 	description := DescribeKernels(folders)
 	require.Contains(t, description, "f19 1, and 5 more folders")
 	require.NotContains(t, description, "f20")
+}
+
+// The capture looks for Triton's kernels in the whole cache, where other libraries keep JSON files too.
+func TestCheckFirstKeyHashOfOtherLibraries(t *testing.T) {
+	for name, tc := range map[string]struct {
+		content string
+		match   bool
+		fails   bool
+	}{
+		"Triton's kernel":          {content: tritonKernelJSON, match: true},
+		"vLLM's model info":        {content: `{"hash":"5d41402a","modelinfo":{}}`},
+		"Humming's command":        {content: `["nvrtc_compile","--input"]`},
+		"a kernel cut off":         {content: `{"hash":"5d41402a"`, fails: true},
+		"a hash of another format": {content: `{"hash":["5d41402a"]}`, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "k.json")
+			writeTestFile(t, file, []byte(tc.content))
+			match, err := checkFirstKeyHash(file)
+			if match != tc.match || (err != nil) != tc.fails {
+				t.Fatalf("checkFirstKeyHash() = %v, %v, want %v, an error: %v", match, err, tc.match, tc.fails)
+			}
+		})
+	}
 }

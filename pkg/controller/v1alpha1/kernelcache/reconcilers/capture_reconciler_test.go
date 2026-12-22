@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -927,7 +928,28 @@ func TestCaptureSigningIsSkippedInNoneMode(t *testing.T) {
 	require.True(t, isCaptureComplete(updated))
 }
 
+// A capture that ended takes the access of the Pod that made it, on every change of its workload. A
+// later Pod with the same name, such as one of the next revision of a LeaderWorkerSet, keeps its own:
+// it may be capturing with it.
 func TestCleanupCaptureIdentitiesRevokesPodAccess(t *testing.T) {
+	created := time.Now().Truncate(time.Second)
+	for name, test := range map[string]struct {
+		result  map[string]string
+		revoked bool
+	}{
+		"the Pod that captured": {result: map[string]string{runtimeResultSourcePodUIDKey: "pod-uid"}, revoked: true},
+		"a later Pod":           {result: map[string]string{runtimeResultSourcePodUIDKey: "earlier-uid"}},
+		// The results of 0.7.0 have no UID.
+		"the Pod that captured, with 0.7.0": {result: map[string]string{runtimeResultStartedAtKey: created.Add(time.Hour).UTC().Format(time.RFC3339)}, revoked: true},
+		"a later Pod than one of 0.7.0":     {result: map[string]string{runtimeResultStartedAtKey: created.Add(-time.Hour).UTC().Format(time.RFC3339)}},
+		"a result without either":           {revoked: true},
+	} {
+		t.Run(name, func(t *testing.T) { testRevokesPodAccess(t, test.result, created, test.revoked) })
+	}
+}
+
+func testRevokesPodAccess(t *testing.T, result map[string]string, created time.Time, revoked bool) {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, rbacv1.AddToScheme(scheme))
@@ -943,10 +965,11 @@ func TestCleanupCaptureIdentitiesRevokesPodAccess(t *testing.T) {
 		Status: v1alpha1.KernelCacheCaptureStatus{
 			Phase:         v1alpha1.KernelCacheCapturePhaseComplete,
 			ActiveSession: &v1alpha1.KernelCacheCaptureSession{PodName: "capture-pod"},
+			RuntimeResult: result,
 		},
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name: "capture-pod", Namespace: "team", UID: types.UID("pod-uid"),
+		Name: "capture-pod", Namespace: "team", UID: types.UID("pod-uid"), CreationTimestamp: metav1.NewTime(created),
 		Annotations: map[string]string{registryauth.AccessSecretAnnotation: "mcv-registry-capture", reporter.AccessSecretAnnotation: "kernel-cache-reporter-session"},
 	}}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
@@ -964,7 +987,9 @@ func TestCleanupCaptureIdentitiesRevokesPodAccess(t *testing.T) {
 
 	require.NoError(t, reconciler.cleanupCaptureIdentities(t.Context(), capture))
 	for _, object := range []*corev1.Secret{secret, reporterSecret} {
-		require.True(t, apierrors.IsNotFound(k8sClient.Get(t.Context(), client.ObjectKeyFromObject(object), &corev1.Secret{})), object.Name)
+		err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(object), &corev1.Secret{})
+		require.NoError(t, client.IgnoreNotFound(err))
+		require.Equal(t, revoked, apierrors.IsNotFound(err), object.Name)
 	}
 }
 
