@@ -401,6 +401,21 @@ func configureBoolFlags(baremetalFlag, noGPUFlag, stub bool) {
 }
 
 func runCreate(imageName, cacheDir, builder, resultPath, snapshotPath string, deltaFromSnapshot bool, since time.Time, sizeLimit int64) {
+	// Initialize the image builder, before the new user namespace: where the builder is
+	// missing, creating the namespace often fails too, with an error that does not say so.
+	var builderInstance imgbuild.ImageBuilder
+	var err error
+	if builder == "" {
+		// Default to old behavior: auto-detect builder
+		builderInstance, err = imgbuild.New()
+	} else {
+		builderInstance, err = imgbuild.NewWithBuilder(builder)
+	}
+
+	if err != nil {
+		exitWithFailure(resultPath, "Failed to create builder", err, exitCreateError)
+	}
+
 	// Chroot isolation is used in restricted container environments where creating
 	// a user namespace is not available.
 	if builder != imgbuild.OCI && !strings.EqualFold(os.Getenv("BUILDAH_ISOLATION"), "chroot") {
@@ -416,18 +431,6 @@ func runCreate(imageName, cacheDir, builder, resultPath, snapshotPath string, de
 		exitWithFailure(resultPath, "Failed to create the OCI image", fmt.Errorf("cache directory does not exist: %s", cacheDir), exitCreateError)
 	}
 
-	// Initialize the image builder
-	var builderInstance imgbuild.ImageBuilder
-	if builder == "" {
-		// Default to old behavior: auto-detect builder
-		builderInstance, err = imgbuild.New()
-	} else {
-		builderInstance, err = imgbuild.NewWithBuilder(builder)
-	}
-
-	if err != nil {
-		exitWithFailure(resultPath, "Failed to create builder", err, exitCreateError)
-	}
 	if limited, ok := builderInstance.(imgbuild.SizeLimitedBuilder); ok {
 		limited.LimitSize(sizeLimit)
 	}

@@ -68,14 +68,13 @@ On CPU node:    both fail    → requires explicit --no-gpu flag
 
 ```bash
 # Works on any node - no GPU needed.
-# --create stores the OCI image in buildah's container-internal store;
-# chain buildah push so the image reaches the registry before --rm removes the container.
+# --builder oci pushes the image to its registry, with the mounted credentials.
 podman run --rm \
-  -v ~/.cache/vllm:/cache:Z,U \
-  --entrypoint sh \
+  --userns=keep-id:uid=1000,gid=1000 \
+  -v ~/.cache/vllm:/cache:ro,Z \
+  -v ${HOME}/.config/containers/auth.json:/home/appuser/.docker/config.json:ro \
   quay.io/gkm/mcv:unified \
-  -c "/mcv --create --image quay.io/myorg/llama3-cache:v1 --dir /cache --no-gpu \
-      && buildah push quay.io/myorg/llama3-cache:v1"
+  --create --builder oci --image quay.io/myorg/llama3-cache:v1 --dir /cache --no-gpu
 ```
 
 **Why use unified here?** You can use the same image everywhere, simplifying CI/CD.
@@ -173,21 +172,15 @@ To verify Gaudi device access from the container without a cache image, run
 
 ```bash
 # Docker — --device does NOT accept a directory, so enumerate the nodes.
-# seccomp/apparmor are unconfined because mcv calls buildah.InitReexec() at
-# startup (for every subcommand), which sets up an unprivileged user namespace
-# that Ubuntu 24.04's default container profile blocks.
 docker run --rm \
   --user "$(id -u):$(id -g)" \
-  --security-opt seccomp=unconfined \
-  --security-opt apparmor=unconfined \
   $(printf -- '--device=%s ' /dev/accel/accel*) \
   quay.io/gkm/mcv:gaudi \
   --gpu-info
 ```
 
 Expected output lists the detected fleet, e.g. `GPU Type: HL-325L` (gaudi3) with
-one ID per device. The `newuidmap/newgidmap … Falling back to single mapping`
-warnings from `InitReexec` are benign for `--gpu-info`.
+one ID per device.
 
 > **Gaudi preflight is backend-only.** Habana Synapse recipe caches don't encode
 > the target architecture or warp size in their recipe filenames, so MCV matches
@@ -428,67 +421,21 @@ jobs:
   build-cache:
     runs-on: ubuntu-latest
     steps:
-      - name: Build vLLM cache OCI image
+      - name: Log in to the registry
+        run: echo "${{ secrets.QUAY_TOKEN }}" | docker login quay.io --username "${{ vars.QUAY_USER }}" --password-stdin
+
+      - name: Build and push the vLLM cache OCI image
         run: |
-          # Buildah storage lives at /home/appuser/.local/share/containers inside
-          # the image (owned by UID 1000). Mount a writable host directory there
-          # so that --user 1000:1000 can write to it regardless of the runner UID.
-          sudo install -d -o 1000 -g 1000 -m 700 /tmp/mcv-storage
-
-          # --builder docker loads the image into the Docker daemon so the
-          # subsequent docker push step can find it on the host.
+          # The container runs as the runner's user, who can read the cache and
+          # the credentials that docker login stored.
           docker run --rm \
-            --user 1000:1000 \
-            --group-add "$(stat -c '%g' /var/run/docker.sock)" \
-            --security-opt seccomp=unconfined \
-            --security-opt apparmor=unconfined \
-            -v $(pwd)/.cache:/cache:ro,Z \
-            -v /tmp/mcv-storage:/home/appuser/.local/share/containers:Z \
-            -v /var/run/docker.sock:/var/run/docker.sock \
+            --user "$(id -u):$(id -g)" \
+            -v $(pwd)/.cache:/cache:ro \
+            -v ~/.docker:/docker:ro -e DOCKER_CONFIG=/docker \
             quay.io/gkm/mcv:unified \
-            --create --image quay.io/myorg/cache:${{ github.sha }} \
-            --dir /cache --no-gpu --builder docker
-
-      - name: Push to registry
-        run: docker push quay.io/myorg/cache:${{ github.sha }}
+            --create --builder oci --image quay.io/myorg/cache:${{ github.sha }} \
+            --dir /cache --no-gpu
 ```
-
-> **Why `--user 1000:1000` instead of `--user $(id -u):$(id -g)`?** Buildah's
-> storage is pinned to `/home/appuser/.local/share/containers` inside the image,
-> pre-created and owned by UID 1000 (`appuser`). Running as the host user's UID
-> (typically 1001 on GitHub-hosted runners) would make those paths unwritable.
-> Using a fixed `--user 1000:1000` keeps the UID consistent regardless of the
-> runner's own UID. The `-v /tmp/mcv-storage:/home/appuser/.local/share/containers`
-> mount gives UID 1000 a writable scratch area that does not outlive the job.
->
-> **Why `--group-add`?** With `--builder docker`, MCV loads the built image into
-> the Docker daemon over the mounted `/var/run/docker.sock`. A rootful socket is
-> typically group-owned (`docker`) with mode `0660`. Because `--user 1000:1000`
-> drops the container's supplementary groups, the process would lack access to the
-> socket and the load would fail with `permission denied`. Adding
-> `--group-add "$(stat -c '%g' /var/run/docker.sock)"` grants exactly that group,
-> and is harmless for a rootless socket (which the user already owns).
->
-> **Security note — rootful `/var/run/docker.sock`.** When the mounted socket
-> connects to a rootful Docker daemon, `--group-add` gives MCV Docker API access.
-> That access can start privileged containers and mount host paths; `--user` does
-> not reduce these daemon permissions. Use a rootless or isolated daemon, or
-> require trusted images and an isolated runner. Prefer a **rootless Podman**
-> socket (`$XDG_RUNTIME_DIR/podman/podman.sock`) or a rootless Docker socket —
-> neither requires `--group-add` and neither allows privilege escalation through
-> the daemon.
->
-> **Security note — `seccomp=unconfined` / `apparmor=unconfined`.** MCV runs
-> buildah *inside* the container to assemble the OCI image, which needs
-> `mount`/`unshare`/`pivot_root` and user-namespace operations that Docker's
-> default seccomp and AppArmor profiles block for non-privileged containers.
-> Disabling both is a deliberate, security-reviewed fallback — it is far narrower
-> than `--privileged` (no added capabilities, host devices, or host namespaces),
-> and the blast radius is bounded: the container runs as a non-root user
-> (`--user`), performs a single packaging task, and is removed on exit (`--rm`).
-> To harden the CI job further, replace these flags with scoped seccomp and
-> AppArmor profiles that allow only buildah's required syscalls/operations, or run
-> the same command under **rootless Podman**, which needs neither flag.
 
 ## Performance Comparison
 
@@ -604,7 +551,7 @@ image: quay.io/gkm/mcv:unified
 ---
 # CI/CD or arm64/mac - no GPU required
 image: quay.io/gkm/mcv:no-gpu
-args: ["--create", "--image", "...", "--no-gpu"]
+args: ["--create", "--builder", "oci", "--image", "...", "--no-gpu"]
 ```
 
 ## Technical Details
@@ -615,7 +562,6 @@ args: ["--create", "--image", "...", "--no-gpu"]
 
 ### Added Components
 - ROCm 7.0.1 (`amd-smi-lib`, `rocm-smi-lib`)
-- Buildah and container tools
 - MCV binary (compiled with MCV client library)
 
 ### Runtime Detection Logic

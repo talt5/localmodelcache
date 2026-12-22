@@ -55,11 +55,21 @@ jobs:
             build-essential \
             pkg-config \
             libassuan-dev \
-            libgpg-error-dev
+            libgpg-error-dev \
+            buildah \
+            netavark
 
       - name: Run tests
         working-directory: kernelcache/mcv
         run: make test
+
+      # The images hold no buildah, so its builder is tested on the runner.
+      - name: Build a cache image with Buildah
+        working-directory: kernelcache/mcv
+        run: |
+          go build -o "$RUNNER_TEMP/mcv" ./cmd
+          sudo "$RUNNER_TEMP/mcv" --create --builder buildah --image localhost/mcv-test:buildah --dir tests/vllm-cache --no-gpu
+          sudo buildah inspect --type image localhost/mcv-test:buildah > /dev/null
 
       - name: Free-up disk space
         uses: ./.github/actions/free-up-disk-space
@@ -133,6 +143,11 @@ jobs:
         run: |
           set -euo pipefail
 
+          docker run -d --name registry -p 5000:5000 registry:2
+          mcv() {
+            docker run --rm --network host -v "${GITHUB_WORKSPACE}:/work:ro" ${{ env.IMAGE_NAME }}:test-minimal "$@"
+          }
+
           # tag|cache_dir (relative to repo root)
           images=(
             "vector-add-cache-rocm|kernelcache/mcv/tests/vector-add-cache-rocm"
@@ -145,14 +160,8 @@ jobs:
             image="localhost:5000/mcv-test:${tag}"
 
             echo "::group::Building ${image} from ${cache_dir}"
-            docker run --rm --privileged --user root \
-              -v "${GITHUB_WORKSPACE}:/work:rw" \
-              ${{ env.IMAGE_NAME }}:test-minimal \
-              --create \
-              --image "${image}" \
-              --dir "/work/${cache_dir}" \
-              --builder buildah \
-              --log-level info
-            echo "Image ${image} built successfully"
+            mcv --create --builder oci --image "${image}" --dir "/work/${cache_dir}" --no-gpu
+            mcv --extract --image "${image}" --dir /tmp/extracted --no-gpu
+            echo "Image ${image} built and extracted successfully"
             echo "::endgroup::"
           done
