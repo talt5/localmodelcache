@@ -83,7 +83,7 @@ func TestHomeCacheOf(t *testing.T) {
 			asRoot(spec, container)
 			container.Env = append(container.Env, corev1.EnvVar{Name: "HOME", Value: "/home/app"})
 		}},
-		"the image's user is unknown": {home: "/home/app", path: followed, problem: "Mount an emptyDir at /home/app/.cache, or set runAsUser: 0"},
+		"the image's user is unknown": {home: "/home/app", path: followed, problem: "a mount there can make /home/app/.cache read-only for a user other than root"},
 		"another user": {home: "/tmp", path: "/tmp/.cache/vllm", problem: "a mount there can make /tmp/.cache read-only for a user other than root", change: func(spec *corev1.PodSpec, _ *corev1.Container) {
 			spec.SecurityContext = &corev1.PodSecurityContext{RunAsUser: ptr.To[int64](1000)}
 		}},
@@ -325,24 +325,46 @@ func TestCacheIsMountedInAHomeThatCanHoldIt(t *testing.T) {
 	}
 }
 
-// The owner of a workload that sets HOME learns why its cache path does not follow, and how it can.
+// The owner of a workload with a volume at HOME learns why its cache path does not follow, and how it
+// can. Without a volume there, the default path is as good, and there is nothing to do.
 func TestPodMutatorSaysWhyTheCacheDoesNotFollowHome(t *testing.T) {
 	const registry = `{"enabled": true, "artifactSecurity": {"mode": "none"}, "registry": {"endpoint": "registry.example"}}`
-	warning := `kernel cache: container "vllm" sets HOME, but its cache path stays /var/cache/vllm: ` +
-		`a mount there can make /tmp/.cache read-only for a user other than root. Mount an emptyDir at /tmp/.cache, or set runAsUser: 0 if the image runs as root. ` +
-		`To keep it there without this warning, set VLLM_CACHE_ROOT to /var/cache/vllm`
+	warning := func(problem string) []string {
+		return []string{`kernel cache: container "vllm" sets HOME, but its cache path stays /var/cache/vllm: ` + problem +
+			`. To keep it there without this warning, set VLLM_CACHE_ROOT to /var/cache/vllm`}
+	}
 	home := corev1.EnvVar{Name: "HOME", Value: "/tmp"}
+	xdg := corev1.EnvVar{Name: "XDG_CACHE_HOME", Value: "/tmp/caches"}
+	inDefault := corev1.EnvVar{Name: "CUDA_CACHE_PATH", Value: "/var/cache/vllm/nv"}
+	claimAt := func(mountPath string) func(*corev1.PodSpec, *corev1.Container) {
+		return withVolume(claim, corev1.VolumeMount{Name: "home", MountPath: mountPath})
+	}
+	notEmptyDir := func(mountPath string) []string {
+		return warning(`volume "home" at ` + mountPath + ` is not an emptyDir. Mount an emptyDir at /tmp/.cache`)
+	}
 	for name, test := range map[string]struct {
 		env     []corev1.EnvVar
 		change  func(*corev1.PodSpec, *corev1.Container)
 		capture bool
 		want    []string
 	}{
-		"HOME":                     {env: []corev1.EnvVar{home}, capture: true, want: []string{warning}},
-		"HOME, for root":           {env: []corev1.EnvVar{home}, change: asRoot, capture: true},
-		"HOME and VLLM_CACHE_ROOT": {env: []corev1.EnvVar{home, {Name: "VLLM_CACHE_ROOT", Value: "/var/cache/vllm"}}, capture: true},
-		"no HOME":                  {capture: true},
-		"HOME, without a cache":    {env: []corev1.EnvVar{home}},
+		"HOME": {env: []corev1.EnvVar{home}, capture: true},
+		"HOME, for another user": {env: []corev1.EnvVar{home}, capture: true, change: func(spec *corev1.PodSpec, _ *corev1.Container) {
+			spec.SecurityContext = &corev1.PodSecurityContext{RunAsUser: ptr.To[int64](1000)}
+		}},
+		"HOME, for root":                       {env: []corev1.EnvVar{home}, change: asRoot, capture: true},
+		"HOME and VLLM_CACHE_ROOT":             {env: []corev1.EnvVar{home, {Name: "VLLM_CACHE_ROOT", Value: "/var/cache/vllm"}}, change: claimAt("/tmp"), capture: true},
+		"HOME and XDG_CACHE_HOME":              {env: []corev1.EnvVar{home, xdg}, capture: true},
+		"HOME and a variable in the old path":  {env: []corev1.EnvVar{home, inDefault}, capture: true},
+		"no HOME":                              {capture: true},
+		"HOME, without a cache":                {env: []corev1.EnvVar{home}, change: claimAt("/tmp")},
+		"a volume beside HOME":                 {env: []corev1.EnvVar{home}, change: claimAt("/tmp/data"), capture: true},
+		"a claim at HOME":                      {env: []corev1.EnvVar{home}, change: claimAt("/tmp"), capture: true, want: notEmptyDir("/tmp")},
+		"a claim above HOME":                   {env: []corev1.EnvVar{{Name: "HOME", Value: "/srv/app"}}, change: claimAt("/srv"), capture: true, want: warning(`volume "home" at /srv is not an emptyDir. Mount an emptyDir at /srv/app/.cache`)},
+		"a claim at .cache":                    {env: []corev1.EnvVar{home}, change: claimAt("/tmp/.cache"), capture: true, want: notEmptyDir("/tmp/.cache")},
+		"a claim in the cache path":            {env: []corev1.EnvVar{home}, change: claimAt("/tmp/.cache/vllm/triton"), capture: true, want: warning(`volume "home" is mounted below /tmp/.cache/vllm`)},
+		"a volume at HOME, and XDG_CACHE_HOME": {env: []corev1.EnvVar{home, xdg}, change: claimAt("/tmp"), capture: true, want: warning("the container also sets XDG_CACHE_HOME, which vLLM prefers to HOME")},
+		"HOME from another variable":           {env: []corev1.EnvVar{{Name: "HOME", Value: "/home/$(USER)"}}, capture: true, want: warning("the webhook cannot read a HOME that comes from elsewhere. Set it to a plain path")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := newPodMutatorFixture()

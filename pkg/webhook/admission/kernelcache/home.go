@@ -41,6 +41,9 @@ type homeCache struct {
 	// problem says why the cache path cannot be there, and what to do about it. It is empty when it
 	// can, and when the container sets no HOME.
 	problem string
+	// mounted reports whether the container has a volume where the cache path would be: at HOME, above
+	// it, or in the folders below. Then its owner may look for the kernels there.
+	mounted bool
 	// parent mounts the folder .cache of the volume that the container has at HOME. The linker needs
 	// it: the kubelet makes the folder of a subPath with the mode of the volume, which every user
 	// can write to, before the container runtime makes it as root for the mount below it.
@@ -66,6 +69,24 @@ func homeCacheOf(podSpec *corev1.PodSpec, container *corev1.Container) homeCache
 	}
 	parent := path.Join(home.Value, ".cache")
 	cache := homeCache{path: path.Join(parent, "vllm")}
+	// holder is the innermost mount that the cache path is in or at, and below one in the cache path.
+	var holder, below *corev1.VolumeMount
+	beside := false
+	for index := range container.VolumeMounts {
+		mount := &container.VolumeMounts[index]
+		mountPath := path.Clean(mount.MountPath)
+		switch {
+		case isBelow(mountPath, cache.path):
+			below = mount
+		case mountPath == cache.path || isBelow(cache.path, mountPath):
+			if holder == nil || len(mountPath) > len(path.Clean(holder.MountPath)) {
+				holder = mount
+			}
+		case isBelow(mountPath, parent):
+			beside = true
+		}
+	}
+	cache.mounted = holder != nil || below != nil
 	if _, found := lastEnv(container, "XDG_CACHE_HOME"); found {
 		cache.problem = "the container also sets XDG_CACHE_HOME, which vLLM prefers to HOME"
 		return cache
@@ -75,30 +96,15 @@ func homeCacheOf(podSpec *corev1.PodSpec, container *corev1.Container) homeCache
 		cache.problem = fmt.Sprintf("its %s uses that path. Remove it, or have it use %s", use, cache.path)
 		return cache
 	}
-
-	// holder is the innermost mount that the cache path is in or at.
-	var holder *corev1.VolumeMount
-	beside := false
-	for index := range container.VolumeMounts {
-		mount := &container.VolumeMounts[index]
-		mountPath := path.Clean(mount.MountPath)
-		switch {
-		case isBelow(mountPath, cache.path):
-			cache.problem = fmt.Sprintf("volume %q is mounted below %s", mount.Name, cache.path)
-			return cache
-		case mountPath == cache.path || isBelow(cache.path, mountPath):
-			if holder == nil || len(mountPath) > len(path.Clean(holder.MountPath)) {
-				holder = mount
-			}
-		case isBelow(mountPath, parent):
-			beside = true
-		}
+	if below != nil {
+		cache.problem = fmt.Sprintf("volume %q is mounted below %s", below.Name, cache.path)
+		return cache
 	}
 	if holder == nil {
 		user, _ := podconfig.RuntimeUser(&corev1.Pod{Spec: *podSpec}, container)
 		// With another mount in .cache, the container runtime makes .cache as root either way.
 		if !beside && (user == nil || *user != 0) {
-			cache.problem = fmt.Sprintf("a mount there can make %s read-only for a user other than root. Mount an emptyDir at %s, or set runAsUser: 0 if the image runs as root", parent, parent)
+			cache.problem = fmt.Sprintf("a mount there can make %s read-only for a user other than root", parent)
 		}
 		return cache
 	}
@@ -167,15 +173,16 @@ func resolveConsumerCachePath(podSpec *corev1.PodSpec, container *corev1.Contain
 }
 
 // homeWarning says why the cache path of a container that sets HOME is the default one, so that its
-// owner does not look for the kernels in HOME. admitted is the Pod as it was admitted, and container
-// its runtime container as the webhook changed it.
+// owner does not look for the kernels in the volume that it has there. Without one, the cache is as
+// good at the default path. admitted is the Pod as it was admitted, and container its runtime
+// container as the webhook changed it.
 func homeWarning(admitted *corev1.Pod, container *corev1.Container) string {
 	index := findContainerIndex(admitted.Spec.Containers, container.Name)
 	if index < 0 || kernelcacheutil.SetsCacheRoot(&admitted.Spec.Containers[index]) || !kernelcacheutil.SetsCacheRoot(container) {
 		return ""
 	}
 	home := homeCacheOf(&admitted.Spec, &admitted.Spec.Containers[index])
-	if home.problem == "" {
+	if home.problem == "" || (home.path != "" && !home.mounted) {
 		return ""
 	}
 	defaultPath, err := kernelcacheutil.ResolveContainerPath(&admitted.Spec.Containers[index], "")

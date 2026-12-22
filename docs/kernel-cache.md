@@ -122,7 +122,7 @@ follows `HOME` where the runtime can still write to the rest of `.cache`:
 | runs as root with `runAsUser: 0` | `$HOME/.cache/vllm` |
 | has an `emptyDir` at `$HOME/.cache`, or at `$HOME` or a parent of it | `$HOME/.cache/vllm` |
 | has another volume inside `$HOME/.cache`, such as a claim at `$HOME/.cache/huggingface` | `$HOME/.cache/vllm` |
-| has none of these | `/var/cache/vllm`, with a `KernelCacheWarning` event |
+| has none of these | `/var/cache/vllm` |
 
 The reason is that Kubernetes mounts the cache there, and the container runtime makes the folders that a
 mount lacks as root. Where the image has no `$HOME/.cache`, a user other than root could then write
@@ -144,7 +144,7 @@ volumes:
 
 It hides the files that the image has in that folder, such as a model.
 
-The cache path also stays `/var/cache/vllm`, with an event that says why, when:
+The cache path also stays `/var/cache/vllm` when:
 
 - a variable, the command or a volume of the container uses `/var/cache/vllm` or a folder in it, such
   as `CUDA_CACHE_PATH: /var/cache/vllm/nv`;
@@ -153,6 +153,10 @@ The cache path also stays `/var/cache/vllm`, with an event that says why, when:
 - the volume at `$HOME` or `$HOME/.cache` is not an `emptyDir`, since the folder that the mount needs
   would stay in it;
 - an init container also mounts the `emptyDir` at `$HOME`, since it may not expect a `.cache` there.
+
+The cache works the same at both paths. A `KernelCacheWarning` event says why it stays where you may look
+for the kernels in `HOME`: when the container has a volume at `$HOME`, at `$HOME/.cache` or in
+`$HOME/.cache/vllm`, and when the webhook cannot read `HOME`.
 
 The webhook does not see a `HOME` that the container sets only through `envFrom`. A cache stays at the
 path that it was captured with, and moves when it is captured again. A Pod that cannot have it there

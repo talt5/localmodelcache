@@ -164,7 +164,7 @@ A `LocalModelNamespaceCache` with `pvcRef` reports in its `Ready` condition. The
 | A node leaves the cluster while it pulls a kernel cache, or the pull hangs | The other kernel caches go on. The prefetch Job ends after two hours, and a new one tries again if the node still needs the cache. |
 | The Pod has a volume of its own at a parent of the cache path, such as `/var/cache` | The Pod starts without the kernel cache. |
 | The container sets `HOME`, and the cache fits there | The cache path is `$HOME/.cache/vllm`. See [A cache in HOME](kernel-cache.md#a-cache-in-home). |
-| The container sets `HOME`, and could no longer write to the rest of `$HOME/.cache`, or uses `/var/cache/vllm` itself | The cache path stays `/var/cache/vllm`, with an event that says why. |
+| The container sets `HOME`, and could no longer write to the rest of `$HOME/.cache`, or uses `/var/cache/vllm` itself | The cache path stays `/var/cache/vllm`. If the container has a volume at `HOME`, a `KernelCacheWarning` event says why. |
 | A cache was captured in `HOME`, and a Pod with the same `HOME` lacks the `emptyDir` there | The Pod gets the cache at `/var/cache/vllm`. |
 | The registry of the cache does not answer | The Pod starts without the kernel cache: the node would have to reach the registry before the Pod starts. Right after a node reboots, Pods skip it until the registry answers. |
 | The runtime compiles nothing into the cache path | The capture fails with `no compiled kernels found`. The next Pod of the revision captures again. |

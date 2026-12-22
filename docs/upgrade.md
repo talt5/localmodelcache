@@ -22,9 +22,9 @@ upgrade do.
 
 **The kernel cache follows `HOME`.** When the runtime container sets `HOME` and no `VLLM_CACHE_ROOT`, its
 cache path moves from `/var/cache/vllm` to `$HOME/.cache/vllm` when its cache is captured once more, if the
-container can still write to the rest of `$HOME/.cache`. Otherwise it stays, with a `KernelCacheWarning`
-event, as it does while a variable of the container points to it, such as
-`TRITON_CACHE_DIR: /var/cache/vllm/triton`. See [A cache in HOME](kernel-cache.md#a-cache-in-home).
+container can still write to the rest of `$HOME/.cache`. Otherwise it stays, as it does while a variable of
+the container points to it, such as `TRITON_CACHE_DIR: /var/cache/vllm/triton`. See
+[A cache in HOME](kernel-cache.md#a-cache-in-home).
 **Action required** if the container's image or an `envFrom` source uses `/var/cache/vllm`, or its start
 script replaces `$HOME/.cache`, which the webhook cannot see: set `VLLM_CACHE_ROOT: /var/cache/vllm` to
 keep the path.
