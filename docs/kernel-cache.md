@@ -93,8 +93,9 @@ or its `KernelCache` was deleted, the next Pod of the revision that loads no cac
   `--served-model-name` or `--gpu-memory-utilization`, do not count. Neither do options set to
   the runtime's default, such as `--tensor-parallel-size 1`.
 - Every `VLLM_*`, `TORCH_*`, `TORCHINDUCTOR_*`, `TRITON_*`, `CUDA_*`, `FLASHINFER_*`, `TILELANG_*`,
-  `CUTE_DSL_*`, `FLASH_ATTENTION_*`, `HUMMING_*` and `SGLANG_*` variable counts, and so do
-  `FA_LOG_LEVEL`, `USER`, `LOGNAME`, `HOME` and the user that the Pod sets.
+  `CUTE_DSL_*`, `FLASH_ATTENTION_*`, `HUMMING_*`, `TRTLLM_*`, `B12X_*`, `QUACK_*`, `MINFER_*`,
+  `MM_SPARSE_ATTN_*` and `SGLANG_*` variable counts, and so do `FA_LOG_LEVEL`, `USER`, `LOGNAME`, `HOME`,
+  the variables of the [caches that you add](#add-a-cache) and the user that the Pod sets.
 - So do the variables of Hugging Face's offline mode and cache, `HF_HUB_OFFLINE`,
   `TRANSFORMERS_OFFLINE`, `HF_HOME`, `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE` and `XDG_CACHE_HOME`,
   when the runtime serves a model ID such as `Qwen/Qwen3-4B`. In offline mode vLLM replaces the ID
@@ -258,16 +259,19 @@ localmodelcache:
           NEWLIB_CACHE_ENABLED: "1"
 ```
 
-The webhook then sets `NEWLIB_CACHE_DIR: /var/cache/vllm/newlib` and `NEWLIB_CACHE_ENABLED: "1"` in every
-runtime container that uses the kernel cache. A container that sets `NEWLIB_CACHE_DIR` itself gets
-neither, and one that sets only `NEWLIB_CACHE_ENABLED` keeps its value. The setting applies to the next
-Pods that start; the controller needs no restart.
+The webhook then sets `NEWLIB_CACHE_DIR` to the folder `newlib` of the cache path, such as
+`/var/cache/vllm/newlib`, and `NEWLIB_CACHE_ENABLED` to `1`, in every runtime container that uses the
+kernel cache. A container that sets `NEWLIB_CACHE_DIR` itself gets neither, and one that sets only
+`NEWLIB_CACHE_ENABLED` keeps its value. The setting applies to the next Pods that start; the controller
+needs no restart.
 
 - **Each workload captures once more** after you add, change or remove an entry, since the caches from
   before lack the folder.
 - **An entry wins over a built-in cache** with its folder or one of its variables. When a later release
   brings the same cache, nothing changes for you until you remove the entry.
 - **To turn a built-in cache off**, name its folder: `sglang_jit: {enabled: false}`.
+- **The values under `env` are set as they are.** Do not name the cache path in them, since it can differ
+  between workloads. A library that keeps two folders needs an entry for each.
 - **To try one in a single workload**, set the variable in its runtime container instead, such as
   `NEWLIB_CACHE_DIR: /var/cache/vllm/newlib`.
 

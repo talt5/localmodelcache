@@ -98,6 +98,12 @@ func TestResolveCacheFolders(t *testing.T) {
 			want:       append(builtIn("tilelang"), CacheFolder{Env: "TILELANG_HOME", Folder: "tilelang"}),
 		},
 		{
+			// The variables that a built-in cache sets with its own go with it.
+			name:       "wins over a built-in cache that sets its variable",
+			configured: map[string]*RuntimeCache{"mine": {FolderEnv: "MINE", Env: map[string]string{"FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED": "0"}}},
+			want:       append(builtIn("flashattention"), CacheFolder{Env: "MINE", Folder: "mine", Set: map[string]string{"FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED": "0"}}),
+		},
+		{
 			// Helm leaves a null for an entry that a later values file takes away.
 			name:       "ignores null",
 			configured: map[string]*RuntimeCache{"newlib": nil},
