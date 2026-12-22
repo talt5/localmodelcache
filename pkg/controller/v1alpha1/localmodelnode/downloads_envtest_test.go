@@ -27,6 +27,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
@@ -171,7 +172,17 @@ var _ = Describe("Download Jobs", func() {
 		Consistently(deleting(busyPod), 3*time.Second, interval).Should(BeFalse(), "a download that writes goes on")
 	})
 
-	It("Should run on the node by name, with the configured tolerations", func(ctx SpecContext) {
+	It("Should run on the node by name, with the tolerations of the node agent", func(ctx SpecContext) {
+		group := &v1alpha1.LocalModelNodeGroup{
+			ObjectMeta: metav1.ObjectMeta{Name: worker},
+			Spec: v1alpha1.LocalModelNodeGroupSpec{
+				StorageLimit: resource.MustParse("10Gi"),
+				Tolerations:  []corev1.Toleration{{Key: "team", Value: "ml"}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, group)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) { Expect(k8sClient.Delete(ctx, group)).To(Succeed()) })
+		Eventually(func() error { return agentCache.Get(ctx, client.ObjectKeyFromObject(group), group) }, timeout, interval).Should(Succeed())
 		model := v1alpha1.LocalModelInfo{ModelName: "model", SourceModelUri: "hf://org/placed"}
 		hold(ctx, model)
 		spec := onlyJobOf(ctx, model).Spec.Template.Spec
@@ -180,9 +191,10 @@ var _ = Describe("Download Jobs", func() {
 		Expect(spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms).To(Equal([]corev1.NodeSelectorTerm{{
 			MatchFields: []corev1.NodeSelectorRequirement{{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{worker}}},
 		}}))
-		Expect(spec.Tolerations).To(ContainElement(corev1.Toleration{
-			Key: "nvidia.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule,
-		}))
+		Expect(spec.Tolerations).To(ConsistOf(
+			corev1.Toleration{Key: "nvidia.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule},
+			corev1.Toleration{Key: "team", Value: "ml"},
+		), "those of the settings and of the node groups")
 	})
 
 	It("Should give an alias its target URI, env and credentials", func(ctx SpecContext) {

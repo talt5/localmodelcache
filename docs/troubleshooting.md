@@ -97,7 +97,7 @@ A Pod that mounts several models starts only once all of them are on its node.
 | --- | --- | --- |
 | It waits for room on the node | A `WaitingForSpace` event on the cache | [A model waits for room](#a-model-waits-for-room-waitingforspace). |
 | The node has no node agent | No agent Pod on the node | [A node has no node agent](#a-node-has-no-node-agent). |
-| The download Pod cannot start: a taint, missing resources, or an image that cannot be pulled, as in an air-gapped cluster | `kubectl get pods -n localmodelcache-jobs -o wide`, and the events of the Pod | Set `localmodelcache.localmodelnode.controller.tolerations`, which also apply to the downloads, or make the download image available. |
+| The download Pod cannot start: a taint, missing resources, or an image that cannot be pulled, as in an air-gapped cluster | `kubectl get pods -n localmodelcache-jobs -o wide`, and the events of the Pod | Add the taint to the node group's `tolerations`, which also apply to the downloads, or make the download image available. |
 | The download Pod waits for the CA bundle ConfigMap | The Pod is in `ContainerCreating` with a `FailedMount` event that names the ConfigMap | Create it in `localmodelcache-jobs`, with the key `cabundle.crt`. |
 | The agent cannot create the Job, for example because of a quota in the job namespace | `Failed to launch download Job` in the agent's log | Fix what the error names. |
 | A `ClusterStorageContainer` changed, and the agent waits for the old Job to go | `Replacing a download Job made with other ClusterStorageContainer settings` in the agent's log | Wait: the next download starts once the old Job and its Pod are gone. |
@@ -265,8 +265,9 @@ kubectl describe daemonset localmodelcache-node-agent -n localmodelcache
 
 | Cause | Fix |
 | --- | --- |
-| The node lacks the agent's `nodeSelector`, `local.cache.ai/node=worker` by default | Label the node. |
-| The node has taints that the agent does not tolerate | Set `localmodelcache.localmodelnode.controller.tolerations`. They apply to the download Jobs too. |
+| No node group selects the node | Compare the node's labels with the `nodeAffinity` of your `LocalModelNodeGroup`s: `kubectl get localmodelnodegroup <group> -o jsonpath='{.spec.persistentVolumeSpec.nodeAffinity}'`. If they match, look for `Invalid node affinity` in the controller's log. |
+| The node has taints that the agent does not tolerate | Add them to the `tolerations` of the node group, or to `localmodelcache.localmodelnode.controller.tolerations` in the chart for all groups. They apply to the download Jobs too. |
+| The controller does not run, so nothing places the agents | Read the log of the Deployment `localmodelcache-controller-manager`. |
 | On OpenShift, the agent's Pod is refused by the SecurityContextConstraints | Install with `openshift.enabled=true`. |
 | The agent runs but does nothing, and logs `localModel.jobNamespace changed` | The setting changed while it ran. Restart the agents: `kubectl rollout restart daemonset/localmodelcache-node-agent -n localmodelcache`. |
 

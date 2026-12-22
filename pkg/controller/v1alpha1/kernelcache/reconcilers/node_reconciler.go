@@ -18,7 +18,6 @@ package reconcilers
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 
@@ -37,6 +36,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	controllerutils "github.com/talt5/localmodelcache/pkg/controller/v1alpha1/utils"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/nodegroup"
 )
@@ -44,7 +44,7 @@ import (
 const (
 	kernelCacheNodeAgentDaemonSetName   = "localmodelcache-kernelcache-agent"
 	kernelCacheNodeAgentDisabledKey     = "local.cache.ai/kernelcache-agent"
-	kernelCacheNodeAgentDisabledValue   = "disabled"
+	kernelCacheNodeAgentDisabledValue   = controllerutils.AgentDisabledValue
 	kernelCacheNodeReconcileRequestName = "kernelcache-node-reconcile"
 )
 
@@ -193,7 +193,7 @@ func (r *KernelCacheNodeReconciler) reconcileAgentDaemonSet(ctx context.Context,
 		// The chart keeps the agent off all nodes with a node selector while it is disabled.
 		daemonSet.Spec.Template.Spec.NodeSelector = nil
 	}
-	daemonSet.Spec.Template.Spec.Affinity = agentAffinity(groups, daemonSet.Spec.Template.Spec.Affinity)
+	daemonSet.Spec.Template.Spec.Affinity = controllerutils.AgentAffinity(daemonSet.Spec.Template.Spec.Affinity, agentTerms(groups), kernelCacheNodeAgentDisabledKey)
 	daemonSet.Spec.Template.Spec.Tolerations = agentTolerations(groups)
 	if equality.Semantic.DeepEqual(original.Spec, daemonSet.Spec) {
 		return nil
@@ -201,15 +201,8 @@ func (r *KernelCacheNodeReconciler) reconcileAgentDaemonSet(ctx context.Context,
 	return r.Patch(ctx, daemonSet, client.MergeFrom(original))
 }
 
-func agentAffinity(groups []v1alpha1.KernelCacheNodeGroup, existing *corev1.Affinity) *corev1.Affinity {
-	affinity := existing.DeepCopy()
-	if affinity == nil {
-		affinity = &corev1.Affinity{}
-	}
-	if affinity.NodeAffinity == nil {
-		affinity.NodeAffinity = &corev1.NodeAffinity{}
-	}
-
+// agentTerms returns one term per group, which selects its nodes.
+func agentTerms(groups []v1alpha1.KernelCacheNodeGroup) []corev1.NodeSelectorTerm {
 	orderedGroups := append([]v1alpha1.KernelCacheNodeGroup(nil), groups...)
 	sort.Slice(orderedGroups, func(i, j int) bool {
 		return orderedGroups[i].Name < orderedGroups[j].Name
@@ -233,45 +226,13 @@ func agentAffinity(groups []v1alpha1.KernelCacheNodeGroup, existing *corev1.Affi
 		}
 		terms = append(terms, corev1.NodeSelectorTerm{MatchExpressions: expressions})
 	}
-
-	if len(terms) == 0 {
-		terms = []corev1.NodeSelectorTerm{{
-			MatchExpressions: []corev1.NodeSelectorRequirement{{
-				Key:      kernelCacheNodeAgentDisabledKey,
-				Operator: corev1.NodeSelectorOpIn,
-				Values:   []string{kernelCacheNodeAgentDisabledValue},
-			}},
-		}}
-	}
-
-	affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{NodeSelectorTerms: terms}
-	return affinity
+	return terms
 }
 
 func agentTolerations(groups []v1alpha1.KernelCacheNodeGroup) []corev1.Toleration {
-	unique := make(map[string]corev1.Toleration)
+	lists := make([][]corev1.Toleration, 0, len(groups))
 	for i := range groups {
-		for _, toleration := range groups[i].Spec.Tolerations {
-			encoded, err := json.Marshal(toleration)
-			if err != nil {
-				continue
-			}
-			unique[string(encoded)] = toleration
-		}
+		lists = append(lists, groups[i].Spec.Tolerations)
 	}
-
-	keys := make([]string, 0, len(unique))
-	for key := range unique {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-
-	tolerations := make([]corev1.Toleration, 0, len(keys))
-	for _, key := range keys {
-		tolerations = append(tolerations, unique[key])
-	}
-	if len(tolerations) == 0 {
-		return nil
-	}
-	return tolerations
+	return controllerutils.UnionTolerations(lists...)
 }

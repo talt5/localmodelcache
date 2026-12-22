@@ -158,7 +158,8 @@ type groupPlan struct {
 // Each cache counts in the first of its node groups that the node is in. A node that left a node
 // group, for example because its label was removed, keeps the models it already has for that group
 // until their cache is deleted or no longer names it: Pods that started before may still read the
-// files.
+// files. It drops those it does not have, so that its node agent can leave, unless a Pod waits for
+// them.
 func placeModels(nodeGroups []*v1alpha1.LocalModelNodeGroup, caches []LocalModelParams, localModelNode *v1alpha1.LocalModelNode) placement {
 	node := localmodelcache.NodeState(localModelNode)
 	heldFor := map[types.NamespacedName]string{}
@@ -192,7 +193,7 @@ func placeModels(nodeGroups []*v1alpha1.LocalModelNodeGroup, caches []LocalModel
 		if _, ok := groupOf[cache.key()]; ok {
 			continue
 		}
-		if group, ok := heldFor[cache.key()]; ok && slices.Contains(cache.NodeGroups, group) {
+		if group, ok := heldFor[cache.key()]; ok && slices.Contains(cache.NodeGroups, group) && hasModel(localModelNode, cache) {
 			groupOf[cache.key()] = group
 		}
 	}
@@ -219,6 +220,13 @@ func placeModels(nodeGroups []*v1alpha1.LocalModelNodeGroup, caches []LocalModel
 		}
 	}
 	return result
+}
+
+// hasModel reports whether the node has the model of a cache that it lists or is downloading it, or a
+// Pod there uses it.
+func hasModel(localModelNode *v1alpha1.LocalModelNode, cache *LocalModelParams) bool {
+	status, _ := modelStatusOnNode(localModelNode, cache)
+	return status == v1alpha1.ModelDownloaded || status == v1alpha1.ModelDownloading || modelsInUse(localModelNode).Has(cache.storageKey())
 }
 
 // recordEvictions tells the caches of each model that left the node to make room.

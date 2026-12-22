@@ -23,6 +23,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -53,12 +54,25 @@ var _ = Describe("Manager cache", func() {
 		configMap := func(namespace, name string) *corev1.ConfigMap {
 			return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
 		}
+		daemonSet := func(namespace, name string) *appsv1.DaemonSet {
+			labels := map[string]string{"app": name}
+			return &appsv1.DaemonSet{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+				Spec: appsv1.DaemonSetSpec{
+					Selector: &metav1.LabelSelector{MatchLabels: labels},
+					Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: pod(namespace, name, nil).Spec},
+				},
+			}
+		}
 		for _, obj := range []client.Object{
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: constants.SystemNamespace}},
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team"}},
 			configMap(constants.SystemNamespace, constants.LocalModelConfigMapName),
 			configMap(constants.SystemNamespace, "other"),
 			configMap("team", constants.LocalModelConfigMapName),
+			daemonSet(constants.SystemNamespace, constants.NodeAgentDaemonSetName),
+			daemonSet(constants.SystemNamespace, "other"),
+			daemonSet("team", constants.NodeAgentDaemonSetName),
 			pod("team", "vllm", map[string]string{constants.KernelCacheWorkloadLabelKey: "vllm"}),
 			pod("team", "other", nil),
 		} {
@@ -83,6 +97,11 @@ var _ = Describe("Manager cache", func() {
 		Expect(configMaps.Items).To(HaveLen(1))
 		Expect(client.ObjectKeyFromObject(&configMaps.Items[0])).To(Equal(
 			client.ObjectKey{Namespace: constants.SystemNamespace, Name: constants.LocalModelConfigMapName}))
+		daemonSets := &appsv1.DaemonSetList{}
+		Expect(informers.List(ctx, daemonSets)).To(Succeed())
+		Expect(daemonSets.Items).To(HaveLen(1), "the controller may read only the one of the node agent")
+		Expect(client.ObjectKeyFromObject(&daemonSets.Items[0])).To(Equal(
+			client.ObjectKey{Namespace: constants.SystemNamespace, Name: constants.NodeAgentDaemonSetName}))
 		pods := &corev1.PodList{}
 		Expect(informers.List(ctx, pods)).To(Succeed())
 		Expect(pods.Items).To(HaveLen(1))

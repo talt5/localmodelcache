@@ -12,8 +12,8 @@ serve it with `kiwix-serve --port 8080 localmodelcache-docs-@VERSION@.zim`. Kiwi
    cluster-wide pull secret.
 3. Skip this step if cert-manager is already installed: `oc apply -f cert-manager.yaml`
 4. On each node that stores models: `oc label node <node> local.cache.ai/node=worker`
-   If these nodes are tainted, set `localmodelcache.localmodelnode.controller.tolerations` in
-   values.yaml. The download Jobs get the same tolerations.
+   The node group of the sample selects this label, and the node agent runs on its nodes. If they are
+   tainted, add `tolerations` to the node group. The download Jobs get them too.
 5. Install:
 
        helm upgrade -i localmodelcache-crd charts/localmodelcache-crd-@VERSION@.tgz -n localmodelcache --create-namespace

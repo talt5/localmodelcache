@@ -21,8 +21,16 @@ spec:
       annotations:
         kubectl.kubernetes.io/default-container: manager
     spec:
-      nodeSelector:
-        local.cache.ai/node: worker
+      # Matches no node. The controller sets the affinity from the LocalModelNodeGroups.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: local.cache.ai/node-agent
+                operator: In
+                values:
+                - disabled
       serviceAccountName: localmodelcache-node-agent
       securityContext:
         # The user of the download Jobs, to delete what they create, and their fsGroup.

@@ -420,7 +420,14 @@ func (c *LocalModelNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		jobTTLSecondsAfterFinished = *localModelConfig.JobTTLSecondsAfterFinished
 	}
 
-	jobTolerations = localModelConfig.Tolerations
+	// The same as the node agent's own, so that a download can run wherever the agent does. The
+	// controller logs the ones that are not valid.
+	nodeGroups := &v1alpha1.LocalModelNodeGroupList{}
+	if err := c.List(ctx, nodeGroups); err != nil {
+		c.Log.Error(err, "Failed to list node groups")
+		return reconcile.Result{}, err
+	}
+	jobTolerations, _ = localmodelcache.NodeAgentTolerations(localModelConfig, nodeGroups.Items)
 
 	storageInitializerConfig, err = localmodelcache.GetStorageInitializerConfigs(configMap)
 	if err != nil {
@@ -496,6 +503,15 @@ func (c *LocalModelNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	// 8. Tell the Pods that wait for a model whose download failed why they wait.
 	c.warnWaitingPods(&localModelNode, report.waiting, failures)
+	if deleteErr != nil || !report.complete {
+		// The controller takes the agent off a node that left its node groups once no model has a
+		// status there, so a model whose folder may still be there keeps its own.
+		for key, status := range stored.ModelStatus {
+			if _, listed := modelStatus[key]; !listed {
+				modelStatus[key] = status
+			}
+		}
+	}
 	localModelNode.Status.ModelStatus = modelStatus
 	var statusErr error
 	if !equality.Semantic.DeepEqual(stored, &localModelNode.Status) {

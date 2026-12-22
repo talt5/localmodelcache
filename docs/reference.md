@@ -99,7 +99,7 @@ The kubelet records `FailedMount` on a Pod that waits for its model to download.
 
 | Key | On | Effect |
 | --- | --- | --- |
-| `local.cache.ai/node: worker` | Node | The node agent runs there, by default. The sample node groups select it. |
+| `local.cache.ai/node: worker` | Node | The node groups in the samples select it. It has no meaning of its own: a node group can select any label. |
 | `local.cache.ai/pinned: "true"` | Cache | The model goes to every node of the cache's groups and is never evicted. |
 | `local.cache.ai/models: enabled` | Namespace | A `LocalModelCache` without `namespaceSelector` creates its claims there. |
 | `local.cache.ai/s3-endpoint`, `s3-region`, `s3-usehttps`, `s3-verifyssl`, `s3-usevirtualbucket`, `s3-useaccelerate`, `s3-useanoncredential`, `s3-cabundle`, `s3-cabundle-configmap` | Secret | S3 settings of the credentials. |
@@ -117,7 +117,7 @@ and `storageKey`. Values longer than 63 characters are shortened and end with a 
 | Shared-PVC import Job | `<cache>-import`, shortened for long names, in the cache's namespace. |
 | `LocalModelNode` | The node's name. |
 | Controller and webhooks | Deployment `localmodelcache-controller-manager`, in `localmodelcache`. |
-| Node agent | DaemonSet `localmodelcache-node-agent`, in `localmodelcache`. |
+| Node agent | DaemonSet `localmodelcache-node-agent`, in `localmodelcache`. The controller sets its node affinity and tolerations from the node groups. |
 | Kernel cache agent | DaemonSet `localmodelcache-kernelcache-agent`, in `localmodelcache`. |
 | Settings | ConfigMap `localmodelcache-config`, in `localmodelcache`. See [Install](install.md#settings). |
 

@@ -115,6 +115,14 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 			return err
 		}
 
+		// Set up the reconciler that runs the node agent on the nodes of the node groups.
+		if err := (&NodeAgentReconciler{
+			Client: mgr.GetClient(),
+			Log:    ctrl.Log.WithName("v1alpha1NodeAgentController"),
+		}).SetupWithManager(mgr); err != nil {
+			return err
+		}
+
 		// Set up LocalModelNamespaceCache reconciler
 		return (&LocalModelNamespaceCacheReconciler{
 			Client:    mgr.GetClient(),

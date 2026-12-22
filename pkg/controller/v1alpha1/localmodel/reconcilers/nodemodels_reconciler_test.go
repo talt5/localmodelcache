@@ -74,6 +74,10 @@ func TestPlaceModels(t *testing.T) {
 	usedBy := func(name string, pods int32) v1alpha1.ModelUsage {
 		return v1alpha1.ModelUsage{StorageKey: key(name), Pods: pods}
 	}
+	withStatus := func(localModelNode *v1alpha1.LocalModelNode, status map[string]v1alpha1.ModelStatus) *v1alpha1.LocalModelNode {
+		localModelNode.Status.ModelStatus = status
+		return localModelNode
+	}
 	tests := map[string]struct {
 		nodeGroups []*v1alpha1.LocalModelNodeGroup
 		caches     []LocalModelParams
@@ -110,8 +114,22 @@ func TestPlaceModels(t *testing.T) {
 		},
 		"a node that left a group keeps what it holds for it": {
 			caches: []LocalModelParams{cache("", "kept", "4Gi", false, "a"), cache("", "moved", "4Gi", false, "b")},
-			node:   node(true, nil, info("", "kept", "a"), info("", "moved", "a")),
-			want:   []v1alpha1.LocalModelInfo{info("", "kept", "a")},
+			node: withStatus(node(true, nil, info("", "kept", "a"), info("", "moved", "a")),
+				map[string]v1alpha1.ModelStatus{"kept": v1alpha1.ModelDownloaded, "moved": v1alpha1.ModelDownloaded}),
+			want: []v1alpha1.LocalModelInfo{info("", "kept", "a")},
+		},
+		"a node that left a group keeps only the models it has, downloads or needs": {
+			caches: []LocalModelParams{
+				cache("", "downloading", "1Gi", true, "a"), cache("", "failed", "1Gi", true, "a"), cache("", "pending", "1Gi", true, "a"),
+				cache("", "unreported", "1Gi", true, "a"), cache("", "waited-for", "1Gi", true, "a"),
+			},
+			node: withStatus(node(true, []v1alpha1.ModelUsage{usedBy("waited-for", 1), usedBy("pending", 0)},
+				info("", "downloading", "a"), info("", "failed", "a"), info("", "pending", "a"), info("", "unreported", "a"), info("", "waited-for", "a")),
+				map[string]v1alpha1.ModelStatus{
+					"downloading": v1alpha1.ModelDownloading, "failed": v1alpha1.ModelDownloadError,
+					"pending": v1alpha1.ModelDownloadPending, "waited-for": v1alpha1.ModelDownloadPending,
+				}),
+			want: []v1alpha1.LocalModelInfo{info("", "downloading", "a"), info("", "waited-for", "a")},
 		},
 		"every cache of a model on the node is listed": {
 			nodeGroups: groupsWithLimit("10Gi", "a"),
@@ -417,11 +435,11 @@ func TestModelUsageChangedPredicate(t *testing.T) {
 			return n
 		}(), want: true},
 		"the time of a report changes": {old: node(true), new: node(true)},
-		"another status change": {old: node(true), new: func() *v1alpha1.LocalModelNode {
+		"the state of a model changes": {old: node(true), new: func() *v1alpha1.LocalModelNode {
 			n := node(true)
 			n.Status.ModelStatus = map[string]v1alpha1.ModelStatus{"a": v1alpha1.ModelDownloaded}
 			return n
-		}()},
+		}(), want: true},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

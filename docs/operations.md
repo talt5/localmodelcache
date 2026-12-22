@@ -98,8 +98,7 @@ spec:
 
 1. Outside OpenShift, create the host path on the node and give it to UID and GID 1000, as in
    [Install](install.md#requirements).
-2. Label it so that it matches the `nodeAffinity` of the group, and runs the node agent, which needs
-   `local.cache.ai/node=worker` by default:
+2. Label it so that it matches the `nodeAffinity` of the group:
 
    ```sh
    kubectl label node worker-4 local.cache.ai/node=worker
@@ -108,16 +107,15 @@ spec:
 The node agent starts there, the controller creates the node's `LocalModelNode`, and the node
 downloads the pinned models of its groups. The other models come when Pods there need them.
 
-A node that matches a group but not the node agent's `nodeSelector`
-(`localmodelcache.localmodelnode.controller.nodeSelector`) gets no agent: nothing downloads there, and
-Pods that need a model on it wait.
+If the node has a taint, the group needs a matching entry in its `tolerations`. Without one the node
+gets no agent: nothing downloads there, and Pods that need a model on it wait.
 
 ## Take a node out
 
 | To | Do | The models |
 | --- | --- | --- |
 | Maintain it | `kubectl drain <node> --ignore-daemonsets` | Stay on its disk. While it is `NotReady`, caches show `NodeNotReady` for it, except the models it holds, which stay `ModelDownloaded`. |
-| Remove it from the group | Remove the labels that its group selects | It is no longer listed in the caches' status, and keeps the models it holds for the group until their caches are deleted or no longer name the group. If it also loses the node agent's label, nothing deletes them: remove `<hostPath>/models` on it by hand. |
+| Remove it from the group | Remove the labels that its group selects | It is no longer listed in the caches' status, and keeps the models it holds for the group until their caches are deleted or no longer name the group. The node agent stays there until then, deletes them, and leaves. To free the disk sooner, stop the Pods there that use the models and remove `<hostPath>/models` on it by hand: the agent then leaves within about a minute. |
 | Remove it from the cluster | `kubectl delete node <node>` | The controller deletes its `LocalModelNode` and its download Jobs. The files stay on the disk. |
 
 A node that registers again with the same name and its disk keeps its models. Its node agent reports

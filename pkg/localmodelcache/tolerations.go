@@ -1,0 +1,88 @@
+/*
+Copyright 2026 The LocalModelCache Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package localmodelcache
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	controllerutils "github.com/talt5/localmodelcache/pkg/controller/v1alpha1/utils"
+)
+
+// NodeAgentTolerations returns the tolerations of the node agent and of the download Jobs, which run
+// on the same nodes: those of the settings and of every LocalModelNodeGroup. It leaves out the ones
+// that the API server would refuse, so that one group cannot hold up the others, and returns an
+// error that names them.
+func NodeAgentTolerations(config *LocalModelConfig, nodeGroups []v1alpha1.LocalModelNodeGroup) ([]corev1.Toleration, error) {
+	var valid []corev1.Toleration
+	var errs []error
+	add := func(source string, tolerations []corev1.Toleration) {
+		for i := range tolerations {
+			if err := validateToleration(&tolerations[i]); err != nil {
+				errs = append(errs, fmt.Errorf("toleration %d of %s: %w", i, source, err))
+				continue
+			}
+			valid = append(valid, tolerations[i])
+		}
+	}
+	add("the localModel settings", config.Tolerations)
+	for i := range nodeGroups {
+		add("LocalModelNodeGroup "+nodeGroups[i].Name, nodeGroups[i].Spec.Tolerations)
+	}
+	return controllerutils.UnionTolerations(valid), errors.Join(errs...)
+}
+
+// validateToleration checks a toleration as the API server does in a Pod template. The CRD does not.
+func validateToleration(toleration *corev1.Toleration) error {
+	if toleration.Key == "" {
+		if toleration.Operator != corev1.TolerationOpExists {
+			return errors.New("the operator must be Exists when the key is empty")
+		}
+	} else if problems := validation.IsQualifiedName(toleration.Key); len(problems) > 0 {
+		return fmt.Errorf("invalid key %q: %s", toleration.Key, problems[0])
+	}
+	switch toleration.Operator {
+	case corev1.TolerationOpExists:
+		if toleration.Value != "" {
+			return errors.New("the value must be empty when the operator is Exists")
+		}
+	case corev1.TolerationOpEqual, "":
+		if problems := validation.IsValidLabelValue(toleration.Value); len(problems) > 0 {
+			return fmt.Errorf("invalid value %q: %s", toleration.Value, problems[0])
+		}
+	case corev1.TolerationOpLt, corev1.TolerationOpGt:
+		if _, err := strconv.ParseInt(toleration.Value, 10, 64); err != nil {
+			return fmt.Errorf("invalid value %q: it must be an integer when the operator is %s", toleration.Value, toleration.Operator)
+		}
+	default:
+		return fmt.Errorf("unknown operator %q", toleration.Operator)
+	}
+	switch toleration.Effect {
+	case corev1.TaintEffectNoSchedule, corev1.TaintEffectPreferNoSchedule, corev1.TaintEffectNoExecute, "":
+	default:
+		return fmt.Errorf("unknown effect %q", toleration.Effect)
+	}
+	if toleration.TolerationSeconds != nil && toleration.Effect != corev1.TaintEffectNoExecute {
+		return errors.New("the effect must be NoExecute when tolerationSeconds is set")
+	}
+	return nil
+}

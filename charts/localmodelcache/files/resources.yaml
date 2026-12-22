@@ -376,6 +376,17 @@ rules:
   - get
   - list
 - apiGroups:
+  - apps
+  resourceNames:
+  - localmodelcache-node-agent
+  resources:
+  - daemonsets
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
   - authentication.k8s.io
   resources:
   - tokenreviews

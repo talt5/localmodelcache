@@ -7,14 +7,10 @@ walks through it once, [Operations](operations.md) covers the tasks that follow,
 
 ## Define a node group
 
-Label each node that stores models:
-
-```sh
-kubectl label node <node> local.cache.ai/node=worker
-```
-
-Then create a node group. Its PersistentVolume spec describes the local volume on each node,
-and its path must match the node agent's host path (`localmodelcache.localmodelnode.controller.hostPath`):
+A node group is the nodes that its `nodeAffinity` selects, by any of their labels. The node agent
+runs on each of them. Its PersistentVolume spec describes the local volume on each node, and its path
+must match the node agent's host path (`localmodelcache.localmodelnode.controller.hostPath`). This one
+takes the nodes that you label `local.cache.ai/node=worker`:
 
 ```yaml
 apiVersion: local.cache.ai/v1alpha1
@@ -43,10 +39,17 @@ spec:
       requests:
         storage: 200Gi
     storageClassName: local-storage
+  tolerations:   # only if the nodes are tainted
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
 ```
 
-If the nodes are tainted, set `localmodelcache.localmodelnode.controller.tolerations`. It applies to
-the node agent and to the download Jobs.
+The `tolerations` apply to the node agent and to the download Jobs. The tolerations of
+`localmodelcache.localmodelnode.controller.tolerations` in the chart apply too, whatever the group.
+
+When you add, change or delete a node group, the controller changes the node agent's DaemonSet, which
+restarts the agents one by one. Downloads go on meanwhile.
 
 `storageLimit` caps the models on each node of the group, counting each source once. Pinned models
 go to every node, so a cache that would take them over the limit is refused, and so is a model too

@@ -5,7 +5,8 @@
 The webhooks need [cert-manager](https://cert-manager.io). Install it first, for example with
 `make deploy-cert-manager`.
 
-Label each node that stores models with `local.cache.ai/node=worker`. The node agent runs only there.
+Models go to the nodes of your [node groups](model-cache.md#define-a-node-group), and the node agent
+runs only there.
 
 Outside OpenShift, prepare the host path, `/mnt/models` by default, on those nodes. The node agent and
 the download Jobs run as UID and GID 1000, so give it to them:

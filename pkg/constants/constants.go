@@ -36,6 +36,10 @@ var SystemNamespace = GetEnvOrDefault("POD_NAMESPACE", "localmodelcache")
 // local model cache and kernel cache controllers and their node agents.
 var LocalModelConfigMapName = "localmodelcache-config"
 
+// NodeAgentDaemonSetName is the DaemonSet, in SystemNamespace, of the node agent that downloads
+// models.
+const NodeAgentDaemonSetName = "localmodelcache-node-agent"
+
 // Kernel cache annotations and labels
 var (
 	KernelCacheSupportedAnnotationKey        = APIGroupName + "/kernelcache-supported"

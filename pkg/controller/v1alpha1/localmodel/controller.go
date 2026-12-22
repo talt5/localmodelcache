@@ -36,6 +36,7 @@ limitations under the License.
 // +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
 // +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups=apps,resources=daemonsets,resourceNames=localmodelcache-node-agent,verbs=get;list;watch;patch
 package localmodel
 
 import (
@@ -48,4 +49,5 @@ type (
 	LocalModelNamespaceCacheReconciler = reconcilers.LocalModelNamespaceCacheReconciler
 	NodeModelsReconciler               = reconcilers.NodeModelsReconciler
 	NodeGroupReconciler                = reconcilers.NodeGroupReconciler
+	NodeAgentReconciler                = reconcilers.NodeAgentReconciler
 )
