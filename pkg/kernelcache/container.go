@@ -31,8 +31,9 @@ import (
 const (
 	vllmCacheRootEnv = "VLLM_CACHE_ROOT"
 	// defaultVLLMCachePath is where the webhook mounts the cache, and points vLLM to, when the
-	// runtime sets no VLLM_CACHE_ROOT. It is not vLLM's own default under HOME: images often
-	// make /root 0700, which keeps out the non-root UID that OpenShift runs them as.
+	// runtime sets no VLLM_CACHE_ROOT, and no HOME that the cache can follow. It is not vLLM's own
+	// default under the HOME of the image: images often make /root 0700, which keeps out the
+	// non-root UID that OpenShift runs them as.
 	defaultVLLMCachePath = "/var/cache/vllm"
 	defaultOCIPath       = "io.vllm.cache"
 	tritonOCIPath        = "io.triton.cache"
@@ -95,6 +96,36 @@ func ResolveContainerPath(container *corev1.Container, requested string) (string
 	}
 
 	return defaultVLLMCachePath, nil
+}
+
+// SetsCacheRoot reports whether a container has VLLM_CACHE_ROOT, which decides its cache path.
+func SetsCacheRoot(container *corev1.Container) bool {
+	return hasEnv(container, vllmCacheRootEnv)
+}
+
+// DefaultPathUse returns what of a container names a folder of the default cache path, which the
+// webhook makes: a variable, a volume, or its command. It is empty when nothing does.
+func DefaultPathUse(container *corev1.Container) string {
+	for _, env := range container.Env {
+		if strings.Contains(env.Value, defaultVLLMCachePath) {
+			return "variable " + env.Name
+		}
+	}
+	for _, mount := range container.VolumeMounts {
+		if strings.HasPrefix(path.Clean(mount.MountPath)+"/", defaultVLLMCachePath+"/") {
+			return "volume " + mount.Name
+		}
+	}
+	if slices.ContainsFunc(slices.Concat(container.Command, container.Args), func(argument string) bool { return strings.Contains(argument, defaultVLLMCachePath) }) {
+		return "command"
+	}
+	return ""
+}
+
+// IsVLLMCache reports whether an OCI cache path, or the default one if it is empty, holds the
+// cache of vLLM, whose folder the webhook sets.
+func IsVLLMCache(ociPath string) bool {
+	return ociPath == "" || ociPath == defaultOCIPath
 }
 
 // ResolveConsumerContainerPath resolves where a Pod that uses a cache needs it. vLLM reads its

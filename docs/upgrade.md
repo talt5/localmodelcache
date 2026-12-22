@@ -11,6 +11,13 @@ next Pod on each GPU or CPU model captures. Delete the old `KernelCache`s once t
 `Ready`. If a workload sets `TILELANG_CACHE_DIR`, `CUTE_DSL_CACHE_DIR` or `CUDA_TILE_CACHE_DIR` through
 `envFrom`, set it under `env` to keep it.
 
+**The kernel cache follows `HOME`.** When the runtime container sets `HOME` and no `VLLM_CACHE_ROOT`, its
+cache path moves from `/var/cache/vllm` to `$HOME/.cache/vllm` with that capture, if the container can
+still write to the rest of `$HOME/.cache`. Otherwise it stays, with a `KernelCacheWarning` event. See
+[A cache in HOME](kernel-cache.md#a-cache-in-home). **Action required** if the container's image or an
+`envFrom` source uses `/var/cache/vllm`, or its start script replaces `$HOME/.cache`, which the webhook
+cannot see: set `VLLM_CACHE_ROOT: /var/cache/vllm` to keep the path.
+
 **Models that vLLM runs without `torch.compile` get a cache**, such as DeepSeek V4.1. Before, their
 capture failed with `NoKernels`. If you set `TRITON_CACHE_DIR` and `TILELANG_CACHE_DIR` to work around it, you can remove
 both. Some of these models' kernels are still compiled at every start: see

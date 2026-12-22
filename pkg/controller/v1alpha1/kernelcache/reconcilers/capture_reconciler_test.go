@@ -189,6 +189,36 @@ func TestCompleteCaptureStatusIncludesPodRuntimeConfigFactors(t *testing.T) {
 	require.Nil(t, status.Artifact)
 }
 
+// The spec of a capture that the controller made has the cache path of the first Pod that captured.
+// The cache is recorded with the path of the Pod that it is from. A capture that you made keeps its
+// own.
+func TestCaptureRecordsTheCachePathOfItsPod(t *testing.T) {
+	first := []v1alpha1.KernelCachePath{{ContainerName: "vllm", ContainerPath: "/var/cache/vllm", OCIPath: "io.vllm.cache"}}
+	later := []v1alpha1.KernelCachePath{{ContainerName: "vllm", ContainerPath: "/home/app/.cache/vllm", OCIPath: "io.vllm.cache"}}
+	encoded, err := json.Marshal(later)
+	require.NoError(t, err)
+	result := map[string]string{runtimeResultCachePathsKey: string(encoded)}
+	generated := map[string]string{constants.KernelCacheCaptureGeneratedLabelKey: "true"}
+	for name, test := range map[string]struct {
+		labels map[string]string
+		spec   []v1alpha1.KernelCachePath
+		result map[string]string
+		want   []v1alpha1.KernelCachePath
+	}{
+		"the controller's":                       {labels: generated, spec: first, result: result, want: later},
+		"the controller's, with an older result": {labels: generated, spec: first, want: first},
+		"yours":                                  {spec: first, result: result, want: first},
+		"yours, without paths":                   {result: result, want: later},
+	} {
+		t.Run(name, func(t *testing.T) {
+			capture := &v1alpha1.KernelCacheCapture{ObjectMeta: metav1.ObjectMeta{Labels: test.labels}, Spec: v1alpha1.KernelCacheCaptureSpec{CachePaths: test.spec}}
+			paths, err := captureCachePaths(capture, test.result)
+			require.NoError(t, err)
+			require.Equal(t, test.want, paths)
+		})
+	}
+}
+
 func TestGeneratedCapturePodRequiresRevisionLabel(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, appsv1.AddToScheme(scheme))

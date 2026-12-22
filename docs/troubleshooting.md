@@ -370,9 +370,9 @@ although the cache was used, see
 
 A `KernelCacheCapture` that is `Unchanged` with `the runtime wrote nothing`, or `Failed` with
 `NoKernels`, found no compiled kernels in the cache path of the runtime container, `/var/cache/vllm`
-unless the container sets `VLLM_CACHE_ROOT`. The webhook sets this path in the variables of the
-container, and `HOME` does not change it. Look at what is in the folder now, and which variables the
-processes really have:
+unless the container sets `VLLM_CACHE_ROOT` or [a `HOME` that the cache follows](kernel-cache.md#a-cache-in-home).
+The webhook sets this path in the variables of the container. Look at what is in the folder now, and
+which variables the processes really have:
 
 ```sh
 kubectl exec <pod> -n <namespace> -c <container> -- sh -c 'ls -A "$VLLM_CACHE_ROOT"
@@ -408,6 +408,7 @@ The next Pod of the revision captures again.
 | A deleted `KernelCache` is not created again | The controller does not create it again from its capture | Nothing: the next Pod of the revision that loads no cache captures a new one. To stop using the kernel cache, remove the opt-in annotation. |
 | After an upgrade, a workload starts once without its cache, and captures | The upgrade changed what the identity of a cache counts, and the cache of the revision no longer fits its Pods | Nothing. See [Upgrade](upgrade.md). |
 | A `KernelCacheWarning` event says `pin the model with --revision <commit>` | vLLM serves a model ID in offline mode, and keys its kernels by the path of the current snapshot | Add `--revision <commit>`, or delete the `KernelCache` after a newer snapshot is downloaded. See [Opt in a Deployment](kernel-cache.md#opt-in-a-deployment). |
+| A `KernelCacheWarning` event says that the container `sets HOME, but its cache path stays /var/cache/vllm` | The cache works, but not in `HOME`: the runtime could no longer write to the rest of `$HOME/.cache`, or uses the old path. The message says which | Do what the message says, or set `VLLM_CACHE_ROOT: /var/cache/vllm` to keep it there without the event. See [A cache in HOME](kernel-cache.md#a-cache-in-home). |
 | A Pod gets a Normal `KernelCacheNotLoaded` event, `no kernel cache for <GPU>` or `for the CPU <model>` | The caches that fit the Pod were made on other GPU or CPU models | Nothing: the Pod captures a cache for its GPU or CPU, and the next ones load it. See [GPU models](kernel-cache.md#gpu-models) and [CPU models](kernel-cache.md#cpu-models). |
 | A Pod gets a Warning `KernelCacheNotLoaded` event | The Pod's GPU model is not known, for example because its node has several models, or on a node without an NVIDIA GPU, its CPU model | See [GPU models](kernel-cache.md#gpu-models) and [CPU models](kernel-cache.md#cpu-models). |
 | A `KernelCacheNotLoaded` event says that the image of a cache `has no` folder | The cache image lacks the path that the `KernelCache` names | Delete the `KernelCache` to capture again. |

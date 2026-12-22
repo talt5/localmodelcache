@@ -67,7 +67,8 @@ type KernelCachePath struct {
 	ContainerName string `json:"containerName,omitempty"`
 
 	// ContainerPath is the absolute path of the cache directory in the container. If omitted,
-	// LocalModelCache resolves VLLM_CACHE_ROOT and falls back to /var/cache/vllm.
+	// LocalModelCache resolves VLLM_CACHE_ROOT, then .cache/vllm in the HOME that the container
+	// sets where a mount there is safe, and falls back to /var/cache/vllm.
 	// +optional
 	// +kubebuilder:validation:MinLength=2
 	// +kubebuilder:validation:MaxLength=4096
