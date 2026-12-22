@@ -18,6 +18,7 @@ package testing
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
@@ -157,13 +158,13 @@ func resolveRuntimeCaches(t *testing.T, entries string) ([]kernelcache.CacheFold
 func TestChartKnowsTheBuiltInCaches(t *testing.T) {
 	helpers, err := os.ReadFile("../../charts/localmodelcache/templates/_helpers.tpl")
 	require.NoError(t, err)
-	list := "{{- $builtIn := list"
-	var listSb161 strings.Builder
+	var list strings.Builder
+	list.WriteString("{{- $builtIn := list")
 	for _, cache := range kernelcache.BuiltInCacheFolders() {
-		listSb161.WriteString(" " + strconv.Quote(cache.Folder))
+		fmt.Fprintf(&list, " %q", cache.Folder)
 	}
-	list += listSb161.String()
-	require.Contains(t, string(helpers), list+" -}}", "bring the list of localmodelcache.runtimeCaches up to date")
+	list.WriteString(" -}}")
+	require.Contains(t, string(helpers), list.String(), "bring the list of localmodelcache.runtimeCaches up to date")
 }
 
 // Each release brings the built-in caches up to date with vLLM and SGLang: see docs/development.md.
