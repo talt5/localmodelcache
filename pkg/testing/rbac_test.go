@@ -176,6 +176,25 @@ func TestChartNodeAgentPermissions(t *testing.T) {
 	}
 }
 
+// Without this the API server refuses the agent's events, such as ConfigError, and only its log says so.
+func TestKernelCacheAgentRecordsEvents(t *testing.T) {
+	files := []string{"role.yaml", "role_binding.yaml"}
+	manifests := make([]string, 0, len(files))
+	for _, file := range files {
+		data, err := os.ReadFile(filepath.Join("../../config/rbac/kernelcachenode", file)) // #nosec G304 -- fixed paths
+		require.NoError(t, err)
+		manifests = append(manifests, string(data))
+	}
+	grants := grantsOf(t, "localmodelcache-kernelcache-agent", manifests...)
+	for _, granted := range grants {
+		if granted.resource != "events" && granted.resource != "kernelcachenodes/status" {
+			require.Contains(t, []string{"get", "list", "watch"}, granted.verb, granted.resource)
+		}
+	}
+	require.Contains(t, grants, grant{"", "events", "create"})
+	require.Contains(t, grants, grant{"", "events", "patch"})
+}
+
 // The controller reads single Secrets, such as the storage credentials of an import Job.
 func TestControllerCannotListSecrets(t *testing.T) {
 	var manifests []string

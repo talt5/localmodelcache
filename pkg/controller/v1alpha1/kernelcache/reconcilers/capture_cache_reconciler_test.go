@@ -18,6 +18,8 @@ package reconcilers
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -217,7 +219,7 @@ func TestKernelCacheReconcilerCreatesKernelCacheFromCompletedCapture(t *testing.
 		WithStatusSubresource(capture, secondCapture).
 		Build()
 	reconciler := &KernelCacheReconciler{Client: k8sClient}
-	request := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "team", Name: generatedKernelCacheName(capture.Name, capture.Status.Artifact.ImageReference)}}
+	request := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "team", Name: capturedKernelCacheName(capture)}}
 
 	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
 		t.Fatal(err)
@@ -397,7 +399,7 @@ func TestKernelCacheReconcilerSkipsAmbiguousNodeGroups(t *testing.T) {
 func TestKernelCacheReconcilerDoesNotFallbackForInvalidRequestedNodeGroup(t *testing.T) {
 	reconciler, k8sClient, _, request := newCaptureNodeGroupHarness(t,
 		"gpu-node",
-		"missing",
+		"100%missing",
 		"fallback",
 		[]v1alpha1.KernelCacheNodeGroup{
 			{ObjectMeta: metav1.ObjectMeta{Name: "fallback"}, Spec: v1alpha1.KernelCacheNodeGroupSpec{NodeSelector: map[string]string{"role": "gpu"}}},
@@ -412,7 +414,7 @@ func TestKernelCacheReconcilerDoesNotFallbackForInvalidRequestedNodeGroup(t *tes
 	err = k8sClient.Get(t.Context(), request.NamespacedName, &v1alpha1.KernelCache{})
 	require.True(t, apierrors.IsNotFound(err))
 	event := requireRecordedEvent(t, recorder.Events)
-	require.True(t, strings.Contains(event, "InvalidRequestedNodeGroup"), event)
+	require.Equal(t, `Warning InvalidRequestedNodeGroup KernelCacheNodeGroup "100%missing" was not found`, event)
 }
 
 func TestNodeGroupChangeRequeuesUnboundCompletedCapture(t *testing.T) {
@@ -459,6 +461,122 @@ func requireRecordedEvent(t *testing.T, events <-chan string) string {
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for recorder event")
 		return ""
+	}
+}
+
+// A runtime that compiles the same files again gives the same image. When the identity changed since,
+// such as by an upgrade, the capture gets a KernelCache of its own next to the one that has the image.
+func TestSameImageForAnotherIdentityGetsItsOwnKernelCache(t *testing.T) {
+	reconciler, k8sClient, capture, request := newCaptureNodeGroupHarness(t, "", "gpu", "", gpuNodeGroup(), nil)
+	reconcileCapture(t, reconciler, capture)
+	earlier := &v1alpha1.KernelCache{}
+	require.NoError(t, k8sClient.Get(t.Context(), request.NamespacedName, earlier))
+
+	// The next Pod captures again.
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), capture))
+	capture.Status.KernelCacheRef = nil
+	capture.Status.Artifact.Identity.Footprints.CompatibilityFootprint = "sha256:" + strings.Repeat("b", 64)
+	require.NoError(t, k8sClient.Status().Update(t.Context(), capture))
+	reconcileCapture(t, reconciler, capture)
+
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), capture))
+	require.NotNil(t, capture.Status.KernelCacheRef)
+	require.NotEqual(t, earlier.Name, capture.Status.KernelCacheRef.Name)
+	own := &v1alpha1.KernelCache{}
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: capture.Status.KernelCacheRef.Name}, own))
+	require.Equal(t, *capture.Status.Artifact, own.Spec.Artifact)
+
+	// Deleting either brings neither back.
+	for _, kernelCache := range []*v1alpha1.KernelCache{earlier, own} {
+		require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(kernelCache), kernelCache))
+		kernelCache.Finalizers = nil
+		require.NoError(t, k8sClient.Update(t.Context(), kernelCache))
+		require.NoError(t, k8sClient.Delete(t.Context(), kernelCache))
+		require.NoError(t, reconciler.reconcileCaptureKernelCache(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(kernelCache)}))
+		require.True(t, apierrors.IsNotFound(k8sClient.Get(t.Context(), client.ObjectKeyFromObject(kernelCache), kernelCache)))
+	}
+}
+
+// The name of a KernelCache keeps only the start of its capture's name, which two revisions of a
+// workload with a long name share. When both give the same image, each still gets its KernelCache: its
+// own, or the same one when they also have the same identity.
+func TestSameImageOfTwoRevisionsGivesBothAKernelCache(t *testing.T) {
+	for _, workloadName := range []string{"vllm-qwen3", "vllm-qwen3-235b-a22b-instruct-prod"} {
+		for name, sameIdentity := range map[string]bool{"two identities": false, "one identity": true} {
+			t.Run(workloadName+", "+name, func(t *testing.T) {
+				reconciler, k8sClient, first, _ := newCaptureNodeGroupHarness(t, "", "gpu", "", gpuNodeGroup(), nil)
+				require.NoError(t, k8sClient.Delete(t.Context(), first))
+				captures := make([]*v1alpha1.KernelCacheCapture, 0, 2)
+				for index, revision := range []string{"5d8c7f9b6a", "7c9d8e5f4b"} {
+					capture := first.DeepCopy()
+					capture.ResourceVersion = ""
+					capture.Name = constants.KernelCacheCaptureRevisionName(workloadName, revision, "Tesla T4")
+					if !sameIdentity {
+						capture.Status.Artifact.Identity.Footprints.CompatibilityFootprint = "sha256:" + strings.Repeat(string(rune('b'+index)), 64)
+					}
+					status := *capture.Status.DeepCopy()
+					require.NoError(t, k8sClient.Create(t.Context(), capture))
+					capture.Status = status
+					require.NoError(t, k8sClient.Status().Update(t.Context(), capture))
+					captures = append(captures, capture)
+				}
+				for _, capture := range captures {
+					reconcileCapture(t, reconciler, capture)
+				}
+				for _, capture := range captures {
+					require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), capture))
+					require.NotNil(t, capture.Status.KernelCacheRef, "%s has a KernelCache", capture.Name)
+					kernelCache := &v1alpha1.KernelCache{}
+					require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKey{Namespace: "team", Name: capture.Status.KernelCacheRef.Name}, kernelCache))
+					require.Equal(t, *capture.Status.Artifact, kernelCache.Spec.Artifact)
+				}
+			})
+		}
+	}
+}
+
+// Up to 0.7.0 the hash in the name of a KernelCache was that of its image. A capture keeps the
+// KernelCache that it has.
+func TestCaptureKeepsTheKernelCacheOfAnEarlierRelease(t *testing.T) {
+	reconciler, k8sClient, capture, _ := newCaptureNodeGroupHarness(t, "", "gpu", "", gpuNodeGroup(), nil)
+	hash := sha256.Sum256([]byte(capture.Status.Artifact.ImageReference))
+	earlier := &v1alpha1.KernelCache{
+		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("model-%x", hash[:12]), Namespace: "team"},
+		Spec:       v1alpha1.KernelCacheSpec{Artifact: *capture.Status.Artifact, NodeGroupRef: &corev1.LocalObjectReference{Name: "gpu"}},
+	}
+	require.NoError(t, k8sClient.Create(t.Context(), earlier))
+	capture.Status.KernelCacheRef = &v1alpha1.NamespacedName{Namespace: "team", Name: earlier.Name}
+	require.NoError(t, k8sClient.Status().Update(t.Context(), capture))
+
+	reconcileCapture(t, reconciler, capture)
+	kernelCaches := &v1alpha1.KernelCacheList{}
+	require.NoError(t, k8sClient.List(t.Context(), kernelCaches))
+	require.Len(t, kernelCaches.Items, 1)
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), capture))
+	require.Equal(t, earlier.Name, capture.Status.KernelCacheRef.Name)
+
+	// Somebody deletes it: the capture says so, and the next Pod captures again.
+	require.NoError(t, k8sClient.Delete(t.Context(), earlier))
+	recorder := events.NewFakeRecorder(1)
+	reconciler.Recorder = recorder
+	require.NoError(t, reconciler.reconcileCaptureKernelCache(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(earlier)}))
+	require.Contains(t, requireRecordedEvent(t, recorder.Events), "KernelCacheDeleted")
+}
+
+func gpuNodeGroup() []v1alpha1.KernelCacheNodeGroup {
+	return []v1alpha1.KernelCacheNodeGroup{
+		{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}, Spec: v1alpha1.KernelCacheNodeGroupSpec{NodeSelector: map[string]string{"role": "gpu"}}},
+	}
+}
+
+// reconcileCapture reconciles what a change of the capture brings up, until nothing should be left.
+func reconcileCapture(t *testing.T, reconciler *KernelCacheReconciler, capture *v1alpha1.KernelCacheCapture) {
+	t.Helper()
+	for range 3 {
+		for _, request := range reconciler.enqueueKCForCompletedKCC(t.Context(), capture) {
+			_, err := reconciler.Reconcile(t.Context(), request)
+			require.NoError(t, err)
+		}
 	}
 }
 
@@ -515,8 +633,8 @@ func newCaptureNodeGroupHarness(
 	for index := range groups {
 		objects = append(objects, &groups[index])
 	}
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(capture).Build()
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(capture, &v1alpha1.KernelCache{}).Build()
 	reconciler := &KernelCacheReconciler{Client: k8sClient, Reader: k8sClient}
-	request := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: capture.Namespace, Name: generatedKernelCacheName(capture.Name, image)}}
+	request := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: capture.Namespace, Name: capturedKernelCacheName(capture)}}
 	return reconciler, k8sClient, capture, request
 }

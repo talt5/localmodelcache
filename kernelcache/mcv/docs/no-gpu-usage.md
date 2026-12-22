@@ -29,7 +29,7 @@ guessing one.
 
 ### No-GPU Image (Recommended for --no-gpu)
 - **Size:** ~176MB
-- **Includes:** MCV binary, buildah, basic container tools
+- **Includes:** MCV binary, Python for the capture program
 - **Excludes:** ROCm/CUDA libraries
 - **Tags:** `quay.io/gkm/mcv:no-gpu`, `quay.io/gkm/mcv:latest` // TODO update later with localmodelcache images
 
@@ -44,23 +44,20 @@ make build-image-mcv-no-gpu
 # or directly:
 podman build --target mcv-minimal -t quay.io/gkm/mcv:no-gpu -f mcv/images/Containerfile .
 
-# Use — --create builds the image into the container's local containers-storage;
-# chain `buildah push` in the same run so it reaches the registry before --rm
-# removes the container (and its store). Mount registry auth for buildah (the
-# image runs as appuser, UID 1000, so mount it under that user's home).
+# Use — the image holds neither Buildah nor Docker, so create with --builder oci,
+# which pushes the image to its registry. Mount the registry's credentials (the
+# image runs as appuser, UID 1000, so mount them under that user's home).
 podman run --rm \
   --userns=keep-id:uid=1000,gid=1000 \
   -v /path/to/cache:/cache:ro \
-  -v ${HOME}/.config/containers/auth.json:/home/appuser/.config/containers/auth.json:ro \
-  --entrypoint sh \
+  -v ${HOME}/.config/containers/auth.json:/home/appuser/.docker/config.json:ro \
   quay.io/gkm/mcv:no-gpu \
-  -c "/mcv --create --image quay.io/myorg/cache:v1 --dir /cache --no-gpu \
-      && buildah push quay.io/myorg/cache:v1"
+  --create --builder oci --image quay.io/myorg/cache:v1 --dir /cache --no-gpu
 ```
 
 ### Unified Image (For GPU validation - NVIDIA + AMD)
 - **Size:** ~533MB
-- **Includes:** MCV binary, buildah, CUDA runtime (NVML), ROCm libraries, amd-smi, rocm-smi
+- **Includes:** MCV binary, CUDA runtime (NVML), ROCm libraries, amd-smi, rocm-smi
 - **Use case:** Preflight checks with NVIDIA or AMD GPU hardware; auto-detects GPU vendor at runtime
 - **Tags:** `quay.io/gkm/mcv:unified`
 
@@ -106,17 +103,14 @@ mcv --create --image quay.io/myorg/vllm-cache:v1 \
     --dir ~/.cache/vllm/torch_compile_cache \
     --no-gpu
 
-# In container (minimal image) — --create stores the image in the container's
-# local containers-storage; chain `buildah push` so it reaches the registry
-# before --rm removes the store. Mount registry auth under appuser's home.
+# In container (minimal image) — --builder oci pushes the image to its registry.
+# Mount the registry's credentials under appuser's home.
 podman run --rm \
   --userns=keep-id:uid=1000,gid=1000 \
   -v ~/.cache/vllm:/cache:ro \
-  -v ${HOME}/.config/containers/auth.json:/home/appuser/.config/containers/auth.json:ro \
-  --entrypoint sh \
+  -v ${HOME}/.config/containers/auth.json:/home/appuser/.docker/config.json:ro \
   quay.io/gkm/mcv:no-gpu \
-  -c "/mcv --create --image quay.io/myorg/vllm-cache:v1 --dir /cache --no-gpu \
-      && buildah push quay.io/myorg/vllm-cache:v1"
+  --create --builder oci --image quay.io/myorg/vllm-cache:v1 --dir /cache --no-gpu
 ```
 
 ### Extracting Cache (No GPU Required)
@@ -180,18 +174,15 @@ build-cache-image:
 
     - name: Build and push cache OCI image
       run: |
-        # --create stores the image in the container's local containers-storage,
-        # so push it in the same run — the store is gone once --rm removes the
-        # container. Mount registry auth under appuser's home (image runs as UID 1000).
+        # --builder oci pushes the image to its registry. Mount the registry's
+        # credentials under appuser's home (image runs as UID 1000).
         podman run --rm \
           --userns=keep-id:uid=1000,gid=1000 \
           -v $(pwd)/.cache/vllm:/cache:ro \
-          -v ${HOME}/.config/containers/auth.json:/home/appuser/.config/containers/auth.json:ro \
-          --entrypoint sh \
+          -v ${HOME}/.config/containers/auth.json:/home/appuser/.docker/config.json:ro \
           quay.io/gkm/mcv:no-gpu \
-          -c "/mcv --create --image quay.io/myorg/vllm-cache:${{ github.sha }} \
-                --dir /cache --no-gpu \
-              && buildah push quay.io/myorg/vllm-cache:${{ github.sha }}"
+          --create --builder oci --image quay.io/myorg/vllm-cache:${{ github.sha }} \
+          --dir /cache --no-gpu
 ```
 
 ## GPU Access Requirements
@@ -235,7 +226,7 @@ build-cache-image:
 podman run --rm \
   -v /path/to/cache:/cache:ro \
   quay.io/gkm/mcv:no-gpu \
-  --create --image quay.io/myorg/cache:v1 --dir /cache --no-gpu
+  --create --builder oci --image quay.io/myorg/cache:v1 --dir /cache --no-gpu
 
 # NVIDIA GPU access required for validation (world-accessible nodes; no group needed)
 podman run --rm --device nvidia.com/gpu=all \

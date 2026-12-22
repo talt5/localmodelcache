@@ -305,8 +305,8 @@ func failedCaptureResult(message string) map[string]string {
 }
 
 // captureResultStatus is the runtime result of a session that ended, with what the controller
-// knows about it.
-func captureResultStatus(result map[string]string, plan captureconfig.Plan, session *v1alpha1.KernelCacheCaptureSession, started string) (map[string]string, error) {
+// knows about it. claimed is what the controller recorded when the Pod claimed the capture.
+func captureResultStatus(result map[string]string, plan captureconfig.Plan, session *v1alpha1.KernelCacheCaptureSession, claimed map[string]string) (map[string]string, error) {
 	cachePaths, err := json.Marshal(plan.CachePaths)
 	if err != nil {
 		return nil, err
@@ -315,7 +315,7 @@ func captureResultStatus(result map[string]string, plan captureconfig.Plan, sess
 	if err != nil {
 		return nil, err
 	}
-	status := make(map[string]string, len(result)+5)
+	status := make(map[string]string, len(result)+6)
 	for key, value := range result {
 		status[key] = value
 	}
@@ -323,8 +323,10 @@ func captureResultStatus(result map[string]string, plan captureconfig.Plan, sess
 	status[runtimeResultRuntimeInfoKey] = string(runtimeInfo)
 	status[runtimeResultSourcePodNameKey] = session.PodName
 	status[runtimeResultCaptureSessionIDKey] = session.ID
-	if started != "" {
-		status[runtimeResultStartedAtKey] = started
+	for _, key := range []string{runtimeResultSourcePodUIDKey, runtimeResultStartedAtKey} {
+		if value := claimed[key]; value != "" {
+			status[key] = value
+		}
 	}
 	return status, nil
 }

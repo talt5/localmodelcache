@@ -137,6 +137,9 @@ const DefaultCaBundleVolumeMountPath = "/etc/ssl/custom-certs"
 const (
 	CaBundleConfigMapNameEnvVarKey   = "CA_BUNDLE_CONFIGMAP_NAME"
 	CaBundleVolumeMountPathEnvVarKey = "CA_BUNDLE_VOLUME_MOUNT_POINT"
+	// AllowedPrivateHostsEnvVarKey gives the storage initializer the hosts of http(s) sources
+	// that may have a private address, separated by commas.
+	AllowedPrivateHostsEnvVarKey = "LOCALMODELCACHE_ALLOWED_PRIVATE_HOSTS"
 )
 
 func GetEnvOrDefault(key string, fallback string) string {

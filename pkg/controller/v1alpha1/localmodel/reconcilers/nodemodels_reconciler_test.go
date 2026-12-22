@@ -18,6 +18,7 @@ package reconcilers
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -37,6 +38,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
 	"github.com/talt5/localmodelcache/pkg/localmodelcache"
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 // groupsWithLimit returns node groups with these names and a storageLimit, ordered as given.
@@ -556,5 +558,40 @@ func TestNodeModelsReconcilerNamesModelsHeldForUnstartedPods(t *testing.T) {
 		"a Pod that needs models that do not fit together on one node never starts"
 	if got := <-recorder.Events; got != want {
 		t.Fatalf("event = %q, want %q", got, want)
+	}
+}
+
+// The API server refuses an event with a longer note, so nobody would learn why a model waits on a
+// node that holds many.
+func TestWaitingNoteOfANodeWithManyModelsFitsAnEvent(t *testing.T) {
+	group := testNodeGroup("a")
+	group.Spec.StorageLimit = resource.MustParse("12Gi")
+	localModelNode := &v1alpha1.LocalModelNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "worker"}, Status: v1alpha1.LocalModelNodeStatus{UsageObservedTime: ptr.To(metav1.Now())},
+	}
+	objects := make([]client.Object, 0, 16)
+	objects = append(objects, group, testNode("worker", "a", corev1.ConditionTrue), localModelNode)
+	for index := range 13 {
+		cache := testCache(fmt.Sprintf("model-%02d", index), "a")
+		cache.Spec.ModelSize = resource.MustParse("1Gi")
+		cache.Spec.SourceModelUri = fmt.Sprintf("s3://ml-models-prod/vllm/meta-llama/Llama-3.3-70B-Instruct-variant-%02d/fp8/2026-12-01", index)
+		objects = append(objects, cache)
+		localModelNode.Status.ModelUsage = append(localModelNode.Status.ModelUsage, v1alpha1.ModelUsage{StorageKey: cache.Spec.StorageKey(), Pods: 1})
+		if index < 12 {
+			localModelNode.Spec.LocalModels = append(localModelNode.Spec.LocalModels, v1alpha1.LocalModelInfo{
+				ModelName: cache.Name, SourceModelUri: cache.Spec.SourceModelUri, NodeGroup: "a",
+			})
+		}
+	}
+	cl := newLocalModelCacheClient(t, objects...)
+	recorder := events.NewFakeRecorder(5)
+	reconciler := &NodeModelsReconciler{Client: cl, APIReader: cl, Recorder: recorder, Log: logr.Discard()}
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "worker"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	note, waits := strings.CutPrefix(<-recorder.Events, "Warning WaitingForSpace ")
+	if !waits || !strings.HasPrefix(note, "No room on node worker") || len(note) != utils.MaxEventNote {
+		t.Fatalf("got a note of %d bytes: %s", len(note), note)
 	}
 }

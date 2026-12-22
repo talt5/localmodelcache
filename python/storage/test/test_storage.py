@@ -16,6 +16,7 @@ import io
 import json
 import os
 import socket
+import sys
 import tempfile
 import binascii
 import unittest.mock as mock
@@ -28,6 +29,7 @@ import requests
 
 from localmodelcache_storage import Storage
 from localmodelcache_storage.localmodelcache_storage import (
+    _ALLOWED_PRIVATE_HOSTS_ENV,
     _assert_http_storage_uri_allowed,
     _parse_patterns_from_env,
     _pinned_http_get,
@@ -72,8 +74,13 @@ def mock_public_http_dns(monkeypatch):
         "http://10.0.0.1/model",
         "http://100.64.0.1/model",
         "http://100.127.255.254/model",
+        "http://[::ffff:100.64.0.1]/model",
         "https://kubernetes.default.svc/api",
         "http://metadata.google.internal/computeMetadata/v1",
+        "http://web.models.svc/model",
+        "http://web.models.svc.cluster.local/model",
+        "https://files.corp.internal/model",
+        "http://node.localhost/model",
     ],
 )
 def test_http_storage_uri_rejects_internal_targets(uri):
@@ -88,6 +95,87 @@ def test_http_storage_uri_rejects_private_dns(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="blocked host or IP"):
         _assert_http_storage_uri_allowed("https://evil.example/model")
+
+
+def _resolve_to(monkeypatch, *addresses):
+    monkeypatch.setattr(
+        f"{STORAGE_MODULE}.socket.getaddrinfo",
+        lambda *_args: [(2, 1, 6, "", (address, 443)) for address in addresses],
+    )
+
+
+@pytest.mark.parametrize(
+    "allowed, uri, address",
+    [
+        ("git.corp.example", "https://git.corp.example/team/model.git", "10.1.2.3"),
+        ("a.example, Git.Corp.Example.", "https://GIT.corp.example:8443/m", "10.1.2.3"),
+        ("*.corp.example", "https://a.b.corp.example/model.tar.gz", "192.168.1.2"),
+        (
+            "*.blob.core.windows.net",
+            "https://corp.blob.core.windows.net/models/llama",
+            "10.1.2.3",
+        ),
+        ("files.corp.internal", "https://files.corp.internal/m", "100.64.3.4"),
+        ("web.models.svc", "http://web.models.svc/m", "172.30.1.2"),
+        ("10.1.2.3", "http://10.1.2.3/model.tar.gz", None),
+        ("*", "https://files.example/model.tar.gz", "fd12:3456::1"),
+    ],
+)
+def test_http_storage_uri_allows_listed_private_hosts(
+    monkeypatch, allowed, uri, address
+):
+    _resolve_to(monkeypatch, address)
+    with pytest.raises(RuntimeError, match="allowedPrivateHosts"):
+        _assert_http_storage_uri_allowed(uri)
+
+    monkeypatch.setenv(_ALLOWED_PRIVATE_HOSTS_ENV, allowed)
+    _assert_http_storage_uri_allowed(uri)
+
+
+@pytest.mark.parametrize(
+    "allowed, uri, addresses",
+    [
+        ("git.corp.example", "https://other.corp.example/m", ["10.1.2.3"]),
+        ("*.corp.example", "https://corp.example/m", ["10.1.2.3"]),
+        ("*.corp.example", "https://evilcorp.example/m", ["10.1.2.3"]),
+        ("corp.example", "https://git.corp.example/m", ["10.1.2.3"]),
+        (",", "https://git.corp.example/m", ["10.1.2.3"]),
+        ("*.", "https://git.corp.example/m", ["10.1.2.3"]),
+        # The node itself and the metadata services of clouds, which hand out credentials.
+        ("*", "http://localhost/m", ["127.0.0.1"]),
+        ("*", "http://files.example/m", ["0.0.0.0"]),
+        ("*", "http://files.example/m", ["169.254.169.254"]),
+        ("*", "http://files.example/m", ["10.1.2.3", "169.254.169.254"]),
+        ("*", "http://[::ffff:169.254.169.254]/m", [None]),
+        ("*", "http://files.example/m", ["fd00:ec2::254"]),
+        ("*", "http://files.example/m", ["fd20:ce::254"]),
+        ("*", "http://files.example/m", ["100.100.100.200"]),
+        ("*", "http://[::ffff:100.100.100.200]/m", [None]),
+    ],
+)
+def test_http_storage_uri_rejects_other_private_hosts(
+    monkeypatch, allowed, uri, addresses
+):
+    _resolve_to(monkeypatch, *addresses)
+    monkeypatch.setenv(_ALLOWED_PRIVATE_HOSTS_ENV, allowed)
+    with pytest.raises(RuntimeError, match="blocked host or IP"):
+        _assert_http_storage_uri_allowed(uri)
+
+
+def test_http_storage_uri_checks_each_redirect_of_an_allowed_host(
+    monkeypatch, tmp_path
+):
+    _resolve_to(monkeypatch, "10.1.2.3")
+    monkeypatch.setenv(_ALLOWED_PRIVATE_HOSTS_ENV, "files.corp.example")
+    response = mock.MagicMock()
+    response.status_code = 302
+    response.headers = {"Location": "https://admin.corp.example/secret"}
+    monkeypatch.setattr(
+        f"{STORAGE_MODULE}.requests.Session.get", mock.Mock(return_value=response)
+    )
+
+    with pytest.raises(RuntimeError, match="blocked host or IP: https://admin.corp"):
+        Storage._download_from_uri("https://files.corp.example/m", str(tmp_path))
 
 
 def test_http_storage_uri_fails_closed_when_dns_resolution_fails(monkeypatch):
@@ -146,8 +234,34 @@ def test_http_storage_uri_strips_sensitive_headers_on_cross_origin_redirect(
         Storage._download_from_uri("https://example.com/model", str(tmp_path))
 
     redirected_headers = request.call_args_list[1].kwargs["headers"]
-    assert redirected_headers == {"X-Model-Header": "preserved"}
+    assert redirected_headers == {
+        "X-Model-Header": "preserved",
+        "Accept-Encoding": "identity",
+    }
     redirect.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "configured,sent",
+    [
+        ({"X-Token": "a"}, {"X-Token": "a", "Accept-Encoding": "identity"}),
+        ({"accept-encoding": "gzip"}, {"accept-encoding": "gzip"}),
+    ],
+)
+def test_http_download_asks_for_the_file_as_it_is(
+    monkeypatch, tmp_path, configured, sent
+):
+    """A server that compresses the answer would leave a compressed file behind."""
+    response = MockHttpResponse(
+        status_code=200, raw=b"model", content_type="application/octet-stream"
+    )
+    request = mock.Mock(return_value=response)
+    monkeypatch.setattr(f"{STORAGE_MODULE}.requests.Session.get", request)
+    monkeypatch.setenv("example.com-headers", json.dumps(configured))
+
+    Storage._download_from_uri("https://example.com/model", str(tmp_path))
+
+    assert request.call_args.kwargs["headers"] == sent
 
 
 def test_http_storage_uri_pins_validated_ip_against_dns_rebinding(monkeypatch):
@@ -413,6 +527,32 @@ def test_https_uri_path_with_malformed_global_ca_bundle(_, tmp_path):
     os.remove("./model.joblib")
 
 
+def test_hdfs_does_not_log_headers(monkeypatch, tmp_path):
+    (tmp_path / "HDFS_NAMENODE").write_text("https://namenode:9871")
+    (tmp_path / "HEADERS").write_text('{"Authorization": "Bearer s3cret"}')
+    monkeypatch.setenv("HDFS_SECRET_DIR", str(tmp_path))
+    kerberos = mock.MagicMock()
+    kerberos.Client.return_value.status.return_value = {"type": "DIRECTORY"}
+    kerberos.Client.return_value.list.return_value = ["config.json"]
+    for name, module in {
+        "krbcontext": mock.MagicMock(),
+        "krbcontext.context": mock.MagicMock(),
+        "hdfs": mock.MagicMock(),
+        "hdfs.ext": mock.MagicMock(),
+        "hdfs.ext.kerberos": kerberos,
+        "hdfs.util": mock.MagicMock(HdfsError=OSError),
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    with mock.patch(f"{STORAGE_MODULE}.logger") as logger:
+        Storage._download_hdfs("hdfs://models/llama", str(tmp_path / "out"))
+
+    session = kerberos.Client.call_args.kwargs["session"]
+    assert session.headers["Authorization"] == "Bearer s3cret"
+    logged = str(logger.mock_calls)
+    assert "https://namenode:9871" in logged
+    assert "s3cret" not in logged
+
+
 @mock.patch(f"{STORAGE_MODULE}.Storage._download_hdfs", return_value="/out")
 @pytest.mark.parametrize("uri", ["hdfs://host/model", "webhdfs://host/model"])
 def test_hdfs_uri_path_keeps_own_tls_configuration(_, uri, tmp_path):
@@ -630,6 +770,26 @@ def test_download_azure_file_share_called_with_matching_uri(
         mock.call(uri, "dest_path", None, None) for uri in azure_file_uris
     ]
     mock_download_azure_file_share.assert_has_calls(expected_calls)
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "https://raw.githubusercontent.com/org/repo/main/model.bin",
+        "https://artifacts.gitlab.example/models/model.bin",
+        "https://example.com/repo.git/model.bin",
+        "http://example.com/repo.git",
+    ],
+)
+@mock.patch(STORAGE_MODULE + ".Storage._download_git_repo")
+@mock.patch(STORAGE_MODULE + ".Storage._download_from_uri")
+def test_only_an_https_uri_that_ends_in_git_is_a_repository(mock_http, mock_git, uri):
+    Storage.download(uri, out_dir="dest_path")
+    mock_http.assert_called_once_with(uri, "dest_path")
+    mock_git.assert_not_called()
+
+    Storage.download("https://example.com/repo.git/", out_dir="dest_path")
+    mock_git.assert_called_once()
 
 
 git_repo_test_params = [

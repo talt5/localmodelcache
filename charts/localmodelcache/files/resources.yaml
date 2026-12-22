@@ -119,6 +119,13 @@ rules:
   - list
   - watch
 - apiGroups:
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
   - local.cache.ai
   resources:
   - kernelcachenodegroups
@@ -642,7 +649,6 @@ data:
   credentials: |-
     {
        "storageSpecSecretName": "storage-config",
-       "storageSecretNameAnnotation": "local.cache.ai/storageSecretName",
        "gcs": {
            "gcsCredentialFileName": "gcloud-application-credentials.json"
        },
@@ -711,7 +717,8 @@ data:
         "cpuRequest": "100m",
         "cpuLimit": "2",
         "caBundleConfigMapName": "",
-        "caBundleVolumeMountPath": "/etc/ssl/custom-certs"
+        "caBundleVolumeMountPath": "/etc/ssl/custom-certs",
+        "allowedPrivateHosts": []
     }
 kind: ConfigMap
 metadata:

@@ -120,6 +120,7 @@ For a `LocalModelNamespaceCache`, add `modelNamespace=<namespace>` to the select
 | Credentials are missing or wrong | The log shows an authentication or permission error | See [Credentials](model-cache.md#credentials-and-internal-sources). They belong in `localmodelcache-jobs`. |
 | The image pull Secret of an `oci://` cache is missing or not a `kubernetes.io/dockerconfigjson` Secret | No Job; the agent's log says why | Create the Secret in `localmodelcache-jobs`. |
 | The server's certificate is not trusted | The log shows a TLS error | Set `localmodelcache.storage.caBundleConfigMapName` and create the ConfigMap. |
+| The source has a private address | The log shows `HTTP storage URI targets a blocked host or IP` | Add the host to `localmodelcache.storage.allowedPrivateHosts`. See [Credentials and internal sources](model-cache.md#credentials-and-internal-sources). |
 | The disk is full | The log shows `No space left on device` | `modelSize` is smaller than the model, or the disk is smaller than `storageLimit`. Fix them, and free room on the node. |
 | The download ran out of memory | The Pod was `OOMKilled` | Raise `localmodelcache.storage.resources.limits.memory`. |
 | The Jobs succeed, but the model's folder never appears | Two finished Jobs | The group's volume path and the node agent's `hostPath` differ, so the download writes where the agent does not look. Make them the same. |
@@ -379,7 +380,7 @@ processes really have:
 kubectl exec <pod> -n <namespace> -c <container> -- sh -c 'ls -A "$VLLM_CACHE_ROOT"
   for p in /proc/[0-9]*; do
     tr "\0" " " <$p/cmdline | cut -c1-60
-    tr "\0" "\n" <$p/environ | grep -E "^(VLLM_CACHE_ROOT|TRITON_HOME|TILELANG_CACHE_DIR)="
+    tr "\0" "\n" <$p/environ | grep -E "^(VLLM_CACHE_ROOT|TRITON_CACHE_DIR|TILELANG_CACHE_DIR)="
   done 2>/dev/null'
 ```
 
@@ -433,7 +434,7 @@ kubectl describe kernelcache <cache> -n <namespace>
 | `VerificationFailed` | Its image has no signature that the configured CA and `subjectRegexp` accept. The message says why, and the controller checks again every ten minutes. See [Signatures](kernel-cache.md#signatures). |
 | `RegistryUnavailable` | The controller could not read the image or its signature from the registry. The message says why, and the controller tries again every minute. |
 | `VerifierUnavailable` | The CA that signatures are checked with, `kernelcache.artifactSecurity.cert.trustBundle`, could not be read. The controller tries again every minute. |
-| `StorageError` | The controller could not start pulling its image onto the nodes, for example because the kernel cache job namespace is missing. The message says why. |
+| `StorageError` | The controller could not start pulling its image onto the nodes, for example because the kernel cache job namespace is missing or a quota refuses the Jobs. The message says why, and the controller tries again every minute. |
 | `WaitingForPreparation`, `Preparing` | The nodes are pulling its image. |
 | `PreparationFailed` | A node could not pull its image. |
 | `CacheReady` | The nodes can mount it. |
@@ -456,7 +457,7 @@ kubectl logs -n localmodelcache deployment/localmodelcache-controller-manager | 
 | `ImageDeletionFailed` with `401`, `403` or `forbidden` | The controller may not delete in the registry, or the image stream tags on OpenShift | Delete the image by hand, and grant the controller the right to delete. |
 | `ImageDeletionFailed` with `get registry CA ConfigMap` | The ConfigMap of `registry.caConfigMapRef` is neither in the cache's namespace nor in the controller's. A namespace that is being deleted loses its own | Delete the image by hand, and create the ConfigMap in the controller's namespace. |
 | `ImageDeletionFailed` with `outside configured endpoint` | The image is in another registry than `registry.endpoint` | Delete the image by hand. |
-| `ImageRetained` | Another `KernelCache` uses the same image | Nothing: the image goes with the last of them. |
+| `ImageRetained` | Another `KernelCache` uses the same image, or a capture that has no `KernelCache` yet | Nothing: the image goes with the last of them. |
 | `Terminating` for longer, with no event | The controller does not run | Start it. Remove the finalizer `local.cache.ai/kernelcache-image-finalizer` by hand only when you uninstall without the controller: the image then stays. |
 
 ## Report a problem

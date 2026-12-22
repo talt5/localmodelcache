@@ -160,8 +160,12 @@ A `LocalModelNamespaceCache` with `pvcRef` reports in its `Ready` condition. The
 | The Pod is not owned by a Deployment or a LeaderWorkerSet | It starts without the kernel cache, with the warning `kernel cache skipped: the Pod is not owned by a Deployment or a LeaderWorkerSet`. |
 | A worker of a LeaderWorkerSet whose leader does not use the kernel cache, or was admitted before LocalModelCache supported LeaderWorkerSets | The worker starts without the kernel cache, with a warning. The next start of the group uses it. |
 | A worker of a Ray group of 3 or more nodes | It starts without the kernel cache, with a warning, since Ray gives it other ranks at each start. The leader is cached. |
+| A group of a LeaderWorkerSet restarts while it captures, or after its capture failed | The Pods that come back have the same names, but are new Pods: they capture again once they are ready, unless the capture failed with `CacheTooLarge` or `CaptureRefused`. |
 | LWS is installed after LocalModelCache | LeaderWorkerSets work. The controller watches them only once it restarts. Until then, when the last one in a namespace is deleted, it may keep the registry access it gave there. |
 | `local.cache.ai/kernelcache-sidecar-injection` is not `true` or `false` | The Pod starts without the kernel cache. |
+| A policy engine replaces the tag of the runtime's image with its digest after the webhook, as Kyverno's `verifyImages` does | The cache counts the image that the Pod was created with, so later Pods load it. |
+| A workload whose identity changed, such as by an upgrade, compiles the same files as before | The image is the same, and each identity has its own `KernelCache` for it. The registry keeps the image until the last of them is deleted. |
+| A node leaves the cluster while it pulls a kernel cache, or the pull hangs | The other kernel caches go on. The prefetch Job ends after two hours, and a new one tries again if the node still needs the cache. |
 | The Pod has a volume of its own at a parent of the cache path, such as `/var/cache` | The Pod starts without the kernel cache. |
 | The registry of the cache does not answer | The Pod starts without the kernel cache: the node would have to reach the registry before the Pod starts. Right after a node reboots, Pods skip it until the registry answers. |
 | The runtime compiles nothing into the cache path | The capture fails with `no compiled kernels found`. The next Pod of the revision captures again. |

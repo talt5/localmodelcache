@@ -1,5 +1,5 @@
 # Build the mcv binary
-FROM golang:1.26.11-bookworm AS deps
+FROM golang:1.26.12-bookworm AS deps
 
 # Install packages only with this script: it tries again when a server is behind the others.
 COPY kernelcache/mcv/apt-retry.sh /usr/local/bin/apt-retry
@@ -61,15 +61,9 @@ RUN apt-retry install -y --no-install-recommends \
     libffi8 \
     libc6 \
     ca-certificates \
-    buildah \
-    netavark aardvark-dns \
     hwdata \
     python3 \
  && rm -rf /var/lib/apt/lists/*
-
-RUN mkdir -p /etc/containers && \
- printf '[storage]\ndriver="vfs"\nrunroot="/home/appuser/.local/share/containers/runroot"\ngraphroot="/home/appuser/.local/share/containers/storage"\n' \
-   > /etc/containers/storage.conf
 
 COPY --from=builder /go/src/github.com/talt5/localmodelcache/kernelcache/mcv/mcv /mcv
 COPY --from=license /third_party/library /third_party/library
@@ -82,10 +76,6 @@ RUN groupadd -g 1000 appgroup && \
     useradd -u 1000 -g 1000 -m -s /bin/bash appuser
 RUN test "$(id -u appuser)" = "1000"
 RUN chown appuser:1000 /mcv /entrypoint.sh /capture-entrypoint.py
-RUN mkdir -p /home/appuser/.local/share/containers/storage \
-             /home/appuser/.local/share/containers/runroot \
-             /home/appuser/.config/containers && \
-    chown -R appuser:1000 /home/appuser/.local /home/appuser/.config
 WORKDIR /app
 RUN chown -R appuser:1000 /app
 # appuser. The kubelet accepts only a number in a Pod with runAsNonRoot.
@@ -166,18 +156,12 @@ RUN apt-retry install -y --no-install-recommends \
     libffi8 \
     libc6 \
     ca-certificates \
-    buildah \
-    netavark aardvark-dns \
     hwdata \
     wget \
     gnupg2 \
     pciutils \
     python3 \
  && rm -rf /var/lib/apt/lists/*
-
-RUN mkdir -p /etc/containers && \
- printf '[storage]\ndriver="vfs"\nrunroot="/home/appuser/.local/share/containers/runroot"\ngraphroot="/home/appuser/.local/share/containers/storage"\n' \
-   > /etc/containers/storage.conf
 
 # Install hl-smi from Intel's Gaudi apt repository, the one that
 # habanalabs-installer.sh sets up (vault.habana.ai no longer resolves).
@@ -214,10 +198,6 @@ RUN userdel -r ubuntu 2>/dev/null; groupdel ubuntu 2>/dev/null; \
     useradd -u 1000 -g 1000 -m -s /bin/bash appuser
 RUN test "$(id -u appuser)" = "1000"
 RUN chown appuser:1000 /mcv /entrypoint.sh /capture-entrypoint.py
-RUN mkdir -p /home/appuser/.local/share/containers/storage \
-             /home/appuser/.local/share/containers/runroot \
-             /home/appuser/.config/containers && \
-    chown -R appuser:1000 /home/appuser/.local /home/appuser/.config
 WORKDIR /app
 RUN chown -R appuser:1000 /app
 USER 1000
@@ -238,20 +218,16 @@ CMD ["/mcv"]
 FROM nvcr.io/nvidia/cuda:12.6.3-base-ubuntu24.04 AS mcv-cuda
 
 COPY kernelcache/mcv/apt-retry.sh /usr/local/bin/apt-retry
-RUN apt-retry install -y --no-install-recommends \
+# The CUDA image is never built again, and its Ubuntu packages are as old as it is.
+RUN apt-retry upgrade -y \
+ && apt-retry install -y --no-install-recommends \
     libgpgme11t64 \
     libbtrfs0 \
     ca-certificates \
-    buildah \
-    netavark aardvark-dns \
     hwdata \
     pciutils \
     python3 \
  && rm -rf /var/lib/apt/lists/*
-
-RUN mkdir -p /etc/containers && \
- printf '[storage]\ndriver="vfs"\nrunroot="/home/appuser/.local/share/containers/runroot"\ngraphroot="/home/appuser/.local/share/containers/storage"\n' \
-   > /etc/containers/storage.conf
 
 COPY --from=builder /go/src/github.com/talt5/localmodelcache/kernelcache/mcv/mcv /mcv
 COPY --from=license /third_party/library /third_party/library
@@ -267,10 +243,6 @@ RUN userdel -r ubuntu 2>/dev/null; groupdel ubuntu 2>/dev/null; \
     useradd -u 1000 -g 1000 -m -s /bin/bash appuser
 RUN test "$(id -u appuser)" = "1000"
 RUN chown appuser:1000 /mcv /entrypoint.sh /capture-entrypoint.py
-RUN mkdir -p /home/appuser/.local/share/containers/storage \
-             /home/appuser/.local/share/containers/runroot \
-             /home/appuser/.config/containers && \
-    chown -R appuser:1000 /home/appuser/.local /home/appuser/.config
 WORKDIR /app
 RUN chown -R appuser:1000 /app
 USER 1000
@@ -301,12 +273,12 @@ ARG AMDGPU_INSTALLER_SHA256=f4cec24612039c03271e6ab494bc1e18cb5647d59188755aa8e3
 ARG HABANA_SIGNING_FP="DEE60A35F728007CCBB0E447910EA37BA2D18D0C"
 
 COPY kernelcache/mcv/apt-retry.sh /usr/local/bin/apt-retry
-RUN apt-retry install -y --no-install-recommends \
+# The CUDA image is never built again, and its Ubuntu packages are as old as it is.
+RUN apt-retry upgrade -y \
+ && apt-retry install -y --no-install-recommends \
     ca-certificates \
     libgpgme11t64 \
     libbtrfs0 \
-    buildah \
-    netavark aardvark-dns \
     hwdata \
     pciutils \
     python3 \
@@ -343,10 +315,6 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then \
     rm -rf /var/lib/apt/lists/* /tmp/amdgpu-install.deb; \
 fi
 
-RUN mkdir -p /etc/containers && \
- printf '[storage]\ndriver="vfs"\nrunroot="/home/appuser/.local/share/containers/runroot"\ngraphroot="/home/appuser/.local/share/containers/storage"\n' \
-   > /etc/containers/storage.conf
-
 COPY --from=builder /go/src/github.com/talt5/localmodelcache/kernelcache/mcv/mcv /mcv
 COPY --from=license /third_party/library /third_party/library
 COPY kernelcache/mcv/entrypoint.sh /entrypoint.sh
@@ -361,10 +329,6 @@ RUN userdel -r ubuntu 2>/dev/null; groupdel ubuntu 2>/dev/null; \
     useradd -u 1000 -g 1000 -m -s /bin/bash appuser
 RUN test "$(id -u appuser)" = "1000"
 RUN chown appuser:1000 /mcv /entrypoint.sh /capture-entrypoint.py
-RUN mkdir -p /home/appuser/.local/share/containers/storage \
-             /home/appuser/.local/share/containers/runroot \
-             /home/appuser/.config/containers && \
-    chown -R appuser:1000 /home/appuser/.local /home/appuser/.config
 WORKDIR /app
 RUN chown -R appuser:1000 /app
 USER 1000

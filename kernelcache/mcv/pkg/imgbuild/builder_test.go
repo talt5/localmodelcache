@@ -58,7 +58,7 @@ func TestNew_Unsupported(t *testing.T) {
 
 	builder, err := New()
 	assert.Nil(t, builder)
-	assert.Error(t, err)
+	assert.ErrorContains(t, err, "--builder oci")
 }
 
 func TestNewWithBuilder_Buildah(t *testing.T) {

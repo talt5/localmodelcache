@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	batchv1 "k8s.io/api/batch/v1"
@@ -53,6 +54,11 @@ const (
 	// Runtime image prefetch is best-effort. Bound stuck Jobs so they become terminal.
 	// A later KernelCache reconcile can replace a failed Job.
 	runtimeImagePrefetchActiveDeadlineSeconds int64 = 1800
+	// kernelCachePrefetchActiveDeadlineSeconds ends the Jobs that cannot end by themselves, such as
+	// that of a node that left the cluster. It is long enough for a large cache on a slow network.
+	kernelCachePrefetchActiveDeadlineSeconds int64 = 7200
+	// prefetchJobRequeueDelay is how soon to look again for a failed Job that is being deleted.
+	prefetchJobRequeueDelay = 3 * time.Second
 )
 
 type imagePrefetchJobOptions struct {
@@ -116,13 +122,16 @@ func (r *KernelCacheReconciler) ensureKernelCacheArtifactPrefetchJobs(
 	nodeGroup *v1alpha1.KernelCacheNodeGroup,
 	readyNodes *corev1.NodeList,
 	config *kernelcacheconfig.KernelCacheConfig,
-) error {
+) (bool, error) {
+	needsRequeue := false
 	for i := range readyNodes.Items {
-		if err := r.ensureKernelCacheArtifactPrefetchJob(ctx, kernelCache, nodeGroup, &readyNodes.Items[i], config); err != nil {
-			return err
+		needsRequeueForNode, err := r.ensureKernelCacheArtifactPrefetchJob(ctx, kernelCache, nodeGroup, &readyNodes.Items[i], config)
+		if err != nil {
+			return false, err
 		}
+		needsRequeue = needsRequeue || needsRequeueForNode
 	}
-	return nil
+	return needsRequeue, nil
 }
 
 func (r *KernelCacheReconciler) ensureKernelCacheArtifactPrefetchJob(
@@ -131,37 +140,28 @@ func (r *KernelCacheReconciler) ensureKernelCacheArtifactPrefetchJob(
 	nodeGroup *v1alpha1.KernelCacheNodeGroup,
 	node *corev1.Node,
 	config *kernelcacheconfig.KernelCacheConfig,
-) error {
+) (bool, error) {
 	kernelCacheNode := &v1alpha1.KernelCacheNode{}
 	if err := r.Get(ctx, client.ObjectKey{Name: node.Name}, kernelCacheNode); err == nil {
 		cacheInfo, exists := kernelCacheNode.Status.CacheStatus[kernelCache.Namespace+"/"+kernelCache.Name]
 		if !exists {
-			return nil
+			return false, nil
 		}
 		if cacheInfo.State == v1alpha1.KernelCacheNodePreparationStateReady &&
 			cacheInfo.ImageReference == kernelCache.Spec.Artifact.ImageReference &&
 			cacheInfo.Footprints == kernelCache.Spec.Artifact.Identity.Footprints {
-			return nil
+			return false, nil
 		}
 	} else if apierrors.IsNotFound(err) {
-		return nil
+		return false, nil
 	} else {
-		return err
+		return false, err
 	}
 
-	jobName := kernelCachePrefetchJobName(kernelCache, node)
-	job := &batchv1.Job{}
-	if err := r.Get(ctx, client.ObjectKey{Name: jobName, Namespace: config.JobNamespace}, job); err == nil {
-		return nil
-	} else if !apierrors.IsNotFound(err) {
-		return err
-	}
-
-	metadata := kernelcachelabels.ObjectMeta(kernelCache.Name, kernelCache.Namespace, node.Name)
-	job = buildImagePrefetchJob(imagePrefetchJobOptions{
-		name:                    jobName,
+	return r.ensureImagePrefetchJob(ctx, imagePrefetchJobOptions{
+		name:                    kernelCachePrefetchJobName(kernelCache, node),
 		namespace:               config.JobNamespace,
-		metadata:                metadata,
+		metadata:                kernelcachelabels.ObjectMeta(kernelCache.Name, kernelCache.Namespace, node.Name),
 		containerName:           "kernel-cache-prefetch",
 		helperImage:             config.PrefetchImage,
 		imageReference:          kernelCache.Spec.Artifact.ImageReference,
@@ -170,11 +170,8 @@ func (r *KernelCacheReconciler) ensureKernelCacheArtifactPrefetchJob(
 		tolerations:             nodeGroup.Spec.Tolerations,
 		node:                    node,
 		ttlSecondsAfterFinished: kernelCacheJobTTL(config),
+		activeDeadlineSeconds:   ptr.To(kernelCachePrefetchActiveDeadlineSeconds),
 	})
-	if err := r.Create(ctx, job); err != nil && !apierrors.IsAlreadyExists(err) {
-		return err
-	}
-	return nil
 }
 
 func (r *KernelCacheReconciler) ensureRuntimeImagePrefetchJobs(
@@ -209,26 +206,6 @@ func (r *KernelCacheReconciler) ensureRuntimeImagePrefetchJob(
 	node *corev1.Node,
 	config *kernelcacheconfig.KernelCacheConfig,
 ) (bool, error) {
-	jobName := runtimeImagePrefetchJobName(runtimeImage, node, tolerations)
-	job := &batchv1.Job{}
-	if err := r.Get(ctx, client.ObjectKey{Name: jobName, Namespace: config.JobNamespace}, job); err == nil {
-		if !job.DeletionTimestamp.IsZero() {
-			return true, nil
-		}
-		for _, condition := range job.Status.Conditions {
-			if condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue {
-				uid := job.UID
-				if err := r.Delete(ctx, job, client.Preconditions{UID: &uid}, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !apierrors.IsNotFound(err) {
-					return false, err
-				}
-				return true, nil
-			}
-		}
-		return false, nil
-	} else if !apierrors.IsNotFound(err) {
-		return false, err
-	}
-
 	metadata := metav1.ObjectMeta{
 		Labels: map[string]string{
 			runtimeImagePrefetchJobLabel: "true",
@@ -238,8 +215,8 @@ func (r *KernelCacheReconciler) ensureRuntimeImagePrefetchJob(
 			kernelcachelabels.KernelCacheNodeAnnotation: node.Name,
 		},
 	}
-	job = buildImagePrefetchJob(imagePrefetchJobOptions{
-		name:                    jobName,
+	return r.ensureImagePrefetchJob(ctx, imagePrefetchJobOptions{
+		name:                    runtimeImagePrefetchJobName(runtimeImage, node, tolerations),
 		namespace:               config.JobNamespace,
 		metadata:                metadata,
 		containerName:           "runtime-image-prefetch",
@@ -252,11 +229,34 @@ func (r *KernelCacheReconciler) ensureRuntimeImagePrefetchJob(
 		ttlSecondsAfterFinished: runtimeImagePrefetchJobTTL(config),
 		activeDeadlineSeconds:   ptr.To(runtimeImagePrefetchActiveDeadlineSeconds),
 	})
-	if err := r.Create(ctx, job); err != nil {
+}
+
+// ensureImagePrefetchJob creates a prefetch Job, and replaces one that failed. It reports whether to
+// come back soon, since a Job that is being deleted still has the name.
+func (r *KernelCacheReconciler) ensureImagePrefetchJob(ctx context.Context, options imagePrefetchJobOptions) (bool, error) {
+	job := &batchv1.Job{}
+	err := r.Get(ctx, client.ObjectKey{Name: options.name, Namespace: options.namespace}, job)
+	if apierrors.IsNotFound(err) {
+		err := r.Create(ctx, buildImagePrefetchJob(options))
 		if apierrors.IsAlreadyExists(err) {
 			return true, nil
 		}
 		return false, err
+	}
+	if err != nil {
+		return false, err
+	}
+	if !job.DeletionTimestamp.IsZero() {
+		return true, nil
+	}
+	for _, condition := range job.Status.Conditions {
+		if condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue {
+			uid := job.UID
+			if err := r.Delete(ctx, job, client.Preconditions{UID: &uid}, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !apierrors.IsNotFound(err) {
+				return false, err
+			}
+			return true, nil
+		}
 	}
 	return false, nil
 }

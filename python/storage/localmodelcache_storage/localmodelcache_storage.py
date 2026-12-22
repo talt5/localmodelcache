@@ -14,8 +14,9 @@
 
 import asyncio
 import base64
+import contextlib
 import fnmatch
-from functools import partial
+from functools import lru_cache, partial
 import glob
 import gzip
 import ipaddress
@@ -86,21 +87,54 @@ _PVC_PREFIX = "/mnt/pvc"
 _HF_PREFIX = "hf://"
 _MS_PREFIX = "modelscope://"
 _OCI_PREFIX = "oci://"
-_GIT_RE = r"https://.+\.git"
+_GIT_RE = r"^https://.+\.git/?$"
 _SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
+# The metadata services of AWS, Google Cloud and Alibaba Cloud that have no link-local address.
+_METADATA_ADDRESSES = {
+    ipaddress.ip_address("fd00:ec2::254"),
+    ipaddress.ip_address("fd20:ce::254"),
+    ipaddress.ip_address("100.100.100.200"),
+}
 _SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "proxy-authorization"}
+
+# Hosts that the administrator allows although they have a private address, separated by commas:
+# a name, "*.example.com" for every name below a domain, or "*" for every host. The Go side sets
+# it from storageInitializer.allowedPrivateHosts.
+_ALLOWED_PRIVATE_HOSTS_ENV = "LOCALMODELCACHE_ALLOWED_PRIVATE_HOSTS"
+
+
+def _is_allowed_private_host(host: str) -> bool:
+    for entry in os.environ.get(_ALLOWED_PRIVATE_HOSTS_ENV, "").split(","):
+        if entry.strip() == "*":
+            return True
+        allowed = entry.strip().rstrip(".").lower()
+        if allowed == host:
+            return True
+        if allowed.startswith("*.") and host.endswith(allowed[1:]):
+            return True
+    return False
 
 
 def _resolve_http_storage_uri(uri: str) -> tuple[str, ...]:
-    """Reject HTTP(S) model locations which target non-public networks."""
+    """Reject HTTP(S) model locations which target non-public networks.
+
+    The administrator can allow hosts with a private address, but not the addresses
+    of the node itself and of the metadata services of clouds.
+    """
     parsed = urlparse(uri)
     if parsed.scheme.lower() not in ("http", "https"):
         return ()
-    host = parsed.hostname
-    normalized_host = (host or "").rstrip(".").lower()
-    if (
-        not normalized_host
-        or normalized_host
+    blocked = f"HTTP storage URI targets a blocked host or IP: {uri}"
+    private = (
+        f"{blocked}. If it is a trusted private host, the administrator can add it to "
+        "the setting storageInitializer.allowedPrivateHosts"
+    )
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not host:
+        raise RuntimeError(blocked)
+    private_allowed = _is_allowed_private_host(host)
+    if not private_allowed and (
+        host
         in {
             "localhost",
             "metadata",
@@ -112,34 +146,37 @@ def _resolve_http_storage_uri(uri: str) -> tuple[str, ...]:
             "host.docker.internal",
             "host.containers.internal",
         }
-        or normalized_host.endswith(
-            (".localhost", ".svc", ".cluster.local", ".internal")
-        )
+        or host.endswith((".localhost", ".svc", ".cluster.local", ".internal"))
     ):
-        raise RuntimeError(f"HTTP storage URI targets a blocked host or IP: {uri}")
+        raise RuntimeError(private)
     try:
-        addresses = {ipaddress.ip_address(normalized_host)}
+        addresses = {ipaddress.ip_address(host)}
     except ValueError:
         try:
             addresses = {
                 ipaddress.ip_address(result[4][0])
-                for result in socket.getaddrinfo(normalized_host, parsed.port or 443)
+                for result in socket.getaddrinfo(host, parsed.port or 443)
             }
         except socket.gaierror as error:
             raise RuntimeError(
                 f"Unable to safely resolve HTTP storage URI host: {uri}"
             ) from error
 
-    if any(
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_multicast
-        or address.is_unspecified
-        or address in _SHARED_ADDRESS_SPACE
-        for address in addresses
-    ):
-        raise RuntimeError(f"HTTP storage URI targets a blocked host or IP: {uri}")
+    for address in addresses:
+        # An IPv4 address in an IPv6 one reaches the same host.
+        target = getattr(address, "ipv4_mapped", None) or address
+        if (
+            target.is_loopback
+            or target.is_link_local
+            or target.is_multicast
+            or target.is_unspecified
+            or target in _METADATA_ADDRESSES
+        ):
+            raise RuntimeError(blocked)
+        if not private_allowed and (
+            target.is_private or target in _SHARED_ADDRESS_SPACE
+        ):
+            raise RuntimeError(private)
     return tuple(str(address) for address in addresses)
 
 
@@ -264,10 +301,10 @@ def _oci_auth_backend_from_www_authenticate(header: str) -> str:
 def _oci_ssl_context_for_probe(url: str, insecure: bool) -> Optional[ssl.SSLContext]:
     """SSL context for the urllib /v2/ auth probe.
 
-    urllib ignores REQUESTS_CA_BUNDLE (used by oras/requests after
-    _setup_oci_tls), so custom-CA registries need an explicit context
-    here or the probe fails TLS before seeing Www-Authenticate and we
-    incorrectly fall back to token for Basic-only registries.
+    urllib ignores REQUESTS_CA_BUNDLE, which oras/requests use, so
+    custom-CA registries need an explicit context here or the probe fails
+    TLS before seeing Www-Authenticate and we incorrectly fall back to
+    token for Basic-only registries.
     """
     if not url.startswith("https://"):
         return None
@@ -283,9 +320,8 @@ def _oci_auth_backend_for_registry(registry: str, insecure: bool) -> str:
     """Probe GET /v2/ and select basic vs token from the 401 challenge.
 
     Probe failure defaults to token so imagePullSecrets against bearer
-    registries do not break if /v2/ is unreachable. Call after
-    _setup_oci_tls() so a mounted custom CA is visible via
-    REQUESTS_CA_BUNDLE.
+    registries do not break if /v2/ is unreachable. A mounted custom CA
+    is visible via REQUESTS_CA_BUNDLE.
     """
     urls = []
     if insecure:
@@ -333,7 +369,7 @@ _OCI_INDEX_MEDIA_TYPES = {
 # streaming reader must be opened with the matching mode; a hardcoded "r|gz" mis-reads
 # uncompressed and zstd layers. zstd (application/vnd.oci.image.layer.v1.tar+zstd) is common
 # in newer containerd/buildx/GHCR/ECR: Python stdlib tarfile only gains native zstd support
-# in 3.14 and the storage-initializer runs 3.11, so zstd layers are decompressed via the
+# in 3.14 and the storage-initializer runs 3.13, so zstd layers are decompressed via the
 # zstandard package (see _LAYER_ZSTD_MEDIA_TYPES) and then read as an uncompressed tar
 # stream (mode "r|"). Any layer mediaType not in this map is a non-tar blob and is skipped.
 _LAYER_MEDIA_TYPE_MODES = {
@@ -390,6 +426,16 @@ def _should_download(
             return False
 
     return True
+
+
+def _is_at_path(name: str, path: str) -> bool:
+    """Tell whether an object is the one at a path or in the folder there.
+
+    An object store lists every name that starts with the path: the listing of
+    models/llama also holds the files of models/llama-instruct.
+    """
+    folder = path.rstrip("/")
+    return not folder or name == folder or name.startswith(folder + "/")
 
 
 def _parse_patterns_from_env(env_var_name: str) -> Optional[List[str]]:
@@ -455,19 +501,6 @@ def _rewrite_with_digest(target: str, digest: str) -> str:
             break
     prefix = f"{registry}/" if registry else ""
     return f"{prefix}{image}@{digest}"
-
-
-def _setup_oci_tls() -> None:
-    """Honor a custom CA bundle for oras-py's underlying requests calls. The Go webhook
-    (mountCaBundleForFetch) mounts the bundle and sets CA_BUNDLE_VOLUME_MOUNT_POINT; we
-    point requests at <mount>/cabundle.crt via REQUESTS_CA_BUNDLE. This mirrors the S3
-    handler's CA bundle consumption. No-op when no CA bundle is configured."""
-    ca_mount = os.environ.get("CA_BUNDLE_VOLUME_MOUNT_POINT")
-    if not ca_mount:
-        return
-    ca_cert = os.path.join(ca_mount, "cabundle.crt")
-    if os.path.exists(ca_cert):
-        os.environ["REQUESTS_CA_BUNDLE"] = ca_cert
 
 
 # Hostnames that all refer to Docker Hub. docker CLI / kubectl create secret
@@ -807,9 +840,10 @@ class Storage(object):
 
         # If verify_ssl is true, then check there is custom ca bundle cert
         # The CA bundle can be any local file in the container under the path
-        # set in the AWS_CA_BUNDLE environment variable.
+        # set in the AWS_CA_BUNDLE environment variable, and is then all that
+        # is trusted, as in the AWS CLI.
         # It can also be coming from a ConfigMap, in which case the filename
-        # is cabundle.crt.
+        # is cabundle.crt and the default trust store stays trusted.
         if verify_ssl:
             global_ca_bundle_configmap = os.getenv("CA_BUNDLE_CONFIGMAP_NAME")
             aws_ca_bundle_path = os.getenv("AWS_CA_BUNDLE")
@@ -828,7 +862,11 @@ class Storage(object):
             if ca_bundle_set:
                 if os.path.exists(ca_bundle_full_path):
                     logger.info("ca bundle file(%s) exists." % (ca_bundle_full_path))
-                    kwargs.update({"verify": ca_bundle_full_path})
+                    verify = ca_bundle_full_path
+                    if not aws_ca_bundle_path:
+                        # One that cannot be combined fails in botocore, with the reason.
+                        verify = Storage._combine_ca_bundle(verify) or verify
+                    kwargs.update({"verify": verify})
                 else:
                     raise RuntimeError(
                         "Failed to find ca bundle file(%s)." % ca_bundle_full_path
@@ -839,16 +877,16 @@ class Storage(object):
     def _configure_global_ca_bundle() -> None:
         """
         Export the CA bundle mounted from the global CA bundle configmap
-        (caBundleConfigMapName) through REQUESTS_CA_BUNDLE and SSL_CERT_FILE.
+        (caBundleConfigMapName) through REQUESTS_CA_BUNDLE and SSL_CERT_FILE,
+        combined with the default trust store.
 
-        The exported file combines the system trust store, certifi's store,
-        and the mounted bundle, so endpoints that verify today keep
-        verifying. It is honored by requests-based clients (generic
-        http(s), huggingface_hub, google-auth, azure-core) and OpenSSL-based
-        clients such as hf_transfer; the s3, hdfs, and git paths keep their
-        own TLS configuration. Environment variables that are already set
-        are left untouched. Best effort: when the bundle cannot be used, a
-        warning is logged and the default trust store stays in effect.
+        It is honored by requests-based clients (generic http(s),
+        huggingface_hub, google-auth, azure-core, oras) and OpenSSL-based
+        clients such as hf_transfer and dulwich; s3 gets the same file from
+        _get_s3_client_kwargs, and hdfs keeps its own TLS configuration.
+        Environment variables that are already set are left untouched. Best
+        effort: when the bundle cannot be used, a warning is logged and the
+        default trust store stays in effect.
         """
         if not os.getenv("CA_BUNDLE_CONFIGMAP_NAME"):
             return
@@ -869,11 +907,30 @@ class Storage(object):
                 ca_bundle_full_path,
             )
             return
+        combined_ca_bundle = Storage._combine_ca_bundle(ca_bundle_full_path)
+        if combined_ca_bundle is None:
+            return
+        if not requests_ca_bundle:
+            os.environ["REQUESTS_CA_BUNDLE"] = combined_ca_bundle
+        if not ssl_cert_file:
+            os.environ["SSL_CERT_FILE"] = combined_ca_bundle
+
+    @staticmethod
+    @lru_cache
+    def _combine_ca_bundle(ca_bundle_full_path: str) -> Optional[str]:
+        """
+        Write the system trust store, certifi's store and a CA bundle into one
+        file, once for all clients and their worker processes.
+
+        A client trusts only the CAs of the file that it is given, so with the
+        CA of a private endpoint alone, public endpoints would fail.
+
+        Returns:
+            Optional[str]: path of the file, or None, after a warning, when the
+                bundle cannot be used.
+        """
         combined_ca_bundle = None
         try:
-            # SSL_CERT_FILE replaces the system trust store rather than
-            # extending it, so the combined bundle must carry the system
-            # store and certifi along with the mounted bundle.
             bundle_paths = [certifi.where(), ca_bundle_full_path]
             system_ca_file = ssl.get_default_verify_paths().cafile
             if system_ca_file and os.path.exists(system_ca_file):
@@ -900,16 +957,13 @@ class Storage(object):
                     os.unlink(combined_ca_bundle.name)
                 except OSError:
                     pass
-            return
+            return None
         logger.info(
             "Global ca bundle file(%s) combined with the default trust store at %s",
             ca_bundle_full_path,
             combined_ca_bundle.name,
         )
-        if not requests_ca_bundle:
-            os.environ["REQUESTS_CA_BUNDLE"] = combined_ca_bundle.name
-        if not ssl_cert_file:
-            os.environ["SSL_CERT_FILE"] = combined_ca_bundle.name
+        return combined_ca_bundle.name
 
     @staticmethod
     def _init_s3_worker():
@@ -986,6 +1040,9 @@ class Storage(object):
             bucket = s3.Bucket(bucket_name)
 
             for obj in bucket.objects.filter(Prefix=bucket_path):
+                if not _is_at_path(obj.key, bucket_path):
+                    continue
+
                 if obj.key.endswith("/") or obj.size == 0:
                     logger.debug("Skipping: %s", obj.key)
                     continue
@@ -1207,7 +1264,7 @@ class Storage(object):
         try:
             bucket = storage_client.bucket(bucket_name)
             prefix = bucket_path
-            if not prefix.endswith("/"):
+            if prefix and not prefix.endswith("/"):
                 prefix = prefix + "/"
             blobs = bucket.list_blobs(prefix=prefix)
             file_count = 0
@@ -1315,7 +1372,9 @@ class Storage(object):
 
         config = Storage._load_hdfs_configuration()
 
-        logger.info("Using the following hdfs config: %s", config)
+        # The headers can hold a token.
+        shown = {name: value for name, value in config.items() if name != "HEADERS"}
+        logger.info("Using the following hdfs config: %s", shown)
 
         # Remove hdfs:// or webhdfs:// from the uri to get just the path
         # e.g. hdfs://user/me/model -> user/me/model
@@ -1445,6 +1504,8 @@ class Storage(object):
                 blobs = []
                 logger.info("Listing blobs with prefix: %s", prefix)
                 async for blob in container_client.list_blobs(name_starts_with=prefix):
+                    if not _is_at_path(blob.name, prefix):
+                        continue
                     logger.info("Found blob: %s (%d bytes)", blob.name, blob.size)
                     if blob.size > 0:
                         relative_path = blob.name.replace(prefix, "", 1).lstrip("/")
@@ -1567,31 +1628,26 @@ class Storage(object):
             share_client = share_service_client.get_share_client(share_name)
             file_count = 0
             share_files = []
-            max_depth = 5
-            stack = [(prefix, max_depth)]
-            while stack:
-                curr_prefix, depth = stack.pop()
-                if depth < 0:
-                    continue
+            directories = [prefix]
+            while directories:
+                directory = directories.pop()
                 for item in share_client.list_directories_and_files(
-                    directory_name=curr_prefix
+                    directory_name=directory
                 ):
+                    path = f"{directory}/{item.name}".lstrip("/")
                     if item.is_directory:
-                        stack.append(
-                            ("/".join([curr_prefix, item.name]).strip("/"), depth - 1)
-                        )
+                        directories.append(path)
                     else:
-                        share_files.append((curr_prefix, item))
-            for prefix, file_item in share_files:
-                parts = [prefix] if prefix else []
-                parts.append(file_item.name)
-                file_path = "/".join(parts).lstrip("/")
-                if not _should_download(file_path, allow_patterns, ignore_patterns):
+                        share_files.append(path)
+            for file_path in share_files:
+                # Below the model's folder, a file has its path below that of the URI.
+                relative_path = file_path[len(prefix) :].lstrip("/")
+                if not _should_download(relative_path, allow_patterns, ignore_patterns):
                     logger.info("Skipping %s due to file pattern filter", file_path)
                     continue
-                dest_path = os.path.join(out_dir, file_path)
+                dest_path = os.path.join(out_dir, relative_path)
                 Path(os.path.dirname(dest_path)).mkdir(parents=True, exist_ok=True)
-                logger.info("Downloading: %s to %s", file_item.name, dest_path)
+                logger.info("Downloading: %s to %s", file_path, dest_path)
                 file_client = share_client.get_file_client(file_path)
                 with open(dest_path, "wb+") as f:
                     data = file_client.download_file()
@@ -1708,8 +1764,8 @@ class Storage(object):
           the Go webhook and works regardless of $HOME or $DOCKER_CONFIG (oras-py
           ignores DOCKER_CONFIG); a missing config file falls back to an anonymous
           pull (suitable for public registries).
-        - TLS: a mounted custom CA bundle (CA_BUNDLE_VOLUME_MOUNT_POINT) is honored
-          for private-registry HTTPS via REQUESTS_CA_BUNDLE. LOCALMODELCACHE_OCI_INSECURE_REGISTRY
+        - TLS: a mounted custom CA bundle is honored for private-registry HTTPS via
+          REQUESTS_CA_BUNDLE (see _configure_global_ca_bundle). LOCALMODELCACHE_OCI_INSECURE_REGISTRY
           (set by the Go webhook from storageInitializer.ociInsecureRegistry, default
           false/secure) opts out of TLS verification entirely for registries that are
           plain HTTP or use self-signed certs without a distributable CA bundle.
@@ -1724,8 +1780,6 @@ class Storage(object):
         target = uri[len(_OCI_PREFIX) :]
         if not target:
             raise RuntimeError("OCI image reference cannot be empty in URI: %s" % uri)
-
-        _setup_oci_tls()
 
         config_path = os.environ.get(
             _OCI_DOCKER_CONFIG_PATH_ENV, _OCI_DOCKER_CONFIG_PATH
@@ -1807,6 +1861,22 @@ class Storage(object):
                         if not rel:
                             continue
                         member.name = rel
+                        if member.islnk():
+                            # A hard link has the path of its target in the image.
+                            target = member.linkname
+                            if not target.startswith(_OCI_MODELS_PREFIX):
+                                raise RuntimeError(
+                                    "OCI image %s: %s is a hard link to %s, which is "
+                                    "not in /models/" % (uri, name, target)
+                                )
+                            member.linkname = target[len(_OCI_MODELS_PREFIX) :]
+                        # Refuses paths and links that leave the folder.
+                        member = tarfile.data_filter(member, out_dir)
+                        if not member.isdir():
+                            # A lower layer or an earlier attempt can have left a file here.
+                            # Writing into it would change every other link to it.
+                            with contextlib.suppress(FileNotFoundError):
+                                os.unlink(os.path.join(out_dir, member.name))
                         tar.extract(member, path=out_dir, filter="data")
                         extracted_any = True
 
@@ -1949,6 +2019,9 @@ class Storage(object):
 
         headers_json = os.getenv(host_uri + _HEADERS_SUFFIX, "{}")
         headers = json.loads(headers_json)
+        # The file is written as it arrives, so a server must not compress it on the way.
+        if not any(name.lower() == "accept-encoding" for name in headers):
+            headers["Accept-Encoding"] = "identity"
 
         try:
             response = _pinned_http_get(
