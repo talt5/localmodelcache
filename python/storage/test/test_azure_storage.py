@@ -539,3 +539,70 @@ def test_file_share_ignore_patterns(mock_storage, mock_get_access_key, mock_make
     file_paths = [a[0] for a in arg_list]
     assert "model/weights.bin" not in file_paths
     assert len(file_paths) == 2
+
+
+def _share_of(mock_storage, files):
+    """A share that holds these files, by path."""
+
+    def list_entries(directory_name):
+        base = directory_name + "/" if directory_name else ""
+        rest = [f[len(base) :] for f in files if f.startswith(base)]
+        for name in sorted({r.split("/", 1)[0] for r in rest if "/" in r}):
+            yield create_mock_dir(name)
+        for name in rest:
+            if "/" not in name:
+                yield create_mock_file(name)
+
+    share = mock.MagicMock()
+    share.list_directories_and_files.side_effect = list_entries
+
+    def file_client(path):
+        client = mock.MagicMock()
+        client.download_file.return_value.readinto = lambda f: f.write(path.encode())
+        return client
+
+    share.get_file_client.side_effect = file_client
+    mock_storage.return_value.get_share_client.return_value = share
+
+
+@pytest.mark.parametrize("path", ["models/llama", "models/llama/", ""])
+@mock.patch(
+    STORAGE_MODULE + ".Storage._get_azure_storage_access_key", return_value="key"
+)
+@mock.patch("azure.storage.fileshare.ShareServiceClient")
+def test_file_share_puts_the_path_at_the_root_of_the_folder(
+    mock_storage, _, path, tmp_path
+):
+    prefix = path.rstrip("/") + "/" if path else ""
+    deep = "1/2/3/4/5/6/7/8/model.safetensors"
+    files = [prefix + "config.json", prefix + deep, prefix + "llama/config.json"]
+    _share_of(mock_storage, files + ["models/llama-old/config.json"] * bool(path))
+
+    Storage._download_azure_file_share(
+        "https://corp.file.core.windows.net/share/" + path, str(tmp_path)
+    )
+
+    got = {
+        str(f.relative_to(tmp_path)): f.read_text()
+        for f in tmp_path.rglob("*")
+        if f.is_file()
+    }
+    assert got == {
+        "config.json": prefix + "config.json",
+        deep: prefix + deep,
+        "llama/config.json": prefix + "llama/config.json",
+    }
+
+
+@mock.patch(
+    STORAGE_MODULE + ".Storage._get_azure_storage_access_key", return_value="key"
+)
+@mock.patch("azure.storage.fileshare.ShareServiceClient")
+def test_file_share_patterns_match_below_the_path(mock_storage, _, tmp_path):
+    _share_of(mock_storage, ["models/llama/config.json", "models/llama/original/a.pth"])
+    Storage._download_azure_file_share(
+        "https://corp.file.core.windows.net/share/models/llama",
+        str(tmp_path),
+        ignore_patterns=["original/*"],
+    )
+    assert [f.name for f in tmp_path.rglob("*") if f.is_file()] == ["config.json"]

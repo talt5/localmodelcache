@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
@@ -722,6 +723,49 @@ func TestReconcileSharedPVCMountsImagePullSecretFromCacheNamespace(t *testing.T)
 	if !found {
 		t.Fatalf("container should set %s", credentials.OciFetchDockerConfigPathEnvVar)
 	}
+}
+
+// Without its credentials the import would fail, and its Job would stay: only a change of the cache
+// replaces it.
+func TestImportWaitsForItsServiceAccount(t *testing.T) {
+	cache := importedSharedCache("")
+	cache.Status = v1alpha1.LocalModelCacheStatus{}
+	cache.Spec.ServiceAccountName = "importer"
+	cl, scheme := sharedPVCFixture(t, cache, boundSharedPVC("pvc-uid"))
+	clientset := k8sfake.NewClientset()
+	reconciler := &LocalModelNamespaceCacheReconciler{
+		Client: cl, Scheme: scheme, Log: logr.Discard(),
+		CredentialBuilder: credentials.NewCredentialBuilderFromConfig(cl, clientset, credentials.CredentialConfig{}),
+	}
+	reconcile := func() ([]batchv1.Job, error) {
+		_, err := reconciler.reconcileSharedPVC(t.Context(), cache, &corev1.ConfigMap{}, &localmodelcache.LocalModelConfig{})
+		jobs := &batchv1.JobList{}
+		require.NoError(t, cl.List(t.Context(), jobs, client.InNamespace("ns")))
+		return jobs.Items, err
+	}
+
+	jobs, err := reconcile()
+	require.ErrorIs(t, err, errImportCredentials)
+	require.Empty(t, jobs)
+	condition := cache.Status.GetCondition(v1alpha1.LocalModelCacheReady)
+	require.Equal(t, v1alpha1.ReasonImportCredentialError, condition.Reason)
+	require.Contains(t, condition.Message, "importer")
+
+	require.NoError(t, clientset.Tracker().Add(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "s3", Namespace: "ns"},
+		Data:       map[string][]byte{"awsAccessKeyID": []byte("id"), "awsSecretAccessKey": []byte("key")},
+	}))
+	require.NoError(t, clientset.Tracker().Add(&corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{Name: "importer", Namespace: "ns"}, Secrets: []corev1.ObjectReference{{Name: "s3"}},
+	}))
+	jobs, err = reconcile()
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.Contains(t, jobs[0].Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{
+		Name: "AWS_ACCESS_KEY_ID", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "s3"}, Key: "awsAccessKeyID",
+		}},
+	})
 }
 
 func TestReconcileSharedPVCMissingImagePullSecretSurfacesCredentialError(t *testing.T) {
@@ -1480,7 +1524,7 @@ func TestBuildImportJobUsesTheURIFormat(t *testing.T) {
 	}
 	configMap := &corev1.ConfigMap{Data: map[string]string{
 		"localModel":         `{"jobNamespace": "jobs"}`,
-		"storageInitializer": `{"image": "reg/init:v1"}`,
+		"storageInitializer": `{"image": "reg/init:v1", "allowedPrivateHosts": ["git.corp.example"]}`,
 	}}
 	localModelConfig, err := localmodelcache.NewLocalModelConfig(configMap)
 	if err != nil {
@@ -1510,6 +1554,9 @@ func TestBuildImportJobUsesTheURIFormat(t *testing.T) {
 	}
 	if env["AWS_ENDPOINT_URL"].Value != "https://s5.internal" {
 		t.Errorf("env = %v, want AWS_ENDPOINT_URL of the URI format", container.Env)
+	}
+	if got := env[constants.AllowedPrivateHostsEnvVarKey].Value; got != "git.corp.example" {
+		t.Errorf("allowed private hosts = %q, want those of the settings", got)
 	}
 	if secret := env["AWS_SECRET_ACCESS_KEY"].ValueFrom; secret == nil || secret.SecretKeyRef.Name != "s5-keys" {
 		t.Errorf("env = %v, want the Secret of the format's service account in the cache namespace", container.Env)

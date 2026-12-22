@@ -46,7 +46,7 @@ $ helm install localmodelcache oci://ghcr.io/talt5/charts/localmodelcache --vers
 | localmodelcache.kernelcache.mcvImage | string | `"ghcr.io/talt5/localmodelcache-mcv"` |  |
 | localmodelcache.kernelcache.mcvTag | string | `""` |  |
 | localmodelcache.kernelcache.prefetchImage | string | `"registry.access.redhat.com/ubi9/ubi-minimal:latest"` |  |
-| localmodelcache.kernelcache.prefetchTag | string | `""` |  |
+| localmodelcache.kernelcache.prefetchTag | string | `""` | Tag of prefetchImage, in place of the one it has. |
 | localmodelcache.kernelcache.reconcileIntervalSeconds | int | `300` |  |
 | localmodelcache.kernelcache.registry.auth.pullRoleRef.kind | string | `""` |  |
 | localmodelcache.kernelcache.registry.auth.pullRoleRef.name | string | `""` |  |
@@ -97,11 +97,10 @@ $ helm install localmodelcache oci://ghcr.io/talt5/charts/localmodelcache --vers
 | localmodelcache.localmodelnode.controller.resources.requests.memory | string | `"200Mi"` |  |
 | localmodelcache.localmodelnode.controller.tag | string | `""` |  |
 | localmodelcache.localmodelnode.controller.tolerations | list | `[]` | Tolerations of the node agent, and of the download Jobs it creates on its node. Example: [{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]. |
-| localmodelcache.storage.caBundleConfigMapName | string | `""` | ConfigMap with the CA certificates (key cabundle.crt) that downloads trust. Create it in every namespace that runs download Jobs: localmodelcache.localmodel.jobNamespace, and the namespace of each shared-PVC cache. A ConfigMap named by the storage credentials takes precedence. |
+| localmodelcache.storage.allowedPrivateHosts | list | `[]` | Hosts of `https://` and `http://` sources, such as archives, git repositories and Azure storage, that may have a private address. Example: ["git.corp.example", "*.blob.core.windows.net"], where `*.` stands for every name below the domain. `"*"` allows every host. Downloads from other private hosts are refused. |
+| localmodelcache.storage.caBundleConfigMapName | string | `""` | ConfigMap with the CA certificates (key cabundle.crt) that downloads trust next to the public ones. Create it in every namespace that runs download Jobs: localmodelcache.localmodel.jobNamespace, and the namespace of each shared-PVC cache. A ConfigMap named by the storage credentials takes precedence. |
 | localmodelcache.storage.caBundleVolumeMountPath | string | `"/etc/ssl/custom-certs"` |  |
-| localmodelcache.storage.enableOciModelSupport | bool | `false` |  |
 | localmodelcache.storage.image | string | `"ghcr.io/talt5/localmodelcache-storage-initializer"` |  |
-| localmodelcache.storage.ociModelMode | string | `""` |  |
 | localmodelcache.storage.resources.limits.cpu | string | `"2"` |  |
 | localmodelcache.storage.resources.limits.memory | string | `"4Gi"` | Memory of the download container. Hugging Face downloads buffer up to about a quarter of it. |
 | localmodelcache.storage.resources.requests.cpu | string | `"100m"` |  |
@@ -112,11 +111,11 @@ $ helm install localmodelcache oci://ghcr.io/talt5/charts/localmodelcache --vers
 | localmodelcache.storage.s3.endpoint | string | `""` |  |
 | localmodelcache.storage.s3.region | string | `""` |  |
 | localmodelcache.storage.s3.secretAccessKeyName | string | `"AWS_SECRET_ACCESS_KEY"` |  |
+| localmodelcache.storage.s3.useAccelerate | string | `""` |  |
 | localmodelcache.storage.s3.useAnonymousCredential | string | `""` |  |
 | localmodelcache.storage.s3.useHttps | string | `""` |  |
 | localmodelcache.storage.s3.useVirtualBucket | string | `""` |  |
 | localmodelcache.storage.s3.verifySSL | string | `""` |  |
-| localmodelcache.storage.storageSecretNameAnnotation | string | `"local.cache.ai/secretName"` |  |
 | localmodelcache.storage.storageSpecSecretName | string | `"storage-config"` |  |
 | localmodelcache.storage.tag | string | `""` |  |
 | localmodelcache.version | string | `"v0.7.0"` |  |

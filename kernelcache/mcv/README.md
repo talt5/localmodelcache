@@ -630,123 +630,37 @@ Build all variants at once:
 make docker-build-mcv
 ```
 
-All images run as non-root (`appuser`, UID 1000) and use the `vfs` storage
-driver for rootless buildah operation.
+All images run as non-root (`appuser`, UID 1000). They hold neither Buildah nor Docker,
+so in them `--create` needs `--builder oci`, which pushes the image to its registry.
 
 ## Using MCV image to build cache images
 
-// TODO - Update with the LocalModelCache ones once available.
-
-MCV provides container images at `quay.io/gkm/mcv`. The default (`quay.io/gkm/mcv:latest`)
-is the no-gpu variant (~176MB), which can be used to wrap a vLLM/Triton cache in an OCI
-container image that can then be pushed to a container registry (without having to install
-+mcv locally). For GPU validation, use `quay.io/gkm/mcv:unified` (auto-detects NVIDIA or AMD).
-
-These images can also be used as part of a
-[github workflow](../../.github/workflows/mcv-build-test.yml).
-
-### MCV container image with docker
-
-To use docker on the host with an MCV image, you need to mount the cache
-directory to the container and run the following command:
+`ghcr.io/talt5/localmodelcache-mcv:latest-minimal` wraps a vLLM/Triton cache in an OCI container
+image and pushes it to a registry, without mcv installed on the host. `latest-unified` can also
+validate a cache on the GPUs of the host. The [github workflow](../../.github/workflows/mcv-build-test.yml)
+builds images this way.
 
 ```bash
-+# Buildah storage is at /home/appuser/.local/share/containers (owned by UID 1000).
-+# Mount a writable host directory there so --user 1000:1000 can write regardless
-+# of the host user's UID. Using --user $(id -u):$(id -g) fails whenever the host
-+# UID is not 1000, because those pre-created paths are owned by UID 1000 in the image.
-+sudo install -d -o 1000 -g 1000 -m 700 /tmp/mcv-storage
-+
-+docker run --rm -it \
-+  --user 1000:1000 \
-+  --security-opt seccomp=unconfined \
-+  --security-opt apparmor=unconfined \
-+  -v <path-to-cache>/example:/example:Z \
-+  -v /tmp/mcv-storage:/home/appuser/.local/share/containers:Z \
-  ghcr.io/talt5/localmodelcache-mcv:latest-minimal bash -lc '
-    /mcv -c -i quay.io/gkm/vector-add-cache:rocm \
-        -d /example/vector-add-cache-rocm --no-gpu &&
-    buildah push containers-storage:quay.io/gkm/vector-add-cache:rocm \
-        docker-archive:/example/vector-add-cache-rocm.tar:quay.io/gkm/vector-add-cache:rocm
-  '
-WARN[2025-09-11 16:46:54] running newgidmap: exit status 1: newgidmap: write to gid_map failed: Operation not permitted
-WARN[2025-09-11 16:46:54] /usr/bin/newgidmap should be setgid or have filecaps setgid
-WARN[2025-09-11 16:46:54] Falling back to single mapping
-WARN[2025-09-11 16:46:54] Error running newuidmap: exit status 1: newuidmap: write to uid_map failed: Operation not permitted
-WARN[2025-09-11 16:46:54] Falling back to single mapping
-INFO[2025-09-11 16:46:54] Setting log level: info
-INFO[2025-09-11 16:46:54] Using buildah to build the image
-INFO[2025-09-11 16:46:54] Detected cache components: [triton]
-INFO[2025-09-11 16:46:55] Image built! 8ce4bc2e98abfa8c0a5a6f6046c1c7bc8ac09805ecb029427a995dc2897828f8
-INFO[2025-09-11 16:46:55] OCI image created successfully.
-WARN[0000] running newgidmap: exit status 1: newgidmap: write to gid_map failed: Operation not permitted
-WARN[0000] /usr/bin/newgidmap should be setgid or have filecaps setgid
-WARN[0000] Falling back to single mapping
-WARN[0000] Error running newuidmap: exit status 1: newuidmap: write to uid_map failed: Operation not permitted
-WARN[0000] Falling back to single mapping
-Getting image source signatures
-Copying blob 24b82d6fef87 done
-Copying config 8ce4bc2e98 done
-Writing manifest to image destination
-Storing signatures
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v <path-to-cache>:/cache:ro \
+  -v ~/.docker:/docker:ro -e DOCKER_CONFIG=/docker \
+  ghcr.io/talt5/localmodelcache-mcv:latest-minimal \
+  --create --builder oci --image quay.io/myorg/vector-add-cache:rocm --dir /cache --no-gpu
 ```
 
-> **NOTE:** The Warnings are known and everything still works fine.
-> An include library is making a system call that it doesn't have permission for,
-> so it fails and falls back to another method that succeeds.
->
-> **Security note — `seccomp=unconfined` / `apparmor=unconfined`.** MCV runs
-> buildah *inside* the container to assemble the OCI image, which needs
-> `mount`/`unshare`/`pivot_root` and user-namespace operations that Docker's
-> default seccomp and AppArmor profiles block for non-privileged containers.
-> Disabling both is a deliberate, security-reviewed fallback — it is far narrower
-> than `--privileged` (no added capabilities, host devices, or host namespaces),
-> and the blast radius is bounded: the container runs as a non-root user
-> (`--user`), performs a single packaging task, and is removed on exit (`--rm`).
-> To harden further, replace these flags with scoped seccomp and AppArmor
-> profiles that allow only buildah's required syscalls/operations, or run the
-> same command under **rootless Podman**, which needs neither flag.
+The container runs as you, so that it can read the cache and what `docker login` stored. It cannot
+use a credential helper of the host. For Podman, see
+[no-gpu-usage.md](./docs/no-gpu-usage.md#creating-cache-images-no-gpu-required).
 
-Then on host:
+To keep the image on the host, push it to a registry there:
 
 ```bash
-docker load -i <path-to-cache>/example/vector-add-cache-rocm.tar
-24b82d6fef87: Loading layer  93.18kB/93.18kB
-The image quay.io/gkm/vector-add-cache:rocm already exists, renaming
-the old one with ID sha256:5dc90b88f536e44e186c5a076afbb7a54389aed6f0ddfa21365ae2c7f79cb21d to empty string
-Loaded image: quay.io/gkm/vector-add-cache:rocm
-```
+docker run -d -p 5000:5000 registry:2
 
-Check the images:
+docker run --rm --network host \
+  -v <path-to-cache>:/cache:ro \
+  ghcr.io/talt5/localmodelcache-mcv:latest-minimal \
+  --create --builder oci --image localhost:5000/vector-add-cache:rocm --dir /cache --no-gpu
 
-```bash
-docker images
-REPOSITORY                               TAG       IMAGE ID       CREATED          SIZE
-quay.io/gkm/vector-add-cache             rocm      8ce4bc2e98ab   15 seconds ago   80.7kB
-```
-
-### MCV container image with podman
-
-To use podman on the host with an MCV image, you need to mount the cache
-directory to the container and run the following command:
-
-```bash
-podman run --rm -it \
-  -v <path-to-cache>/example:/example:Z,U \
-  quay.io/gkm/mcv bash -lc '
-    /mcv -c -i quay.io/gkm/vector-add-cache:rocm \
-        -d /example/vector-add-cache-rocm --no-gpu &&
-    buildah push containers-storage:quay.io/gkm/vector-add-cache:rocm \
-        oci-archive:/example/vector-add-cache-rocm.oci:quay.io/gkm/vector-add-cache:rocm
-  '
-```
-
-```bash
-podman load -i <path-to-cache>/example/vector-add-cache-rocm.oci
-```
-
-```bash
-podman images
-REPOSITORY                                TAG                         IMAGE ID      CREATED         SIZE
-quay.io/gkm/vector-add-cache              rocm                        b1bc2ae6bef1  25 seconds ago  94.7 kB
+docker pull localhost:5000/vector-add-cache:rocm
 ```

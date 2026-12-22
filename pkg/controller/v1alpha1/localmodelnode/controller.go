@@ -67,7 +67,6 @@ import (
 	"github.com/talt5/localmodelcache/pkg/credentials"
 	"github.com/talt5/localmodelcache/pkg/localmodelcache"
 	pkgtypes "github.com/talt5/localmodelcache/pkg/types"
-	lmcutils "github.com/talt5/localmodelcache/pkg/utils"
 )
 
 // errInvalidImagePullSecret is returned by launchJob when the named
@@ -224,14 +223,7 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 		}
 	}
 
-	if _, _, isOci := lmcutils.ParseOciScheme(download.URI); isOci {
-		if storageInitializerConfig != nil && storageInitializerConfig.OciInsecureRegistry {
-			credentials.SetOciInsecureRegistryEnv(container)
-		}
-	}
-
-	credentials.MountCaBundle(storageInitializerConfig, container, &volumes)
-	jobs.ApplyEnv(container, download.Env)
+	jobs.ApplySettings(storageInitializerConfig, download, container, &volumes)
 
 	var annotations map[string]string
 	if download.Spec != "" {

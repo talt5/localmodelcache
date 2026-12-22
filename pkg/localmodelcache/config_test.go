@@ -121,34 +121,18 @@ func TestGetStorageInitializerConfigs(t *testing.T) {
 		return &corev1.ConfigMap{Data: map[string]string{StorageInitializerConfigKeyName: raw}}
 	}
 
-	t.Run("parses the OCI fields", func(t *testing.T) {
-		cm := parse(baseJSON(`,"enableOciModelSupport":true,"ociModelMode":"native"`))
-		cfg, err := GetStorageInitializerConfigs(cm)
+	t.Run("parses how a download may reach its source", func(t *testing.T) {
+		cfg, err := GetStorageInitializerConfigs(parse(baseJSON(`,"ociInsecureRegistry":true,"allowedPrivateHosts":["git.corp.example","*"]`)))
 		require.NoError(t, err)
-		assert.True(t, cfg.EnableOciModelSupport)
-		assert.Equal(t, "native", cfg.OciModelMode)
+		assert.True(t, cfg.OciInsecureRegistry)
+		assert.Equal(t, []string{"git.corp.example", "*"}, cfg.AllowedPrivateHosts)
 	})
 
-	t.Run("enableModelcar alone keeps the mode empty", func(t *testing.T) {
-		cm := parse(baseJSON(`,"enableModelcar":true`))
-		cfg, err := GetStorageInitializerConfigs(cm)
+	t.Run("ignores the settings of earlier releases", func(t *testing.T) {
+		cfg, err := GetStorageInitializerConfigs(parse(baseJSON(`,"enableOciModelSupport":true,"ociModelMode":"native"`)))
 		require.NoError(t, err)
-		assert.True(t, cfg.EnableOciImageSource)
-		assert.Empty(t, cfg.OciModelMode)
-	})
-
-	t.Run("fetch mode is valid", func(t *testing.T) {
-		cm := parse(baseJSON(`,"ociModelMode":"fetch"`))
-		cfg, err := GetStorageInitializerConfigs(cm)
-		require.NoError(t, err)
-		assert.Equal(t, "fetch", cfg.OciModelMode)
-	})
-
-	t.Run("an unknown mode is an error", func(t *testing.T) {
-		cm := parse(baseJSON(`,"ociModelMode":"invalid-mode"`))
-		_, err := GetStorageInitializerConfigs(cm)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "invalid-mode")
+		assert.Equal(t, "1Gi", cfg.MemoryLimit)
+		assert.Empty(t, cfg.AllowedPrivateHosts)
 	})
 
 	t.Run("an invalid quantity is an error", func(t *testing.T) {

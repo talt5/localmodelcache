@@ -513,7 +513,7 @@ func (r *KernelCacheCaptureControllerReconciler) existingCaptureFits(ctx context
 		message = fmt.Sprintf("the capture belongs to another workload than %s %s, so no Pod captures into it; delete it, and the next Pod of the revision captures", resolved.Kind, resolved.Name)
 	}
 	if r.Recorder != nil {
-		r.Recorder.Eventf(capture, nil, corev1.EventTypeWarning, "CaptureNotUsed", "AdmitCapturePod", message)
+		r.Recorder.Eventf(capture, nil, corev1.EventTypeWarning, "CaptureNotUsed", "AdmitCapturePod", "%s", message)
 	}
 	return false, nil
 }

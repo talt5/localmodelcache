@@ -399,7 +399,7 @@ func TestKernelCacheReconcilerSkipsAmbiguousNodeGroups(t *testing.T) {
 func TestKernelCacheReconcilerDoesNotFallbackForInvalidRequestedNodeGroup(t *testing.T) {
 	reconciler, k8sClient, _, request := newCaptureNodeGroupHarness(t,
 		"gpu-node",
-		"missing",
+		"100%missing",
 		"fallback",
 		[]v1alpha1.KernelCacheNodeGroup{
 			{ObjectMeta: metav1.ObjectMeta{Name: "fallback"}, Spec: v1alpha1.KernelCacheNodeGroupSpec{NodeSelector: map[string]string{"role": "gpu"}}},
@@ -414,7 +414,7 @@ func TestKernelCacheReconcilerDoesNotFallbackForInvalidRequestedNodeGroup(t *tes
 	err = k8sClient.Get(t.Context(), request.NamespacedName, &v1alpha1.KernelCache{})
 	require.True(t, apierrors.IsNotFound(err))
 	event := requireRecordedEvent(t, recorder.Events)
-	require.True(t, strings.Contains(event, "InvalidRequestedNodeGroup"), event)
+	require.Equal(t, `Warning InvalidRequestedNodeGroup KernelCacheNodeGroup "100%missing" was not found`, event)
 }
 
 func TestNodeGroupChangeRequeuesUnboundCompletedCapture(t *testing.T) {

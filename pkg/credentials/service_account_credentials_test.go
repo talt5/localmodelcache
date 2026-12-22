@@ -37,7 +37,6 @@ import (
 var configMap = &corev1.ConfigMap{
 	Data: map[string]string{
 		"credentials": `{
-            "storageSecretNameAnnotation": "local.cache.ai/storageSecretName",
             "storageSpecSecretName": "storage-secret",
 			"gcs" : {"gcsCredentialFileName": "gcloud-application-credentials.json"},
 			"s3" : {
@@ -263,7 +262,6 @@ func TestS3CredentialBuilder(t *testing.T) {
 		err := builder.CreateSecretVolumeAndEnv(
 			t.Context(),
 			scenario.serviceAccount.Namespace,
-			nil,
 			scenario.serviceAccount.Name,
 			&scenario.inputPodSpec.Containers[0],
 			&scenario.inputPodSpec.Volumes,
@@ -480,424 +478,6 @@ func TestS3CredentialBuilderWithSecretData(t *testing.T) {
 		err := builder.CreateSecretVolumeAndEnv(
 			t.Context(),
 			scenario.serviceAccount.Namespace,
-			nil,
-			scenario.serviceAccount.Name,
-			&scenario.inputPodSpec.Containers[0],
-			&scenario.inputPodSpec.Volumes,
-		)
-		if scenario.shouldFail && err == nil {
-			t.Errorf("Test %q failed: returned success but expected error", name)
-		}
-		// Validate
-		if !scenario.shouldFail {
-			if err != nil {
-				t.Errorf("Test %q failed: returned error: %v", name, err)
-			}
-			if diff := cmp.Diff(scenario.expectedPodSpec, scenario.inputPodSpec); diff != "" {
-				t.Errorf("Test %q unexpected configuration spec (-want +got): %v", name, diff)
-			}
-		}
-		g.Expect(c.Delete(t.Context(), scenario.serviceAccount)).NotTo(gomega.HaveOccurred())
-		g.Expect(c.Delete(t.Context(), scenario.secret)).NotTo(gomega.HaveOccurred())
-	}
-}
-
-func TestS3CredentialBuilderWithStorageSecret(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-	existingServiceAccount := &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "default",
-			Namespace: "default",
-		},
-	}
-	existingS3Secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "s3-secret",
-			Namespace: "default",
-			Annotations: map[string]string{
-				s3.S3SecretEndpointAnnotation: "s3.aws.com",
-			},
-		},
-		Data: map[string][]byte{
-			"awsAccessKeyID":     {},
-			"awsSecretAccessKey": {},
-		},
-	}
-	existingServiceAccountWithProtocol := &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "default-with-protocol",
-			Namespace: "default",
-		},
-	}
-	existingS3SecretWithProtocol := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "s3-secret-with-protocol",
-			Namespace: "default",
-			Annotations: map[string]string{
-				s3.S3SecretEndpointAnnotation: "http://s3.aws.com",
-				s3.S3SecretSSLAnnotation:      "0",
-			},
-		},
-		Data: map[string][]byte{
-			"awsAccessKeyID":     {},
-			"awsSecretAccessKey": {},
-		},
-	}
-	scenarios := map[string]struct {
-		serviceAccount  *corev1.ServiceAccount
-		secret          *corev1.Secret
-		inputPodSpec    *corev1.PodSpec
-		expectedPodSpec *corev1.PodSpec
-		shouldFail      bool
-	}{
-		"Build s3 secrets envs": {
-			serviceAccount: existingServiceAccount,
-			secret:         existingS3Secret,
-			inputPodSpec: &corev1.PodSpec{
-				Containers: []corev1.Container{
-					{},
-				},
-			},
-			expectedPodSpec: &corev1.PodSpec{
-				Containers: []corev1.Container{
-					{
-						Env: []corev1.EnvVar{
-							{
-								Name: s3.AWSAccessKeyId,
-								ValueFrom: &corev1.EnvVarSource{
-									SecretKeyRef: &corev1.SecretKeySelector{
-										LocalObjectReference: corev1.LocalObjectReference{
-											Name: "s3-secret",
-										},
-										Key: "awsAccessKeyID",
-									},
-								},
-							},
-							{
-								Name: s3.AWSSecretAccessKey,
-								ValueFrom: &corev1.EnvVarSource{
-									SecretKeyRef: &corev1.SecretKeySelector{
-										LocalObjectReference: corev1.LocalObjectReference{
-											Name: "s3-secret",
-										},
-										Key: "awsSecretAccessKey",
-									},
-								},
-							},
-							{
-								Name:  s3.S3UseHttps,
-								Value: "1",
-							},
-							{
-								Name:  s3.S3Endpoint,
-								Value: "s3.aws.com",
-							},
-							{
-								Name:  s3.AWSEndpointUrl,
-								Value: "https://s3.aws.com",
-							},
-							{
-								Name:  s3.S3VerifySSL,
-								Value: "1",
-							},
-							{
-								Name:  s3.AWSAnonymousCredential,
-								Value: "false",
-							},
-							{
-								Name:  s3.AWSRegion,
-								Value: "us-east-2",
-							},
-						},
-					},
-				},
-			},
-			shouldFail: false,
-		},
-		"Build s3 secrets envs with protocol": {
-			serviceAccount: existingServiceAccountWithProtocol,
-			secret:         existingS3SecretWithProtocol,
-			inputPodSpec: &corev1.PodSpec{
-				Containers: []corev1.Container{
-					{},
-				},
-			},
-			expectedPodSpec: &corev1.PodSpec{
-				Containers: []corev1.Container{
-					{
-						Env: []corev1.EnvVar{
-							{
-								Name: s3.AWSAccessKeyId,
-								ValueFrom: &corev1.EnvVarSource{
-									SecretKeyRef: &corev1.SecretKeySelector{
-										LocalObjectReference: corev1.LocalObjectReference{
-											Name: "s3-secret-with-protocol",
-										},
-										Key: "awsAccessKeyID",
-									},
-								},
-							},
-							{
-								Name: s3.AWSSecretAccessKey,
-								ValueFrom: &corev1.EnvVarSource{
-									SecretKeyRef: &corev1.SecretKeySelector{
-										LocalObjectReference: corev1.LocalObjectReference{
-											Name: "s3-secret-with-protocol",
-										},
-										Key: "awsSecretAccessKey",
-									},
-								},
-							},
-							{
-								Name:  s3.S3UseHttps,
-								Value: "0",
-							},
-							{
-								Name:  s3.S3Endpoint,
-								Value: "s3.aws.com",
-							},
-							{
-								Name:  s3.AWSEndpointUrl,
-								Value: "http://s3.aws.com",
-							},
-							{
-								Name:  s3.S3VerifySSL,
-								Value: "0",
-							},
-							{
-								Name:  s3.AWSAnonymousCredential,
-								Value: "false",
-							},
-							{
-								Name:  s3.AWSRegion,
-								Value: "us-east-2",
-							},
-						},
-					},
-				},
-			},
-			shouldFail: false,
-		},
-	}
-
-	builder := newTestCredentialBuilder(t, c, clientset, configMap)
-	for name, scenario := range scenarios {
-		g.Expect(c.Create(t.Context(), scenario.serviceAccount)).NotTo(gomega.HaveOccurred())
-		g.Expect(c.Create(t.Context(), scenario.secret)).NotTo(gomega.HaveOccurred())
-		annotations := map[string]string{
-			"local.cache.ai/storageSecretName": scenario.secret.Name,
-		}
-		err := builder.CreateSecretVolumeAndEnv(
-			t.Context(),
-			scenario.serviceAccount.Namespace,
-			annotations,
-			scenario.serviceAccount.Name,
-			&scenario.inputPodSpec.Containers[0],
-			&scenario.inputPodSpec.Volumes,
-		)
-		if scenario.shouldFail && err == nil {
-			t.Errorf("Test %q failed: returned success but expected error", name)
-		}
-		// Validate
-		if !scenario.shouldFail {
-			if err != nil {
-				t.Errorf("Test %q failed: returned error: %v", name, err)
-			}
-			if diff := cmp.Diff(scenario.expectedPodSpec, scenario.inputPodSpec); diff != "" {
-				t.Errorf("Test %q unexpected configuration spec (-want +got): %v", name, diff)
-			}
-		}
-		g.Expect(c.Delete(t.Context(), scenario.serviceAccount)).NotTo(gomega.HaveOccurred())
-		g.Expect(c.Delete(t.Context(), scenario.secret)).NotTo(gomega.HaveOccurred())
-	}
-}
-
-func TestS3CredentialBuilderWithStorageSecretData(t *testing.T) {
-	g := gomega.NewGomegaWithT(t)
-	existingServiceAccount := &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "default",
-			Namespace: "default",
-		},
-	}
-	existingS3Secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "s3-secret",
-			Namespace: "default",
-		},
-		Data: map[string][]byte{
-			"awsAccessKeyID":     {},
-			"awsSecretAccessKey": {},
-			s3.S3Endpoint:        []byte("s3.aws.com"),
-		},
-	}
-
-	existingServiceAccountWithProtocol := &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "default-with-protocol",
-			Namespace: "default",
-		},
-	}
-	existingS3SecretWithProtocol := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "s3-secret-with-protocol",
-			Namespace: "default",
-		},
-		Data: map[string][]byte{
-			"awsAccessKeyID":     {},
-			"awsSecretAccessKey": {},
-			s3.S3Endpoint:        []byte("http://s3.aws.com"),
-			s3.S3VerifySSL:       []byte("0"),
-		},
-	}
-	scenarios := map[string]struct {
-		serviceAccount  *corev1.ServiceAccount
-		secret          *corev1.Secret
-		inputPodSpec    *corev1.PodSpec
-		expectedPodSpec *corev1.PodSpec
-		shouldFail      bool
-	}{
-		"Build s3 secret data envs": {
-			serviceAccount: existingServiceAccount,
-			secret:         existingS3Secret,
-			inputPodSpec: &corev1.PodSpec{
-				Containers: []corev1.Container{
-					{},
-				},
-			},
-			expectedPodSpec: &corev1.PodSpec{
-				Containers: []corev1.Container{
-					{
-						Env: []corev1.EnvVar{
-							{
-								Name: s3.AWSAccessKeyId,
-								ValueFrom: &corev1.EnvVarSource{
-									SecretKeyRef: &corev1.SecretKeySelector{
-										LocalObjectReference: corev1.LocalObjectReference{
-											Name: "s3-secret",
-										},
-										Key: "awsAccessKeyID",
-									},
-								},
-							},
-							{
-								Name: s3.AWSSecretAccessKey,
-								ValueFrom: &corev1.EnvVarSource{
-									SecretKeyRef: &corev1.SecretKeySelector{
-										LocalObjectReference: corev1.LocalObjectReference{
-											Name: "s3-secret",
-										},
-										Key: "awsSecretAccessKey",
-									},
-								},
-							},
-							{
-								Name:  s3.S3UseHttps,
-								Value: "1",
-							},
-							{
-								Name:  s3.S3Endpoint,
-								Value: "s3.aws.com",
-							},
-							{
-								Name:  s3.AWSEndpointUrl,
-								Value: "https://s3.aws.com",
-							},
-							{
-								Name:  s3.S3VerifySSL,
-								Value: "1",
-							},
-							{
-								Name:  s3.AWSAnonymousCredential,
-								Value: "false",
-							},
-							{
-								Name:  s3.AWSRegion,
-								Value: "us-east-2",
-							},
-						},
-					},
-				},
-			},
-			shouldFail: false,
-		},
-		"Build s3 secret data envs with protocol": {
-			serviceAccount: existingServiceAccountWithProtocol,
-			secret:         existingS3SecretWithProtocol,
-			inputPodSpec: &corev1.PodSpec{
-				Containers: []corev1.Container{
-					{},
-				},
-			},
-			expectedPodSpec: &corev1.PodSpec{
-				Containers: []corev1.Container{
-					{
-						Env: []corev1.EnvVar{
-							{
-								Name: s3.AWSAccessKeyId,
-								ValueFrom: &corev1.EnvVarSource{
-									SecretKeyRef: &corev1.SecretKeySelector{
-										LocalObjectReference: corev1.LocalObjectReference{
-											Name: "s3-secret-with-protocol",
-										},
-										Key: "awsAccessKeyID",
-									},
-								},
-							},
-							{
-								Name: s3.AWSSecretAccessKey,
-								ValueFrom: &corev1.EnvVarSource{
-									SecretKeyRef: &corev1.SecretKeySelector{
-										LocalObjectReference: corev1.LocalObjectReference{
-											Name: "s3-secret-with-protocol",
-										},
-										Key: "awsSecretAccessKey",
-									},
-								},
-							},
-							{
-								Name:  s3.S3UseHttps,
-								Value: "0",
-							},
-							{
-								Name:  s3.S3Endpoint,
-								Value: "s3.aws.com",
-							},
-							{
-								Name:  s3.AWSEndpointUrl,
-								Value: "http://s3.aws.com",
-							},
-							{
-								Name:  s3.S3VerifySSL,
-								Value: "0",
-							},
-							{
-								Name:  s3.AWSAnonymousCredential,
-								Value: "false",
-							},
-							{
-								Name:  s3.AWSRegion,
-								Value: "us-east-2",
-							},
-						},
-					},
-				},
-			},
-			shouldFail: false,
-		},
-	}
-
-	builder := newTestCredentialBuilder(t, c, clientset, configMap)
-	for name, scenario := range scenarios {
-		g.Expect(c.Create(t.Context(), scenario.serviceAccount)).NotTo(gomega.HaveOccurred())
-		g.Expect(c.Create(t.Context(), scenario.secret)).NotTo(gomega.HaveOccurred())
-		annotations := map[string]string{
-			"local.cache.ai/storageSecretName": scenario.secret.Name,
-		}
-		err := builder.CreateSecretVolumeAndEnv(
-			t.Context(),
-			scenario.serviceAccount.Namespace,
-			annotations,
 			scenario.serviceAccount.Name,
 			&scenario.inputPodSpec.Containers[0],
 			&scenario.inputPodSpec.Volumes,
@@ -1041,7 +621,6 @@ func TestS3ServiceAccountCredentialBuilder(t *testing.T) {
 		err := builder.CreateSecretVolumeAndEnv(
 			t.Context(),
 			scenario.serviceAccount.Namespace,
-			nil,
 			scenario.serviceAccount.Name,
 			&scenario.inputPodSpec.Containers[0],
 			&scenario.inputPodSpec.Volumes,
@@ -1139,7 +718,6 @@ func TestGCSCredentialBuilder(t *testing.T) {
 		err := builder.CreateSecretVolumeAndEnv(
 			t.Context(),
 			scenario.serviceAccount.Namespace,
-			nil,
 			scenario.serviceAccount.Name,
 			&scenario.inputPodSpec.Containers[0],
 			&scenario.inputPodSpec.Volumes,
@@ -1265,7 +843,6 @@ func TestLegacyAzureCredentialBuilder(t *testing.T) {
 		err := builder.CreateSecretVolumeAndEnv(
 			t.Context(),
 			scenario.serviceAccount.Namespace,
-			nil,
 			scenario.serviceAccount.Name,
 			&scenario.inputPodSpec.Containers[0],
 			&scenario.inputPodSpec.Volumes,
@@ -1363,7 +940,6 @@ func TestHdfsCredentialBuilder(t *testing.T) {
 		err := builder.CreateSecretVolumeAndEnv(
 			t.Context(),
 			scenario.serviceAccount.Namespace,
-			nil,
 			scenario.serviceAccount.Name,
 			&scenario.inputPodSpec.Containers[0],
 			&scenario.inputPodSpec.Volumes,
@@ -1502,7 +1078,6 @@ func TestAzureCredentialBuilder(t *testing.T) {
 		err := builder.CreateSecretVolumeAndEnv(
 			t.Context(),
 			scenario.serviceAccount.Namespace,
-			nil,
 			scenario.serviceAccount.Name,
 			&scenario.inputPodSpec.Containers[0],
 			&scenario.inputPodSpec.Volumes,
@@ -1593,7 +1168,6 @@ func TestAzureStorageAccessKeyCredentialBuilder(t *testing.T) {
 		err := builder.CreateSecretVolumeAndEnv(
 			t.Context(),
 			scenario.serviceAccount.Namespace,
-			nil,
 			scenario.serviceAccount.Name,
 			&scenario.inputPodSpec.Containers[0],
 			&scenario.inputPodSpec.Volumes,
@@ -2173,7 +1747,7 @@ func TestCredentialBuilder_CreateStorageSpecSecretEnvs(t *testing.T) {
 		if err := c.Create(t.Context(), tc.secret); err != nil {
 			t.Errorf("Failed to create secret %s: %v", "storage-secret", err)
 		}
-		err := builder.CreateStorageSpecSecretEnvs(t.Context(), namespace, nil, tc.storageKey, tc.overrideParams, tc.container)
+		err := builder.CreateStorageSpecSecretEnvs(t.Context(), namespace, tc.storageKey, tc.overrideParams, tc.container)
 		if !tc.shouldFail {
 			g.Expect(err).ShouldNot(gomega.HaveOccurred())
 			g.Expect(tc.container).Should(tc.matcher)

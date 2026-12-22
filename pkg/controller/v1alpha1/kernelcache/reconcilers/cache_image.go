@@ -37,6 +37,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registry"
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 var (
@@ -95,7 +96,7 @@ func (r *KernelCacheReconciler) reconcileImageFinalizer(ctx context.Context, ker
 }
 
 // finalizeKernelCache deletes the image and signature of a captured KernelCache that is being
-// deleted, then lets the KernelCache go. It keeps an image that another KernelCache uses. It
+// deleted, then lets the KernelCache go. It keeps an image that something else uses. It
 // retries a registry that cannot be reached, or that fails, until imageDeletionDeadline after
 // the deletion, and gives up at once on a refusal; then a Warning event names the image to
 // delete by hand.
@@ -122,7 +123,7 @@ func (r *KernelCacheReconciler) finalizeKernelCache(ctx context.Context, kernelC
 }
 
 // deleteKernelCacheImage deletes the image of a KernelCache, unless the policy retains it or
-// another KernelCache uses it, and records which.
+// something else uses it, and records which.
 func (r *KernelCacheReconciler) deleteKernelCacheImage(ctx context.Context, kernelCache *v1alpha1.KernelCache) error {
 	image := kernelCache.Spec.Artifact.ImageReference
 	config, err := kernelcacheconfig.Load(ctx, r.Client)
@@ -132,13 +133,13 @@ func (r *KernelCacheReconciler) deleteKernelCacheImage(ctx context.Context, kern
 	if config.Registry.ImagePolicy != kernelcacheconfig.KernelCacheRegistryImagePolicyDelete {
 		return nil
 	}
-	user, err := r.otherKernelCacheWithImage(ctx, kernelCache)
+	user, err := r.otherImageUser(ctx, kernelCache)
 	if err != nil {
 		return err
 	}
 	if user != "" {
 		r.recordEvent(kernelCache, corev1.EventTypeNormal, reasonImageRetained,
-			"Kept image %s in the registry, since KernelCache %s uses it too", image, user)
+			"Kept image %s in the registry, since %s uses it too", image, user)
 		return nil
 	}
 	reader := r.Reader
@@ -237,17 +238,30 @@ func imageStreamError(err error) error {
 	return err
 }
 
-// otherKernelCacheWithImage returns a KernelCache that is not being deleted, and so is another
-// than the one being deleted, with the same image, as namespace/name, or "".
-func (r *KernelCacheReconciler) otherKernelCacheWithImage(ctx context.Context, kernelCache *v1alpha1.KernelCache) (string, error) {
+// otherImageUser returns what else uses the image of a KernelCache that is being deleted, or "": a
+// KernelCache that is not being deleted, or a capture that pushed the same image and gets its
+// KernelCache once it is complete and signed.
+func (r *KernelCacheReconciler) otherImageUser(ctx context.Context, kernelCache *v1alpha1.KernelCache) (string, error) {
+	image := kernelCache.Spec.Artifact.ImageReference
 	caches := &v1alpha1.KernelCacheList{}
 	if err := r.List(ctx, caches); err != nil {
 		return "", err
 	}
 	for i := range caches.Items {
 		other := &caches.Items[i]
-		if other.DeletionTimestamp.IsZero() && sameImage(other.Spec.Artifact.ImageReference, kernelCache.Spec.Artifact.ImageReference) {
-			return other.Namespace + "/" + other.Name, nil
+		if other.DeletionTimestamp.IsZero() && sameImage(other.Spec.Artifact.ImageReference, image) {
+			return "KernelCache " + other.Namespace + "/" + other.Name, nil
+		}
+	}
+	captures := &v1alpha1.KernelCacheCaptureList{}
+	if err := r.List(ctx, captures); err != nil {
+		return "", err
+	}
+	for i := range captures.Items {
+		capture := &captures.Items[i]
+		if capture.Status.KernelCacheRef == nil && capture.Status.Phase != v1alpha1.KernelCacheCapturePhaseFailed &&
+			sameImage(capture.Status.RuntimeResult[runtimeResultImageReferenceKey], image) {
+			return "KernelCacheCapture " + capture.Namespace + "/" + capture.Name, nil
 		}
 	}
 	return "", nil
@@ -270,16 +284,9 @@ func (r *KernelCacheReconciler) releaseKernelCache(ctx context.Context, kernelCa
 	return client.IgnoreNotFound(r.Patch(ctx, kernelCache, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})))
 }
 
-// maxEventNote is the longest note that the API server takes in an event.
-const maxEventNote = 1024
-
 func (r *KernelCacheReconciler) recordEvent(kernelCache *v1alpha1.KernelCache, eventType, reason, note string, args ...any) {
 	if r.Recorder == nil {
 		return
 	}
-	note = fmt.Sprintf(note, args...)
-	if len(note) > maxEventNote {
-		note = strings.ToValidUTF8(note[:maxEventNote-3], "") + "..."
-	}
-	r.Recorder.Eventf(kernelCache, nil, eventType, reason, actionDeleteImage, "%s", note)
+	r.Recorder.Eventf(kernelCache, nil, eventType, reason, actionDeleteImage, "%s", utils.EventNote(fmt.Sprintf(note, args...)))
 }

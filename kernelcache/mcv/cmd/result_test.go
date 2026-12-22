@@ -118,6 +118,18 @@ func TestMCVWritesWhyItFailed(t *testing.T) {
 	require.Contains(t, result.Message, filepath.Join(cacheDir, "missing"))
 }
 
+// The capture images hold neither buildah nor docker. The user namespace for buildah cannot be
+// created in most containers either, so the missing builder has to be reported first.
+func TestMCVNamesTheBuilderToUseWhereNoneIsInstalled(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	code, result := runMCV(t, "--create", "--image", "localhost/cache:test", "--dir", t.TempDir())
+
+	require.Equal(t, exitCreateError, code)
+	require.NotNil(t, result)
+	require.Contains(t, result.Message, "--builder oci")
+}
+
 // Packs only what changed after a time, which the controller takes from the Pod's start.
 func TestMCVCapturesWhatChangedAfterATime(t *testing.T) {
 	cacheDir := t.TempDir()

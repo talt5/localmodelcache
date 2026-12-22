@@ -2,8 +2,10 @@
 localmodelcache:
   storage:
     image: REGISTRY/localmodelcache-storage-initializer
-    # Uncomment if your internal S3 uses a private CA. The ConfigMap needs the key cabundle.crt.
+    # Uncomment if your internal sources use a private CA. The ConfigMap needs the key cabundle.crt.
     # caBundleConfigMapName: corp-ca
+    # Uncomment for models from internal https:// sources, such as git repositories and archives.
+    # allowedPrivateHosts: ["git.example.internal"]
     # s3:
     #   endpoint: s3.example.internal
   localmodel:

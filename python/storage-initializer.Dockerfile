@@ -1,4 +1,4 @@
-ARG PYTHON_VERSION=3.11
+ARG PYTHON_VERSION=3.13
 ARG BASE_IMAGE=python:${PYTHON_VERSION}-slim-trixie
 ARG VENV_PATH=/prod_venv
 
@@ -74,7 +74,7 @@ RUN apt-get update && apt-get install -y \
 # Install Kerberos-related packages
 RUN uv pip install --no-cache \
     krbcontext==0.10 \
-    hdfs~=2.6.0 \
+    hdfs~=2.7.3 \
     requests-kerberos==0.14.0
 
 # Generate third-party licenses
@@ -112,4 +112,6 @@ WORKDIR /work
 # Set a writable /mnt folder to avoid permission issue on Huggingface download. See https://huggingface.co/docs/hub/spaces-sdks-docker#permissions
 RUN chown -R localmodelcache:localmodelcache /mnt
 USER 1000
+# The unit tests run without the libraries for HDFS, so check here that they load on this Python.
+RUN python -B -c "import hdfs.ext.kerberos, krbcontext.context"
 ENTRYPOINT ["/storage-initializer/scripts/initializer-entrypoint"]

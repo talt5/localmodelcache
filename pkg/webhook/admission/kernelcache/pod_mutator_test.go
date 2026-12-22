@@ -44,6 +44,7 @@ import (
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 // podMutatorFixture is a vLLM Deployment, its ReplicaSet and a Pod about to be created from it.
@@ -503,6 +504,6 @@ func TestWarningsOfDeploymentPodsAreEventsOnIt(t *testing.T) {
 		[]string{"kernel cache skipped: " + long, "kernel cache mount skipped: " + long})
 	require.Len(t, recorder.events, 1)
 	note := recorder.events[0][strings.Index(recorder.events[0], "AdmitPod: ")+len("AdmitPod: "):]
-	require.Len(t, note, maxEventNoteLength)
+	require.Len(t, note, utils.MaxEventNote)
 	require.True(t, strings.HasSuffix(note, "..."))
 }

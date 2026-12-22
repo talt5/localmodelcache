@@ -45,13 +45,36 @@ trust both, as other downloads did. For S3 to trust only your own CA, name its f
 the credentials: `local.cache.ai/s3-cabundle: /etc/ssl/custom-certs/cabundle.crt`.
 
 If you set `kernelcache.mcvImage` to an image of your own, build it from this release: the capture
-program of an earlier one still fails for these models.
+program of an earlier one still fails for models that vLLM runs without `torch.compile`.
+
+**Action required if you run the capture image yourself:** it no longer has the `buildah` program,
+whose build had known vulnerabilities and which captures never used. To create an image in it, run
+`mcv --create` with `--builder oci`, which pushes the image to its registry.
 
 **S3 and Azure sources take only their own folder.** `s3://bucket/models/llama` also downloaded
 `models/llama-instruct`, and every other name that starts with the same text, into the model's folder.
 Now it takes the object of that name or the folder, as `gs://` sources do. A source that relies on
 the start of a name, such as `s3://bucket/models/llama-`, finds no model: name the folder. The models
 that are on the nodes stay as they are. To drop the extra files, delete the cache and create it again.
+
+**Action required for Azure file shares:** their files are now at the root of the model's folder, as
+those of blob containers are. Before, the files of
+`https://<account>.file.core.windows.net/share/models/llama` were in `models/llama/` inside it. The
+models that are on the nodes stay as they are, so delete the caches of such sources, create them
+again, and drop `models/llama/` from the model path of your workloads.
+
+**Credentials and settings of a cache count as given.** `spec.storage.parameters` had no effect
+without `spec.storage.key`. A cache with `pvcRef` whose ServiceAccount does not exist imported without
+credentials. It now waits and reports `ImportCredentialError`: create the ServiceAccount, or remove
+the field.
+
+**You can allow your own private hosts.** Archives, git repositories and Azure storage on a host with
+a private address were always refused. List these hosts in the new Helm value
+`localmodelcache.storage.allowedPrivateHosts`, see
+[Credentials and internal sources](model-cache.md#credentials-and-internal-sources).
+
+The Helm values `enableOciModelSupport`, `ociModelMode` and `storageSecretNameAnnotation` of
+`localmodelcache.storage` are gone. They did nothing.
 
 ## From v0.6 to v0.7
 
