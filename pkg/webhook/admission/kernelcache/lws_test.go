@@ -44,6 +44,7 @@ import (
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 const (
@@ -465,14 +466,14 @@ func TestWarningsOfLeaderWorkerSetPodsAreEventsOnIt(t *testing.T) {
 	require.Empty(t, response.Warnings)
 	require.Empty(t, recorder.events, "a Pod without warnings records nothing")
 
-	// Each Pod is the related object of its events: the recorder counts events that share their
-	// objects, reason and action as one series, which keeps only the first note.
+	// Each Pod is the related object of its events.
 	var want []string
 	for index := int32(1); index <= 2; index++ {
 		_, response = cluster.admit(t, cluster.worker(index, rayWorkerCommand))
 		require.Len(t, response.Warnings, 1)
-		want = append(want, fmt.Sprintf("LeaderWorkerSet team/qwen(lws-uid) Pod team/qwen-0-%d Warning KernelCacheSkipped AdmitPod: Pod qwen-0-%d: %s",
-			index, index, response.Warnings[0]))
+		note := fmt.Sprintf("Pod qwen-0-%d: %s", index, response.Warnings[0])
+		want = append(want, fmt.Sprintf("LeaderWorkerSet team/qwen(lws-uid) Pod team/qwen-0-%d Warning KernelCacheSkipped %s: %s",
+			index, utils.EventAction("AdmitPod", note), note))
 	}
 	require.Equal(t, want, recorder.events)
 

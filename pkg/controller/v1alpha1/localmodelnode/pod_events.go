@@ -68,7 +68,7 @@ func (c *LocalModelNodeReconciler) warnWaitingPods(localModelNode *v1alpha1.Loca
 			if c.warned[key] == note {
 				continue
 			}
-			c.Recorder.Eventf(pod, related, corev1.EventTypeWarning, ModelDownloadErrorReason, "Download", "%s", note)
+			c.Recorder.Eventf(pod, related, corev1.EventTypeWarning, ModelDownloadErrorReason, lmcutils.EventAction("Download", note), "%s", note)
 		}
 	}
 	c.warned = warned

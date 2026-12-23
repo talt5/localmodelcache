@@ -288,8 +288,9 @@ func (c *NodeModelsReconciler) record(node *corev1.Node, caches []client.Object,
 	if c.Recorder == nil {
 		return
 	}
+	note = utils.EventNote(note)
 	for _, cache := range caches {
-		c.Recorder.Eventf(cache, node, eventType, reason, action, "%s", utils.EventNote(note))
+		c.Recorder.Eventf(cache, node, eventType, reason, utils.EventAction(action, note), "%s", note)
 	}
 }
 

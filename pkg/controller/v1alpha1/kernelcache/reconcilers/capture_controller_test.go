@@ -145,6 +145,9 @@ func newCaptureHarnessWithConfig(t *testing.T, config string, objects ...client.
 	// The fake client applies a subresource update to the status only. The API server applies an
 	// update of the ephemeralcontainers subresource to them.
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
+		WithIndex(&corev1.Event{}, podUIDOfEvent, func(event client.Object) []string {
+			return []string{string(event.(*corev1.Event).InvolvedObject.UID)}
+		}).
 		WithStatusSubresource(&v1alpha1.KernelCacheCapture{}).
 		WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, subResource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
 			if subResource != "ephemeralcontainers" {

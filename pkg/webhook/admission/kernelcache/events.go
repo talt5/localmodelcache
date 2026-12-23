@@ -22,7 +22,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -51,16 +50,10 @@ func (m *PodMutator) recordWarnings(req admission.Request, admitted admittedPod,
 	if m.Recorder == nil || resolved == nil || len(warnings) == 0 || ptr.Deref(req.DryRun, false) {
 		return
 	}
-	var regarding, related runtime.Object
+	var related runtime.Object
 	var pod string
 	switch resolved.Kind {
 	case workload.KindLeaderWorkerSet:
-		leaderWorkerSet := &unstructured.Unstructured{}
-		leaderWorkerSet.SetGroupVersionKind(workload.LeaderWorkerSetGVK)
-		leaderWorkerSet.SetNamespace(req.Namespace)
-		leaderWorkerSet.SetName(resolved.Name)
-		leaderWorkerSet.SetUID(resolved.UID)
-		regarding = leaderWorkerSet
 		related = &corev1.Pod{
 			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
 			ObjectMeta: metav1.ObjectMeta{Namespace: req.Namespace, Name: admitted.name},
@@ -68,10 +61,6 @@ func (m *PodMutator) recordWarnings(req admission.Request, admitted admittedPod,
 		pod = "Pod " + admitted.name
 	case workload.KindDeployment:
 		owner := resolved.CaptureOwner
-		regarding = &appsv1.Deployment{
-			TypeMeta:   metav1.TypeMeta{APIVersion: appsv1.SchemeGroupVersion.String(), Kind: "Deployment"},
-			ObjectMeta: metav1.ObjectMeta{Namespace: req.Namespace, Name: resolved.Name, UID: resolved.UID},
-		}
 		related = &appsv1.ReplicaSet{
 			TypeMeta:   metav1.TypeMeta{APIVersion: owner.APIVersion, Kind: owner.Kind},
 			ObjectMeta: metav1.ObjectMeta{Namespace: req.Namespace, Name: owner.Name, UID: owner.UID},
@@ -80,8 +69,7 @@ func (m *PodMutator) recordWarnings(req admission.Request, admitted admittedPod,
 	default:
 		return
 	}
-	// The recorder counts events with the same objects, reason and action as one series that keeps
-	// the first note, so each reason gets one note with all its warnings.
+	// Each reason gets one event with all its warnings.
 	notes := map[string][]string{}
 	for _, warning := range warnings {
 		reason := reasonKernelCacheWarning
@@ -92,8 +80,8 @@ func (m *PodMutator) recordWarnings(req admission.Request, admitted admittedPod,
 	}
 	for _, reason := range []string{reasonKernelCacheSkipped, reasonKernelCacheWarning} {
 		if len(notes[reason]) > 0 {
-			m.Recorder.Eventf(regarding, related, corev1.EventTypeWarning, reason, actionAdmitPod, "%s",
-				utils.EventNote(pod+": "+strings.Join(notes[reason], "; ")))
+			note := utils.EventNote(pod + ": " + strings.Join(notes[reason], "; "))
+			m.Recorder.Eventf(resolved.Object(req.Namespace), related, corev1.EventTypeWarning, reason, utils.EventAction(actionAdmitPod, note), "%s", note)
 		}
 	}
 }

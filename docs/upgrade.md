@@ -76,6 +76,11 @@ before the upgrade.
 **Events say whether a start used its cache.** See
 [Did this start use the cache?](troubleshooting.md#did-this-start-use-the-cache)
 
+**The kernel cache never keeps a Pod from starting.** The controller now replaces a Pod that cannot start
+with it, such as one whose cache image is gone from the registry, by a Pod without the kernel cache. Its
+role can delete Pods for this, and list events, which tell it that a node evicted a Pod. See
+[A Pod that the kernel cache keeps from starting](kernel-cache.md#a-pod-that-the-kernel-cache-keeps-from-starting).
+
 **A private CA no longer replaces the public ones.** With
 `localmodelcache.storage.caBundleConfigMapName` set, `s3://` and `oci://` downloads trusted only the CAs
 of that ConfigMap, so AWS S3 and public registries failed with `CERTIFICATE_VERIFY_FAILED`. They now

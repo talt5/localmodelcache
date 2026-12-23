@@ -9,7 +9,6 @@ rules:
   resources:
   - configmaps
   - nodes
-  - pods
   verbs:
   - get
   - list
@@ -17,9 +16,24 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - events
+  verbs:
+  - list
+- apiGroups:
+  - ""
+  resources:
   - namespaces
   verbs:
   - get
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - delete
+  - get
+  - list
+  - watch
 - apiGroups:
   - ""
   resources:

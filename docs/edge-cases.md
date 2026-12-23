@@ -164,7 +164,7 @@ A `LocalModelNamespaceCache` with `pvcRef` reports in its `Ready` condition. The
 | The Pod is not owned by a Deployment or a LeaderWorkerSet | It starts without the kernel cache, with the warning `kernel cache skipped: the Pod is not owned by a Deployment or a LeaderWorkerSet`. |
 | A worker of a LeaderWorkerSet whose leader does not use the kernel cache, or was admitted before LocalModelCache supported LeaderWorkerSets | The worker starts without the kernel cache, with a warning. The next start of the group uses it. |
 | A worker of a Ray group of 3 or more nodes | It starts without the kernel cache, with a warning, since Ray gives it other ranks at each start. The leader is cached. |
-| A group of a LeaderWorkerSet restarts while it captures, or after its capture failed | The Pods that come back have the same names, but are new Pods: they capture again once they are ready, unless the capture failed with `CacheTooLarge` or `CaptureRefused`. |
+| A group of a LeaderWorkerSet restarts while it captures, or after its capture failed | The Pods that come back have the same names, but are new Pods: they capture again once they are ready, unless the capture failed with `CacheTooLarge`, `CaptureRefused` or `ProducerEvicted`. |
 | LWS is installed after LocalModelCache | LeaderWorkerSets work. The controller watches them only once it restarts. Until then, when the last one in a namespace is deleted, it may keep the registry access it gave there. |
 | `local.cache.ai/kernelcache-sidecar-injection` is not `true` or `false` | The Pod starts without the kernel cache. |
 | A policy engine replaces the tag of the runtime's image with its digest after the webhook, as Kyverno's `verifyImages` does | The cache counts the image that the Pod was created with, so later Pods load it. |
@@ -175,6 +175,13 @@ A `LocalModelNamespaceCache` with `pvcRef` reports in its `Ready` condition. The
 | The container sets `HOME`, and could no longer write to the rest of `$HOME/.cache`, or uses `/var/cache/vllm` itself | The cache path stays `/var/cache/vllm`. If the container has a volume at `HOME`, a `KernelCacheWarning` event says why. |
 | A cache was captured in `HOME`, and a Pod with the same `HOME` lacks the `emptyDir` there | The Pod gets the cache at `/var/cache/vllm`. |
 | The registry of the cache does not answer | The Pod starts without the kernel cache: the node would have to reach the registry before the Pod starts. Right after a node reboots, Pods skip it until the registry answers. |
+| Somebody deletes the image of a cache from the registry | New Pods start without the cache, and the next one captures again once the `KernelCache` is deleted. The `KernelCache` becomes `Error` with `ImageNotFound` within an hour. A Pod that was already created with the cache is replaced after a minute. |
+| One node cannot pull a cache that the other nodes have | A Pod that lands there is replaced after a minute, and starts without the cache. The Pods of its revision do the same for ten minutes. |
+| No node that a Pod can land on has its cache ready | The Pod starts without the cache and does not capture. A `KernelCacheSkipped` event names the cache. |
+| The runtime crashes at each start with the kernel cache | After four crashes the controller replaces the Pod by one without the kernel cache, once in ten minutes. |
+| A policy of the cluster refuses the Pods that the webhook changed, such as one against image volumes | The next Pod of the revision is not changed, and starts without the kernel cache. |
+| The linker cannot link the cache, for example because the disk of the node is full | The Pod starts without the cache. A `KernelCacheNotLoaded` event on it says why. |
+| The node evicts a Pod while it captures | Its capture fails with `ProducerEvicted`, and the next Pods do not capture. |
 | The runtime compiles nothing into the cache path | The capture fails with `no compiled kernels found`. The next Pod of the revision captures again. |
 | The container is ready before the runtime compiles, for example because its probe always passes | The capture finds nothing, with an event on the Pod. The next Pod captures again, as early. |
 | The runtime runs the model without `torch.compile`, as vLLM does DeepSeek V4.1 | The capture takes the kernels of Triton, TileLang and the other libraries in the cache path. |

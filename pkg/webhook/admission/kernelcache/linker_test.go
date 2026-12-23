@@ -110,9 +110,14 @@ func driverRoot(t *testing.T, gpus []fakeGPU) string {
 // controller and the sidecar.
 func runLinker(t *testing.T, root string, env []string, args ...string) gpumodel.Decision {
 	t.Helper()
+	return runLinkerIn(t, "/bin/sh", root, env, args...)
+}
+
+func runLinkerIn(t *testing.T, shell, root string, env []string, args ...string) gpumodel.Decision {
+	t.Helper()
 	output := t.TempDir()
 	terminationLog, decisionFile := filepath.Join(output, "termination-log"), filepath.Join(output, "decision.json")
-	command := exec.CommandContext(t.Context(), "/bin/sh", append([]string{"-c", kernelCacheLinkerScript, kernelCacheLinkerName}, args...)...) // #nosec G204 -- fixed script
+	command := exec.CommandContext(t.Context(), shell, append([]string{"-c", kernelCacheLinkerScript, kernelCacheLinkerName}, args...)...) // #nosec G204 -- fixed script
 	command.Env = append(os.Environ(), linkerDriverRootEnv+"="+root, linkerTerminationLogEnv+"="+terminationLog, linkerDecisionFileEnv+"="+decisionFile)
 	command.Env = append(command.Env, linkerCPUInfoEnv+"="+cpuInfo(t, "processor\t: 0\nmodel name\t: "+testCPU+"\n"))
 	command.Env = append(command.Env, env...)
@@ -302,6 +307,68 @@ func TestKernelCacheLinkerReportsAMissingFolder(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "io.vllm.cache")
 	decision := runLinker(t, driverRoot(t, nil), nil, "", testCPU, "team/cache", missing, filepath.Join(t.TempDir(), "cache"))
 	require.Equal(t, gpumodel.Decision{CPUModel: testCPU, Identified: true, Message: "the image of kernel cache team/cache has no " + missing}, decision)
+}
+
+// A linker that fails would keep the Pod from starting. The Pod starts without the cache instead, and
+// finds nothing of a cache that was linked in part: the runtime may trust an index that names files
+// which are missing.
+func TestKernelCacheLinkerNeverFails(t *testing.T) {
+	const failedLink = "the linker could not link kernel cache team/cache, such as on a full disk; its log says why"
+	for name, test := range map[string]struct {
+		// cp replaces the program of the linker image.
+		cp       string
+		target   string
+		args     func([]string) []string
+		decision gpumodel.Decision
+	}{
+		"the disk is full while it links": {
+			cp:       `for last; do :; done; mkdir -p "$last/torch"; ln -s /nowhere "$last/torch/index"; echo "No space left on device" >&2; exit 1`,
+			decision: gpumodel.Decision{CPUModel: testCPU, Identified: true, Message: failedLink},
+		},
+		"the disk is full while it copies": {
+			cp:       `case "$*" in *--parents*) echo "No space left on device" >&2; exit 1 ;; esac; mkdir -p cache/torch; for last; do :; done; ln -s /nowhere "$last/index"`,
+			decision: gpumodel.Decision{CPUModel: testCPU, Identified: true, Message: failedLink},
+		},
+		"the folder of the runtime is a file": {
+			target:   "file/cache",
+			decision: gpumodel.Decision{CPUModel: testCPU, Identified: true, Message: failedLink},
+		},
+		"an error that nobody thought of": {
+			args:     func(args []string) []string { return args[:4] },
+			decision: gpumodel.Decision{Message: "the linker failed; its log says why"},
+		},
+	} {
+		for _, shell := range []string{"sh", "bash", "dash"} {
+			t.Run(name+"/"+shell, func(t *testing.T) {
+				if _, err := exec.LookPath(shell); err != nil {
+					t.Skip("no " + shell)
+				}
+				folder := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(folder, "file"), nil, 0o600))
+				source, tools := filepath.Join(folder, "source"), filepath.Join(folder, "tools")
+				require.NoError(t, os.MkdirAll(source, 0o750))
+				require.NoError(t, os.MkdirAll(tools, 0o750))
+				require.NoError(t, os.WriteFile(filepath.Join(source, "index"), []byte("captured"), 0o600))
+				if test.cp != "" {
+					require.NoError(t, os.WriteFile(filepath.Join(tools, "cp"), []byte("#!/bin/sh\n"+test.cp+"\n"), 0o700)) // #nosec G306 -- a program
+				}
+				target := filepath.Join(folder, "cache")
+				if test.target != "" {
+					target = filepath.Join(folder, test.target)
+				}
+				args := []string{"", testCPU, "team/cache", source, target}
+				if test.args != nil {
+					args = test.args(args)
+				}
+				decision := runLinkerIn(t, shell, driverRoot(t, nil), []string{"PATH=" + tools + ":" + os.Getenv("PATH")}, args...)
+				require.Equal(t, test.decision, decision)
+				left, err := os.ReadDir(target)
+				if err == nil {
+					require.Empty(t, left)
+				}
+			})
+		}
+	}
 }
 
 func TestNewLinkerKnowsWhatThePodRequests(t *testing.T) {

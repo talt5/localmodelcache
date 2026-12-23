@@ -123,5 +123,6 @@ func (r *KernelCacheNodeReconciler) recordErrorEvent(node client.Object, action,
 	if r.Recorder == nil {
 		return
 	}
-	r.Recorder.Eventf(node, nil, corev1.EventTypeWarning, reason, action, "%s", utils.EventNote(err.Error()))
+	note := utils.EventNote(err.Error())
+	r.Recorder.Eventf(node, nil, corev1.EventTypeWarning, reason, utils.EventAction(action, note), "%s", note)
 }

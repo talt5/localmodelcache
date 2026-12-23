@@ -36,3 +36,11 @@ func TestEventNote(t *testing.T) {
 		})
 	}
 }
+
+// The recorder drops the text of an event that has the objects, reason and action of the last one.
+func TestEventAction(t *testing.T) {
+	action := EventAction("Pull", "the disk is full")
+	require.Equal(t, action, EventAction("Pull", "the disk is full"), "the same problem is counted")
+	require.NotEqual(t, action, EventAction("Pull", "no such image"))
+	require.Regexp(t, "^Pull-[0-9a-f]{8}$", action)
+}

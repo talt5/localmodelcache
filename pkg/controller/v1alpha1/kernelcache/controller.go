@@ -21,7 +21,10 @@ limitations under the License.
 // +kubebuilder:rbac:groups=local.cache.ai,resources=kernelcachecaptures,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=local.cache.ai,resources=kernelcachecaptures/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=core,resources=nodes,verbs=get;list;watch
-// +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch
+// The controller replaces Pods that the kernel cache keeps from starting.
+// +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch;delete
+// Only the events of a Pod say that the kubelet evicted it, when its containers end well:
+// +kubebuilder:rbac:groups=core,resources=events,verbs=list
 // The capture container is an ephemeral container that the controller adds to a Pod:
 // +kubebuilder:rbac:groups=core,resources=pods/ephemeralcontainers,verbs=update
 // +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get
@@ -47,6 +50,7 @@ package kernelcache
 import "github.com/talt5/localmodelcache/pkg/controller/v1alpha1/kernelcache/reconcilers"
 
 type (
+	KernelCacheBlockedPodReconciler        = reconcilers.KernelCacheBlockedPodReconciler
 	KernelCacheCaptureControllerReconciler = reconcilers.KernelCacheCaptureControllerReconciler
 	KernelCacheCaptureReconciler           = reconcilers.KernelCacheCaptureReconciler
 	KernelCacheCheckReconciler             = reconcilers.KernelCacheCheckReconciler
@@ -54,3 +58,6 @@ type (
 	KernelCacheNodeReconciler              = reconcilers.KernelCacheNodeReconciler
 	KernelCacheReconciler                  = reconcilers.KernelCacheReconciler
 )
+
+// ImageProbeTTL is how long the KernelCacheReconciler reuses what the registry said about an image.
+const ImageProbeTTL = reconcilers.ImageProbeTTL
