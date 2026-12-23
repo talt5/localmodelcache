@@ -235,6 +235,7 @@ func (r *KernelCacheReconciler) checkImage(ctx context.Context, kernelCache *v1a
 		return imageCheckInterval
 	}
 	aggregate.State = v1alpha1.KernelCacheStateError
+	aggregate.NodesReady = 0
 	aggregate.Reason = reasonImageNotFound
 	aggregate.Message = err.Error() + "; Pods start without this cache. Delete the KernelCache, and the next Pod captures again"
 	return ImageProbeTTL

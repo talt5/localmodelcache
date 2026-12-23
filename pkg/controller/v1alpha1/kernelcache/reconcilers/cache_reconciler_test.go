@@ -19,6 +19,8 @@ package reconcilers
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -247,18 +249,63 @@ func TestKernelCacheReconcilerAggregatesStatusDespiteRuntimePrefetchFailure(t *t
 }
 
 func TestAggregateKernelCacheNodeStatuses(t *testing.T) {
-	kernelCache := &v1alpha1.KernelCache{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "team"}}
-	kernelCacheNodes := &v1alpha1.KernelCacheNodeList{Items: []v1alpha1.KernelCacheNode{
-		{ObjectMeta: metav1.ObjectMeta{Name: "ready"}, Status: v1alpha1.KernelCacheNodeStatus{CPUModels: []string{testCPU}, CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
-			"team/cache": {State: v1alpha1.KernelCacheNodePreparationStateReady},
-		}}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "preparing"}, Status: v1alpha1.KernelCacheNodeStatus{CPUModels: []string{testCPU}, CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{
-			"team/cache": {State: v1alpha1.KernelCacheNodePreparationStatePulling},
-		}}},
-	}}
-	aggregate := aggregateKernelCacheNodeStatuses(kernelCache, []string{"ready", "preparing"}, kernelCacheNodes)
-	if aggregate.State != v1alpha1.KernelCacheStatePreparing || aggregate.NodesReady != 1 || aggregate.NodesPreparing != 1 {
-		t.Fatalf("unexpected aggregate: %#v", aggregate)
+	const (
+		ready     = v1alpha1.KernelCacheNodePreparationStateReady
+		pulling   = v1alpha1.KernelCacheNodePreparationStatePulling
+		failed    = v1alpha1.KernelCacheNodePreparationStateError
+		notListed = v1alpha1.KernelCacheNodePreparationState("")
+	)
+	counts := func(ready, preparing, failed int) kernelCacheAggregate {
+		return kernelCacheAggregate{NodesReady: ready, NodesPreparing: preparing, NodesError: failed}
+	}
+	for name, test := range map[string]struct {
+		nodes   []v1alpha1.KernelCacheNodePreparationState
+		counts  kernelCacheAggregate
+		state   v1alpha1.KernelCacheState
+		reason  string
+		message string
+	}{
+		"ready on all nodes":   {nodes: []v1alpha1.KernelCacheNodePreparationState{ready, ready}, counts: counts(2, 0, 0), state: "Ready", reason: reasonCacheReady, message: "cache is ready on all selected nodes"},
+		"one node still pulls": {nodes: []v1alpha1.KernelCacheNodePreparationState{ready, pulling}, counts: counts(1, 1, 0), state: "Preparing", reason: reasonPreparing, message: "cache preparation is in progress"},
+		"a node says nothing":  {nodes: []v1alpha1.KernelCacheNodePreparationState{ready, notListed}, counts: counts(1, 1, 0), state: "Preparing", reason: reasonPreparing, message: "cache preparation is in progress"},
+		"one node failed": {
+			nodes: []v1alpha1.KernelCacheNodePreparationState{ready, failed, pulling}, counts: counts(1, 1, 1), state: "Degraded", reason: reasonPreparationFailed,
+			message: "1 of 3 nodes cannot get the cache: n1. Pods that can land on none of them still load it. On n1: no space on n1",
+		},
+		"many nodes failed": {
+			nodes: []v1alpha1.KernelCacheNodePreparationState{failed, failed, failed, failed, failed, ready, failed, failed}, counts: counts(1, 0, 7), state: "Degraded", reason: reasonPreparationFailed,
+			message: "7 of 8 nodes cannot get the cache: n0, n1, n2, n3, n4 and 2 more. Pods that can land on none of them still load it. On n0: no space on n0",
+		},
+		"no node has it yet, and one failed": {
+			nodes: []v1alpha1.KernelCacheNodePreparationState{pulling, failed}, counts: counts(0, 1, 1), state: "Error", reason: reasonPreparationFailed,
+			message: "1 of 2 nodes cannot get the cache: n1. On n1: no space on n1",
+		},
+		"all nodes failed": {
+			nodes: []v1alpha1.KernelCacheNodePreparationState{failed, failed}, counts: counts(0, 0, 2), state: "Error", reason: reasonPreparationFailed,
+			message: "2 of 2 nodes cannot get the cache: n0, n1. On n0: no space on n0",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			names, nodes := []string{}, &v1alpha1.KernelCacheNodeList{}
+			for index, state := range test.nodes {
+				node := v1alpha1.KernelCacheNode{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("n%d", index)}}
+				if state != notListed {
+					info := v1alpha1.KernelCacheNodeCacheInfo{State: state}
+					if state == failed {
+						info.Message = "no space on " + node.Name
+					}
+					node.Status.CacheStatus = map[string]v1alpha1.KernelCacheNodeCacheInfo{"team/cache": info}
+				}
+				names, nodes.Items = append(names, node.Name), append(nodes.Items, node)
+			}
+			want := test.counts
+			want.NodeCount, want.State, want.Reason, want.Message = len(names), test.state, test.reason, test.message
+			cache := &v1alpha1.KernelCache{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "team"}}
+			require.Equal(t, want, aggregateKernelCacheNodeStatuses(cache, names, nodes))
+			// The informer lists the nodes in any order, and a status that changes with it never settles.
+			slices.Reverse(names)
+			require.Equal(t, want, aggregateKernelCacheNodeStatuses(cache, names, nodes))
+		})
 	}
 }
 

@@ -309,9 +309,9 @@ Pod loads a cache only on a GPU of the same model. There is nothing to set:
 
 ```console
 $ kubectl get kernelcaches
-NAME                                                     STATE   GPU         CPU   MOUNTTYPE   PODS-USING   AGE
-qwen-kcc-85469f6665-l4-74f6e0a16d7e2caa1773dc66          Ready   NVIDIA L4         oci         1            5m
-qwen-kcc-85469f6665-tesla-t4-3ca757b7f0031627f663e8e3    Ready   Tesla T4          oci         2            3d
+NAME                                                     STATE   REASON       READY-NODES   NODES   GPU         CPU   MOUNTTYPE   PODS-USING   AGE
+qwen-kcc-85469f6665-l4-74f6e0a16d7e2caa1773dc66          Ready   CacheReady   1             1       NVIDIA L4         oci         1            5m
+qwen-kcc-85469f6665-tesla-t4-3ca757b7f0031627f663e8e3    Ready   CacheReady   1             1       Tesla T4          oci         2            3d
 ```
 
 The scheduler picks the node after the webhook ran, so the webhook mounts the matching cache of each
@@ -356,9 +356,9 @@ KernelCacheNotLoaded: no kernel cache for the CPU AMD EPYC 7R32; the mounted cac
 
 ```console
 $ kubectl get kernelcaches
-NAME                                                             STATE   GPU   CPU                               MOUNTTYPE   PODS-USING   AGE
-qwen-kcc-56fbc478cb-amd-epyc-7r32-6397a6c693b1e7bea71828f4       Ready         AMD EPYC 7R32                     oci                      3m
-qwen-kcc-56fbc478cb-intel-r-xeon-r-pl-4b69b7fe2952d1f15dc2b7b6   Ready         Intel(R) Xeon(R) Platinum 8488C   oci         1            10m
+NAME                                                             STATE   REASON       READY-NODES   NODES   GPU   CPU                               MOUNTTYPE   PODS-USING   AGE
+qwen-kcc-56fbc478cb-amd-epyc-7r32-6397a6c693b1e7bea71828f4       Ready   CacheReady   1             1             AMD EPYC 7R32                     oci                      3m
+qwen-kcc-56fbc478cb-intel-r-xeon-r-pl-4b69b7fe2952d1f15dc2b7b6   Ready   CacheReady   1             1             Intel(R) Xeon(R) Platinum 8488C   oci         1            10m
 ```
 
 `kubectl get kernelcachenodes -o wide` shows the CPU models of each node. A cache made on a GPU node
@@ -469,8 +469,8 @@ Pod and on the `KernelCache`, and lists the Pod in `status.ignoredBy`, which kee
 
 ```console
 $ kubectl get kernelcache qwen-bf16
-NAME        STATE   GPU                                            CPU   MOUNTTYPE   PODS-USING   IGNORED   AGE
-qwen-bf16   Ready   NVIDIA RTX PRO 4500 Blackwell Server Edition         oci         1            17s       2m31s
+NAME        STATE   REASON       READY-NODES   NODES   GPU                                            CPU   MOUNTTYPE   PODS-USING   IGNORED   AGE
+qwen-bf16   Ready   CacheReady   1             1       NVIDIA RTX PRO 4500 Blackwell Server Edition         oci         1            17s       2m31s
 $ kubectl get kernelcache qwen-bf16 -o jsonpath='{.status.ignoredBy[0].message}'
 the runtime compiled again: torch_compile_cache/ad15f024cb, torch_compile_cache/torch_aot_compile/7905b1ec…
 ```
