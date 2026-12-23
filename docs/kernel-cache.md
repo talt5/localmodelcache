@@ -48,6 +48,9 @@ spec:
     local.cache.ai/node: worker
 ```
 
+If the agent, the DaemonSet `localmodelcache-kernelcache-agent`, does not run on a node of the group, look
+for an `InvalidNodeSelector` or `InvalidTolerations` event in `kubectl describe kernelcachenodegroup <group>`.
+
 ## Opt in a Deployment
 
 A Deployment opts in with annotations on its Pod template:

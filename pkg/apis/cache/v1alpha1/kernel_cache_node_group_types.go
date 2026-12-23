@@ -48,7 +48,9 @@ type KernelCacheNodeGroupSpec struct {
 	NodeSelector map[string]string `json:"nodeSelector"`
 
 	// Tolerations are applied to controller-managed workloads that run on the
-	// selected nodes (for example, node-local preparation jobs).
+	// selected nodes: the kernel cache agent and the prefetch Jobs. One that is
+	// not valid is left out, with a Warning event on the group. The operators Gt
+	// and Lt are not supported.
 	// +optional
 	// +listType=atomic
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`

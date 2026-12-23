@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -508,4 +509,43 @@ func kernelCacheWithRuntimeImage(name, runtimeImage string) *v1alpha1.KernelCach
 			Identity: v1alpha1.KernelCacheIdentity{Factors: factors},
 		}},
 	}
+}
+
+// The API server refuses a Job for one toleration that is not valid.
+func TestPrefetchJobsLeaveOutInvalidTolerations(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, batchv1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, v1alpha1.AddToScheme(scheme))
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", UID: types.UID("uid-a")}}
+	kernelCache := kernelCacheWithRuntimeImage("cache", "example.com/vllm:v1")
+	kernelCache.Namespace = "models"
+	key := kernelCache.Namespace + "/" + kernelCache.Name
+	kernelCacheNode := &v1alpha1.KernelCacheNode{
+		ObjectMeta: metav1.ObjectMeta{Name: node.Name},
+		Status:     v1alpha1.KernelCacheNodeStatus{CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{key: {}}},
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(kernelCacheNode).Build()
+	reconciler := &KernelCacheReconciler{Client: k8sClient}
+	config := &kernelcacheconfig.KernelCacheConfig{
+		JobNamespace: "jobs", PrefetchImage: "example.com/prefetch:latest",
+		RuntimeImagePrefetch: kernelcacheconfig.KernelCacheRuntimeImagePrefetchConfig{Enabled: true},
+	}
+	gpu := corev1.Toleration{Key: "gpu", Operator: corev1.TolerationOpExists}
+	nodeGroup := &v1alpha1.KernelCacheNodeGroup{Spec: v1alpha1.KernelCacheNodeGroupSpec{
+		Tolerations: []corev1.Toleration{{Key: "slots", Operator: corev1.TolerationOpGt, Value: "4"}, gpu},
+	}}
+	nodes := &corev1.NodeList{Items: []corev1.Node{*node}}
+	_, err := reconciler.ensureKernelCacheArtifactPrefetchJobs(t.Context(), kernelCache, nodeGroup, nodes, config)
+	require.NoError(t, err)
+	_, err = reconciler.ensureRuntimeImagePrefetchJobs(t.Context(), kernelCache, nodeGroup, nodes, config)
+	require.NoError(t, err)
+
+	jobs := &batchv1.JobList{}
+	require.NoError(t, k8sClient.List(t.Context(), jobs))
+	require.Len(t, jobs.Items, 2)
+	for i := range jobs.Items {
+		require.Equal(t, []corev1.Toleration{gpu}, jobs.Items[i].Spec.Template.Spec.Tolerations, jobs.Items[i].Name)
+	}
+	require.Len(t, nodeGroup.Spec.Tolerations, 2, "the group stays as it is")
 }

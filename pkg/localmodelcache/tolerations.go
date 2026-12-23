@@ -37,9 +37,14 @@ func NodeAgentTolerations(config *LocalModelConfig, nodeGroups []v1alpha1.LocalM
 	for i := range nodeGroups {
 		all = append(all, nodeGroups[i].Spec.Tolerations...)
 	}
-	return controllerutils.UnionTolerations(slices.DeleteFunc(all, func(toleration corev1.Toleration) bool {
+	return controllerutils.UnionTolerations(ValidTolerations(all))
+}
+
+// ValidTolerations returns the tolerations without the InvalidTolerations.
+func ValidTolerations(tolerations []corev1.Toleration) []corev1.Toleration {
+	return slices.DeleteFunc(slices.Clone(tolerations), func(toleration corev1.Toleration) bool {
 		return validateToleration(&toleration) != nil
-	}))
+	})
 }
 
 // InvalidTolerations says what is wrong with each toleration that the API server would refuse.

@@ -19,6 +19,8 @@ package reconcilers
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 
 	"github.com/go-logr/logr"
@@ -27,6 +29,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,6 +43,7 @@ import (
 	controllerutils "github.com/talt5/localmodelcache/pkg/controller/v1alpha1/utils"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/nodegroup"
+	"github.com/talt5/localmodelcache/pkg/localmodelcache"
 )
 
 const (
@@ -51,8 +56,9 @@ const (
 // KernelCacheNodeReconciler creates KernelCacheNode resources for nodes selected by KernelCacheNodeGroup.
 type KernelCacheNodeReconciler struct {
 	client.Client
-	Reader client.Reader
-	Log    logr.Logger
+	Reader   client.Reader
+	Recorder events.EventRecorder
+	Log      logr.Logger
 }
 
 func (r *KernelCacheNodeReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
@@ -68,7 +74,7 @@ func (r *KernelCacheNodeReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 		return ctrl.Result{}, r.reconcileKernelCacheNodes(ctx, nil)
 	}
 
-	groups, err := r.listAndValidateNodeGroups(ctx)
+	groups, valid, err := r.listNodeGroups(ctx)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -81,10 +87,16 @@ func (r *KernelCacheNodeReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 		return ctrl.Result{}, err
 	}
 
+	if !valid {
+		return ctrl.Result{RequeueAfter: controllerutils.InvalidEntriesInterval}, nil
+	}
 	return ctrl.Result{}, nil
 }
 
-func (r *KernelCacheNodeReconciler) listAndValidateNodeGroups(ctx context.Context) ([]v1alpha1.KernelCacheNodeGroup, error) {
+// listNodeGroups returns the groups that can place the agent, without their invalid tolerations, and
+// whether that is everything. The API server would refuse the whole DaemonSet for one entry, so that
+// one group would hold up the others. The owner of the group gets an event instead.
+func (r *KernelCacheNodeReconciler) listNodeGroups(ctx context.Context) ([]v1alpha1.KernelCacheNodeGroup, bool, error) {
 	reader := r.Reader
 	if reader == nil {
 		reader = r.Client
@@ -92,12 +104,24 @@ func (r *KernelCacheNodeReconciler) listAndValidateNodeGroups(ctx context.Contex
 
 	groups := &v1alpha1.KernelCacheNodeGroupList{}
 	if err := reader.List(ctx, groups); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if err := validateKernelCacheNodeGroups(groups.Items); err != nil {
-		return nil, err
+	usable := make([]v1alpha1.KernelCacheNodeGroup, 0, len(groups.Items))
+	valid := true
+	for i := range groups.Items {
+		group := &groups.Items[i]
+		selectorProblems := invalidNodeSelector(group.Spec.NodeSelector)
+		tolerationProblems := localmodelcache.InvalidTolerations(group.Spec.Tolerations)
+		controllerutils.WarnInvalidEntries(r.Recorder, r.Log, group, "kernel cache agent", "InvalidNodeSelector", selectorProblems)
+		controllerutils.WarnInvalidEntries(r.Recorder, r.Log, group, "kernel cache agent", "InvalidTolerations", tolerationProblems)
+		valid = valid && len(selectorProblems) == 0 && len(tolerationProblems) == 0
+		if len(selectorProblems) > 0 {
+			continue
+		}
+		group.Spec.Tolerations = localmodelcache.ValidTolerations(group.Spec.Tolerations)
+		usable = append(usable, *group)
 	}
-	return groups.Items, nil
+	return usable, valid, nil
 }
 
 func (r *KernelCacheNodeReconciler) reconcileKernelCacheNodes(ctx context.Context, groups []v1alpha1.KernelCacheNodeGroup) error {
@@ -150,13 +174,22 @@ func (r *KernelCacheNodeReconciler) reconcileKernelCacheNodes(ctx context.Contex
 	return nil
 }
 
-func validateKernelCacheNodeGroups(groups []v1alpha1.KernelCacheNodeGroup) error {
-	for i := range groups {
-		if len(groups[i].Spec.NodeSelector) == 0 {
-			return fmt.Errorf("KernelCacheNodeGroup %q requires a non-empty nodeSelector", groups[i].Name)
+// invalidNodeSelector says what is wrong with each label of a group's node selector. A node cannot have
+// a label that the API server refuses, so a group with one selects no node.
+func invalidNodeSelector(selector map[string]string) []string {
+	if len(selector) == 0 {
+		return []string{"nodeSelector is empty"}
+	}
+	var problems []string
+	for _, key := range slices.Sorted(maps.Keys(selector)) {
+		if invalid := validation.IsQualifiedName(key); len(invalid) > 0 {
+			problems = append(problems, fmt.Sprintf("nodeSelector: invalid key %q: %s", key, invalid[0]))
+		}
+		if invalid := validation.IsValidLabelValue(selector[key]); len(invalid) > 0 {
+			problems = append(problems, fmt.Sprintf("nodeSelector: invalid value %q of %q: %s", selector[key], key, invalid[0]))
 		}
 	}
-	return nil
+	return problems
 }
 
 func (r *KernelCacheNodeReconciler) SetupWithManager(mgr ctrl.Manager) error {

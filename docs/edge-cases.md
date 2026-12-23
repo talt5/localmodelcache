@@ -159,6 +159,8 @@ A `LocalModelNamespaceCache` with `pvcRef` reports in its `Ready` condition. The
 
 | Case | What happens |
 | --- | --- |
+| A `KernelCacheNodeGroup` has a toleration that is not valid, or one with the operator `Gt` or `Lt` | The controller leaves it out, and the rest of the group and the other groups work. An `InvalidTolerations` event on the group names it. |
+| The `nodeSelector` of a `KernelCacheNodeGroup` has a label that is not valid | The group selects no node, and an `InvalidNodeSelector` event on it says why. The other groups work. |
 | The Pod is not owned by a Deployment or a LeaderWorkerSet | It starts without the kernel cache, with the warning `kernel cache skipped: the Pod is not owned by a Deployment or a LeaderWorkerSet`. |
 | A worker of a LeaderWorkerSet whose leader does not use the kernel cache, or was admitted before LocalModelCache supported LeaderWorkerSets | The worker starts without the kernel cache, with a warning. The next start of the group uses it. |
 | A worker of a Ray group of 3 or more nodes | It starts without the kernel cache, with a warning, since Ray gives it other ranks at each start. The leader is cached. |

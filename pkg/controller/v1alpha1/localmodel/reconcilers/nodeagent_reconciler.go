@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -46,15 +45,10 @@ import (
 	"github.com/talt5/localmodelcache/pkg/constants"
 	controllerutils "github.com/talt5/localmodelcache/pkg/controller/v1alpha1/utils"
 	"github.com/talt5/localmodelcache/pkg/localmodelcache"
-	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 // nodeAgentDisabledKey is the label that the node agent's DaemonSet selects to run on no node.
 const nodeAgentDisabledKey = "local.cache.ai/node-agent"
-
-// invalidEntriesInterval is how often the events about invalid entries are recorded again. The API
-// server deletes an event after an hour by default.
-const invalidEntriesInterval = 30 * time.Minute
 
 // NodeAgentReconciler runs the node agent on the nodes of the LocalModelNodeGroups, as
 // KernelCacheNodeReconciler does with its agent and the KernelCacheNodeGroups. It writes the node
@@ -109,7 +103,7 @@ func (r *NodeAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 	}
 	if !valid {
-		return ctrl.Result{RequeueAfter: invalidEntriesInterval}, nil
+		return ctrl.Result{RequeueAfter: controllerutils.InvalidEntriesInterval}, nil
 	}
 	return ctrl.Result{}, nil
 }
@@ -143,17 +137,9 @@ func (r *NodeAgentReconciler) checkTolerations(owner client.Object, tolerations 
 	return len(problems) == 0
 }
 
-// warn tells the owner of invalid entries that the controller leaves them out. All of them go into
-// one event: the recorder counts another one for the same reason as a repetition, and drops its text.
+// warn tells the owner of invalid entries that the controller leaves them out.
 func (r *NodeAgentReconciler) warn(owner client.Object, reason string, problems []string) {
-	if len(problems) == 0 {
-		return
-	}
-	note := "The node agent is placed without what is not valid: " + strings.Join(problems, "; ")
-	r.Log.Info(note, "reason", reason, "name", owner.GetName())
-	if r.Recorder != nil {
-		r.Recorder.Eventf(owner, nil, corev1.EventTypeWarning, reason, "PlaceNodeAgent", "%s", utils.EventNote(note))
-	}
+	controllerutils.WarnInvalidEntries(r.Recorder, r.Log, owner, "node agent", reason, problems)
 }
 
 // validateTerm checks a node selector term as the API server does. The CRD does not.

@@ -19,7 +19,9 @@ package reconcilers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
@@ -200,30 +202,77 @@ func TestKernelCacheNodeReconcilerCreatesNotReadyMatchingNode(t *testing.T) {
 	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKey{Name: node.Name}, &v1alpha1.KernelCacheNode{}))
 }
 
-func TestKernelCacheNodeReconcilerDoesNotUpdateDaemonSetForInvalidNodeGroup(t *testing.T) {
+// One group with entries that the API server refuses must not keep the agent off the other groups.
+func TestKernelCacheNodeReconcilerLeavesOutInvalidEntries(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, appsv1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
-
-	group := &v1alpha1.KernelCacheNodeGroup{ObjectMeta: metav1.ObjectMeta{Name: "invalid"}}
-	daemonSet := &appsv1.DaemonSet{
-		ObjectMeta: metav1.ObjectMeta{Namespace: constants.SystemNamespace, Name: kernelCacheNodeAgentDaemonSetName},
-		Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-			NodeSelector: map[string]string{"role": "worker"},
-		}}},
+	group := func(name string, selector map[string]string, tolerations ...corev1.Toleration) *v1alpha1.KernelCacheNodeGroup {
+		return &v1alpha1.KernelCacheNodeGroup{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.KernelCacheNodeGroupSpec{NodeSelector: selector, Tolerations: tolerations}}
 	}
-	k8sClient := newKernelCacheClient(scheme, true, group, daemonSet)
-	reconciler := &KernelCacheNodeReconciler{Client: k8sClient}
-
-	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(group)})
-	require.EqualError(t, err, `KernelCacheNodeGroup "invalid" requires a non-empty nodeSelector`)
+	gpu := corev1.Toleration{Key: "gpu", Operator: corev1.TolerationOpExists}
+	team := corev1.Toleration{Key: "team", Value: "ml"}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker", Labels: map[string]string{"pool": "good"}}}
+	other := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "other", Labels: map[string]string{"pool": "other"}}}
+	daemonSet := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Namespace: constants.SystemNamespace, Name: kernelCacheNodeAgentDaemonSetName}}
+	k8sClient := newKernelCacheClient(scheme, true, node, other, daemonSet,
+		group("empty", nil, team),
+		group("good", map[string]string{"pool": "good"}, gpu),
+		group("labels", map[string]string{"a b": "x", "pool": "not valid!"}, team),
+		group("slots", map[string]string{"pool": "slots"}, corev1.Toleration{Key: "slots", Operator: corev1.TolerationOpGt, Value: "4"}, gpu, corev1.Toleration{Key: "x", Operator: "In"}),
+	)
+	recorder := &groupRecorder{}
+	reconciler := &KernelCacheNodeReconciler{Client: k8sClient, Recorder: recorder}
+	reconcile := func() ctrl.Result {
+		t.Helper()
+		result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Name: "any"}})
+		require.NoError(t, err)
+		return result
+	}
+	require.Equal(t, 30*time.Minute, reconcile().RequeueAfter, "the events expire after an hour")
 
 	updated := &appsv1.DaemonSet{}
-	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKeyFromObject(daemonSet), updated))
-	require.Equal(t, daemonSet.Spec.Template.Spec.NodeSelector, updated.Spec.Template.Spec.NodeSelector)
-	require.Equal(t, daemonSet.Spec.Template.Spec.Affinity, updated.Spec.Template.Spec.Affinity)
-	require.Equal(t, daemonSet.Spec.Template.Spec.Tolerations, updated.Spec.Template.Spec.Tolerations)
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(daemonSet), updated))
+	pool := func(name string) corev1.NodeSelectorTerm {
+		return corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "pool", Operator: corev1.NodeSelectorOpIn, Values: []string{name}}}}
+	}
+	require.Equal(t, []corev1.NodeSelectorTerm{pool("good"), pool("slots")}, updated.Spec.Template.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms)
+	require.Equal(t, []corev1.Toleration{gpu}, updated.Spec.Template.Spec.Tolerations)
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKey{Name: "worker"}, &v1alpha1.KernelCacheNode{}))
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(t.Context(), client.ObjectKey{Name: "other"}, &v1alpha1.KernelCacheNode{})), "a group without a selector selects no node")
+
+	require.Len(t, recorder.events, 3)
+	for event, parts := range map[string][]string{
+		"empty Warning InvalidNodeSelector":  {"The kernel cache agent is placed without what is not valid: ", "nodeSelector is empty"},
+		"labels Warning InvalidNodeSelector": {`invalid key "a b"`, `invalid value "not valid!" of "pool"`},
+		"slots Warning InvalidTolerations":   {`tolerations[0]: unsupported operator "Gt"`, `tolerations[2]: unsupported operator "In"`},
+	} {
+		for _, part := range parts {
+			require.Contains(t, recorder.events[event], part, event)
+		}
+	}
+
+	for _, name := range []string{"empty", "labels"} {
+		require.NoError(t, k8sClient.Delete(t.Context(), group(name, nil)))
+	}
+	require.Equal(t, 30*time.Minute, reconcile().RequeueAfter, "a toleration is enough")
+	require.NoError(t, k8sClient.Delete(t.Context(), group("slots", nil)))
+	recorder.events = nil
+	require.Zero(t, reconcile())
+	require.Empty(t, recorder.events)
+}
+
+// groupRecorder records the note of each event by its object, type and reason.
+type groupRecorder struct {
+	events map[string]string
+}
+
+func (r *groupRecorder) Eventf(regarding, _ runtime.Object, eventType, reason, _, note string, args ...any) {
+	if r.events == nil {
+		r.events = map[string]string{}
+	}
+	r.events[regarding.(client.Object).GetName()+" "+eventType+" "+reason] = fmt.Sprintf(note, args...)
 }
 
 func TestKernelCacheNodeReconcilerEnqueuesSingleGlobalRequestForNodeEvent(t *testing.T) {
