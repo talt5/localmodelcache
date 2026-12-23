@@ -25,6 +25,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -34,13 +35,15 @@ import (
 	"github.com/talt5/localmodelcache/pkg/kernelcache/nodegroup"
 )
 
-// Status reconciliation and conflict-safe updates.
+// reconcileStatus brings the status of the node up to date. It reports whether the node still pulls a
+// cache.
 func (r *KernelCacheNodeReconciler) reconcileStatus(
 	ctx context.Context,
 	config *kernelcacheconfig.KernelCacheConfig,
 	validateImages bool,
-) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+) (bool, error) {
+	pulling := false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		kernelCacheNode := &v1alpha1.KernelCacheNode{}
 		if err := r.Get(ctx, client.ObjectKey{Name: r.NodeName}, kernelCacheNode); err != nil {
 			return fmt.Errorf("get KernelCacheNode %q: %w", r.NodeName, err)
@@ -57,11 +60,11 @@ func (r *KernelCacheNodeReconciler) reconcileStatus(
 			return fmt.Errorf("read the CPU models of node %q: %w", r.NodeName, err)
 		}
 		kernelCacheNode.Status.CPUModels = cpuModels
-		podsUsing, needsImageValidation, err := r.discoverCaches(ctx, kernelCacheNode, config.DefaultNodeGroup)
+		podsUsing, changed, err := r.discoverCaches(ctx, kernelCacheNode, config.DefaultNodeGroup)
 		if err != nil {
 			return fmt.Errorf("discover KernelCaches for node %q: %w", r.NodeName, err)
 		}
-		if err := r.updateCacheStatuses(ctx, kernelCacheNode, config, validateImages || needsImageValidation); err != nil {
+		if err := r.updateCacheStatuses(ctx, kernelCacheNode, config, validateImages, changed); err != nil {
 			return fmt.Errorf("update KernelCache statuses for node %q: %w", r.NodeName, err)
 		}
 		r.updateCounts(kernelCacheNode, podsUsing)
@@ -72,8 +75,13 @@ func (r *KernelCacheNodeReconciler) reconcileStatus(
 			}
 			r.logStatusChanges(oldStatus, &kernelCacheNode.Status)
 		}
+		pulling = false
+		for _, info := range kernelCacheNode.Status.CacheStatus {
+			pulling = pulling || info.State == v1alpha1.KernelCacheNodePreparationStatePulling
+		}
 		return nil
 	})
+	return pulling, err
 }
 
 func (r *KernelCacheNodeReconciler) logStatusChanges(
@@ -116,10 +124,13 @@ func (r *KernelCacheNodeReconciler) logStatusChanges(
 	}
 }
 
-func (r *KernelCacheNodeReconciler) discoverCaches(ctx context.Context, kernelCacheNode *v1alpha1.KernelCacheNode, defaultNodeGroup string) (int, bool, error) {
+// discoverCaches makes the status list the caches that the node is to have. It returns how many Pods of
+// the node use one, and the keys of the caches that are new in the status or have another image. The node
+// may have the image of these already.
+func (r *KernelCacheNodeReconciler) discoverCaches(ctx context.Context, kernelCacheNode *v1alpha1.KernelCacheNode, defaultNodeGroup string) (int, sets.Set[string], error) {
 	caches := &v1alpha1.KernelCacheList{}
 	if err := r.List(ctx, caches); err != nil {
-		return 0, false, fmt.Errorf("list KernelCaches: %w", err)
+		return 0, nil, fmt.Errorf("list KernelCaches: %w", err)
 	}
 
 	if kernelCacheNode.Status.CacheStatus == nil {
@@ -128,10 +139,10 @@ func (r *KernelCacheNodeReconciler) discoverCaches(ctx context.Context, kernelCa
 
 	activeCaches := make(map[string]struct{}, len(caches.Items))
 	podsUsing := make(map[types.UID]struct{})
-	needsImageValidation := false
+	changed := sets.New[string]()
 	matchingGroupNames, err := r.matchingNodeGroups(ctx, caches.Items, defaultNodeGroup)
 	if err != nil {
-		return 0, false, err
+		return 0, nil, err
 	}
 	for i := range caches.Items {
 		kernelCache := &caches.Items[i]
@@ -156,7 +167,7 @@ func (r *KernelCacheNodeReconciler) discoverCaches(ctx context.Context, kernelCa
 		activeCaches[cacheKey] = struct{}{}
 		cacheInfo, exists := kernelCacheNode.Status.CacheStatus[cacheKey]
 		if !exists {
-			needsImageValidation = true
+			changed.Insert(cacheKey)
 			cacheInfo = v1alpha1.KernelCacheNodeCacheInfo{
 				KernelCacheRef: v1alpha1.NamespacedName{
 					Namespace: kernelCache.Namespace,
@@ -172,7 +183,7 @@ func (r *KernelCacheNodeReconciler) discoverCaches(ctx context.Context, kernelCa
 			Name:      kernelCache.Name,
 		}
 		if cacheInfo.ImageReference != kernelCache.Spec.Artifact.ImageReference || cacheInfo.Footprints != kernelCache.Spec.Artifact.Identity.Footprints {
-			needsImageValidation = true
+			changed.Insert(cacheKey)
 			cacheInfo.ImageReference = kernelCache.Spec.Artifact.ImageReference
 			cacheInfo.Footprints = kernelCache.Spec.Artifact.Identity.Footprints
 			cacheInfo.State = v1alpha1.KernelCacheNodePreparationStatePending
@@ -187,7 +198,7 @@ func (r *KernelCacheNodeReconciler) discoverCaches(ctx context.Context, kernelCa
 			delete(kernelCacheNode.Status.CacheStatus, cacheKey)
 		}
 	}
-	return len(podsUsing), needsImageValidation, nil
+	return len(podsUsing), changed, nil
 }
 
 func (r *KernelCacheNodeReconciler) matchingNodeGroups(

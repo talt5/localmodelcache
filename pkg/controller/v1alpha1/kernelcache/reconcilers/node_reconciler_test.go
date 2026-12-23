@@ -285,6 +285,17 @@ func TestKernelCacheNodeReconcilerEnqueuesSingleGlobalRequestForNodeEvent(t *tes
 	}}, requests)
 }
 
+// Nothing else makes the controller look at a KernelCacheNode that somebody deleted, and its node has no
+// kernel cache without it. The agents update the status all the time.
+func TestKernelCacheNodeReconcilerSeesDeletedNodes(t *testing.T) {
+	node := &v1alpha1.KernelCacheNode{ObjectMeta: metav1.ObjectMeta{Name: "gpu-node-1"}}
+	deleted := kernelCacheNodeDeletedPredicate()
+	require.True(t, deleted.Delete(event.DeleteEvent{Object: node}))
+	require.False(t, deleted.Create(event.CreateEvent{Object: node}))
+	require.False(t, deleted.Update(event.UpdateEvent{ObjectOld: node, ObjectNew: node}))
+	require.False(t, deleted.Generic(event.GenericEvent{Object: node}))
+}
+
 func TestKernelCacheNodeReconcilerConfigMapPredicate(t *testing.T) {
 	reconciler := &KernelCacheNodeReconciler{}
 	predicate := reconciler.localModelConfigMapPredicate()
