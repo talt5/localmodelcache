@@ -269,9 +269,10 @@ func main() {
 	// Setup KernelCacheNode lifecycle controller.
 	setupLog.Info("Setting up v1alpha1 KernelCacheNode controller")
 	if err = (&kernelcachecontroller.KernelCacheNodeReconciler{
-		Client: mgr.GetClient(),
-		Reader: mgr.GetAPIReader(),
-		Log:    ctrl.Log.WithName("v1alpha1Controllers").WithName("KernelCacheNode"),
+		Client:   mgr.GetClient(),
+		Reader:   mgr.GetAPIReader(),
+		Recorder: mgr.GetEventRecorder("localmodelcache-controller"),
+		Log:      ctrl.Log.WithName("v1alpha1Controllers").WithName("KernelCacheNode"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "v1alpha1Controllers", "KernelCacheNode")
 		os.Exit(1)

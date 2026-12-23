@@ -18,6 +18,7 @@ package localmodel
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -28,12 +29,15 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	"github.com/talt5/localmodelcache/pkg/controller/v1alpha1/kernelcache"
 )
 
 var _ = Describe("Node agent", func() {
@@ -217,6 +221,44 @@ var _ = Describe("Node agent", func() {
 			}
 			return affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
 		}, timeout, interval).Should(ContainElements(pool("gpu"), named("b")))
+	})
+
+	It("Should leave out what the API server refuses for the kernel cache agent too", func(ctx SpecContext) {
+		kernelCacheAgent := agent.DeepCopy()
+		kernelCacheAgent.ObjectMeta = metav1.ObjectMeta{Namespace: constants.SystemNamespace, Name: "localmodelcache-kernelcache-agent"}
+		create(ctx, kernelCacheAgent)
+		group := func(name string, selector map[string]string, tolerations ...corev1.Toleration) {
+			GinkgoHelper()
+			create(ctx, &v1alpha1.KernelCacheNodeGroup{ObjectMeta: metav1.ObjectMeta{Name: unique(name)}, Spec: v1alpha1.KernelCacheNodeGroupSpec{NodeSelector: selector, Tolerations: tolerations}})
+		}
+		number := 0
+		for _, key := range []string{"", "a", "a b", "x.io/a", "x.io/", "X_y.io/a"} {
+			for _, value := range []string{"", "b", "b c", "-b", "not valid!", strings.Repeat("b", 64)} {
+				number++
+				group(fmt.Sprintf("selector-%d", number), map[string]string{key: value})
+			}
+		}
+		gpu := corev1.Toleration{Key: "gpu", Operator: corev1.TolerationOpExists}
+		group("tolerations", map[string]string{"pool": "slots"}, corev1.Toleration{Key: "slots", Operator: corev1.TolerationOpGt, Value: "4"}, gpu)
+		group("good", map[string]string{"pool": "good"})
+
+		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: constants.SystemNamespace, Name: constants.LocalModelConfigMapName}}
+		set := func(ctx SpecContext, data string) {
+			GinkgoHelper()
+			Expect(k8sClient.Patch(ctx, configMap, client.RawPatch(types.MergePatchType, []byte(`{"data": {"kernelcache": `+data+`}}`)))).To(Succeed())
+		}
+		DeferCleanup(func(ctx SpecContext) { set(ctx, "null") })
+		set(ctx, `"{\"enabled\": true}"`)
+
+		_, err := (&kernelcache.KernelCacheNodeReconciler{Client: k8sClient}).Reconcile(ctx, ctrl.Request{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(kernelCacheAgent), kernelCacheAgent)).To(Succeed())
+		spec := kernelCacheAgent.Spec.Template.Spec
+		Expect(spec.Tolerations).To(Equal([]corev1.Toleration{gpu}))
+		// Of the selectors, two keys with two values each.
+		selected := spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+		Expect(selected).To(HaveLen(6))
+		Expect(selected).To(ContainElements(pool("good"), pool("slots")))
 	})
 
 	It("Should take the tolerations of the settings, and set again what something else resets", func(ctx SpecContext) {

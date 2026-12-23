@@ -20,13 +20,38 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
+	"time"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 // AgentDisabledValue is the value of the label by which the DaemonSet of a node agent selects its
 // nodes when it should run on none. No node has it.
 const AgentDisabledValue = "disabled"
+
+// InvalidEntriesInterval is how often the events of WarnInvalidEntries are recorded again. The API
+// server deletes an event after an hour by default.
+const InvalidEntriesInterval = 30 * time.Minute
+
+// WarnInvalidEntries tells the owner of entries that the API server would refuse that the agent is
+// placed without them. All of them go into one event: the recorder counts another one for the same
+// reason as a repetition, and drops its text.
+func WarnInvalidEntries(recorder events.EventRecorder, log logr.Logger, owner client.Object, agent, reason string, problems []string) {
+	if len(problems) == 0 {
+		return
+	}
+	note := "The " + agent + " is placed without what is not valid: " + strings.Join(problems, "; ")
+	log.Info(note, "reason", reason, "name", owner.GetName())
+	if recorder != nil {
+		recorder.Eventf(owner, nil, corev1.EventTypeWarning, reason, "PlaceNodeAgent", "%s", utils.EventNote(note))
+	}
+}
 
 // AgentAffinity returns the affinity that runs the DaemonSet of a node agent on the nodes that any
 // of the terms selects. Without terms it runs on no node, by selecting disabledKey, since an empty

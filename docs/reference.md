@@ -72,13 +72,15 @@ Events of a `LocalModelCache` are in the `default` namespace.
 | `Evicted` | Normal | `Removed from node <node> to make room for <models> (LocalModelNodeGroup <group>, policy <policy>)`, or `Removed from node <node> to bring it within the storageLimit <limit> of LocalModelNodeGroup <group> (policy <policy>)`. |
 | `WaitingForSpace` | Warning | `No room on node <node> within the storageLimit <limit> of LocalModelNodeGroup <group>`, followed by the reason. See [A model waits for room](troubleshooting.md#a-model-waits-for-room-waitingforspace). |
 
-The controller records these events while it places the node agent. Those of a `LocalModelNodeGroup` are
-in the `default` namespace.
+The controller records these events while it places the node agent and the kernel cache agent. Those of a
+node group are in the `default` namespace.
 
 | Object | Reason | Type | Message |
 | --- | --- | --- | --- |
 | `LocalModelNodeGroup` | `InvalidNodeAffinity` | Warning | `The node agent is placed without what is not valid:`, followed by each term of the group's `nodeAffinity` that the API server would refuse, and why. |
 | `LocalModelNodeGroup`, or the DaemonSet of the node agent for the chart's `tolerations` | `InvalidTolerations` | Warning | The same for each entry of `tolerations`. The download Jobs run without them too. |
+| `KernelCacheNodeGroup` | `InvalidNodeSelector` | Warning | `The kernel cache agent is placed without what is not valid:`, followed by each label of the group's `nodeSelector` that the API server would refuse, and why. The group selects no node. |
+| `KernelCacheNodeGroup` | `InvalidTolerations` | Warning | The same for each entry of `tolerations`. The prefetch Jobs run without them too. |
 
 The events of the kernel cache:
 

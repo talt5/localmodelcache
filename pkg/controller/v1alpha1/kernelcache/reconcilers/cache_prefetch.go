@@ -39,6 +39,7 @@ import (
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	kernelcachelabels "github.com/talt5/localmodelcache/pkg/kernelcache/labels"
+	"github.com/talt5/localmodelcache/pkg/localmodelcache"
 )
 
 const (
@@ -167,7 +168,7 @@ func (r *KernelCacheReconciler) ensureKernelCacheArtifactPrefetchJob(
 		imageReference:          kernelCache.Spec.Artifact.ImageReference,
 		volumeName:              kernelCachePrefetchVolumeName,
 		mountPath:               kernelCachePrefetchMountPath,
-		tolerations:             nodeGroup.Spec.Tolerations,
+		tolerations:             localmodelcache.ValidTolerations(nodeGroup.Spec.Tolerations),
 		node:                    node,
 		ttlSecondsAfterFinished: kernelCacheJobTTL(config),
 		activeDeadlineSeconds:   ptr.To(kernelCachePrefetchActiveDeadlineSeconds),
@@ -187,8 +188,9 @@ func (r *KernelCacheReconciler) ensureRuntimeImagePrefetchJobs(
 	}
 	needsRequeue := false
 	var result error
+	tolerations := localmodelcache.ValidTolerations(nodeGroup.Spec.Tolerations)
 	for i := range readyNodes.Items {
-		needsRequeueForNode, err := r.ensureRuntimeImagePrefetchJob(ctx, runtimeImage, nodeGroup.Spec.Tolerations, &readyNodes.Items[i], config)
+		needsRequeueForNode, err := r.ensureRuntimeImagePrefetchJob(ctx, runtimeImage, tolerations, &readyNodes.Items[i], config)
 		if needsRequeueForNode {
 			needsRequeue = true
 		}
