@@ -67,7 +67,7 @@ func (r *KernelCacheNodeReconciler) validateNodeImages(ctx context.Context) erro
 	if !config.Enabled {
 		return nil
 	}
-	if err := r.reconcileStatus(ctx, config, true); err != nil {
+	if _, err := r.reconcileStatus(ctx, config, true); err != nil {
 		return fmt.Errorf("reconcile image validation status for node %q: %w", r.NodeName, err)
 	}
 	return nil

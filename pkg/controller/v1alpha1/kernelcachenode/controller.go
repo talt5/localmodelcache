@@ -56,7 +56,10 @@ const (
 	// gpuDriverRetryInterval is how soon to look again on a node whose GPU driver is not loaded
 	// yet, as after a boot.
 	gpuDriverRetryInterval = time.Minute
-	missingImageMessage    = "OCI artifact is not present in Node.status.images"
+	// prefetchCheckInterval is how soon to look again while the node gets a cache. A pull that fails
+	// shows only in the prefetch Pod, which the agent does not watch.
+	prefetchCheckInterval = 15 * time.Second
+	missingImageMessage   = "OCI artifact is not present in Node.status.images"
 	// kubeletDefaultNodeStatusMaxImages is the kubelet's default nodeStatusMaxImages.
 	kubeletDefaultNodeStatusMaxImages = 50
 	// nodeImagesDelay is how long the kubelet may take to list an image that it pulled. It looks at its
@@ -108,7 +111,8 @@ func (r *KernelCacheNodeReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.reconcileStatus(ctx, config, false); err != nil {
+	pulling, err := r.reconcileStatus(ctx, config, false)
+	if err != nil {
 		if !apierrors.IsNotFound(err) {
 			r.recordErrorEvent(kernelCacheNode, "Reconcile", "ReconcileError", err)
 		}
@@ -118,6 +122,9 @@ func (r *KernelCacheNodeReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	interval := time.Duration(*config.ReconcileIntervalSeconds) * time.Second
 	if driverMissing {
 		interval = min(interval, gpuDriverRetryInterval)
+	}
+	if pulling {
+		interval = min(interval, prefetchCheckInterval)
 	}
 	return ctrl.Result{RequeueAfter: interval}, nil
 }

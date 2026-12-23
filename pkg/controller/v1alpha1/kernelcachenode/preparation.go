@@ -289,11 +289,14 @@ func failedPodMessage(pod *corev1.Pod) string {
 	return ""
 }
 
+// isPreparationFailureReason reports whether a container waits for something else than its turn. The
+// kubelet and the container runtimes have many reasons for one that cannot start, and add new ones: with
+// CRI-O, a pull fails with RegistryUnavailable.
 func isPreparationFailureReason(reason string) bool {
 	switch reason {
-	case "ErrImagePull", "ImagePullBackOff", "ErrImageNeverPull", "InvalidImageName", "CreateContainerConfigError", "CreateContainerError", "RunContainerError", "ContainerCannotRun", "CrashLoopBackOff":
-		return true
-	default:
+	case "", "PodInitializing", "ContainerCreating":
 		return false
+	default:
+		return true
 	}
 }

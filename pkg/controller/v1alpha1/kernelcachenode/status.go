@@ -35,13 +35,15 @@ import (
 	"github.com/talt5/localmodelcache/pkg/kernelcache/nodegroup"
 )
 
-// Status reconciliation and conflict-safe updates.
+// reconcileStatus brings the status of the node up to date. It reports whether the node still pulls a
+// cache.
 func (r *KernelCacheNodeReconciler) reconcileStatus(
 	ctx context.Context,
 	config *kernelcacheconfig.KernelCacheConfig,
 	validateImages bool,
-) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+) (bool, error) {
+	pulling := false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		kernelCacheNode := &v1alpha1.KernelCacheNode{}
 		if err := r.Get(ctx, client.ObjectKey{Name: r.NodeName}, kernelCacheNode); err != nil {
 			return fmt.Errorf("get KernelCacheNode %q: %w", r.NodeName, err)
@@ -73,8 +75,13 @@ func (r *KernelCacheNodeReconciler) reconcileStatus(
 			}
 			r.logStatusChanges(oldStatus, &kernelCacheNode.Status)
 		}
+		pulling = false
+		for _, info := range kernelCacheNode.Status.CacheStatus {
+			pulling = pulling || info.State == v1alpha1.KernelCacheNodePreparationStatePulling
+		}
 		return nil
 	})
+	return pulling, err
 }
 
 func (r *KernelCacheNodeReconciler) logStatusChanges(
