@@ -153,7 +153,7 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 		Version:     captureconfig.PlanVersion,
 		TargetImage: updatedConfig.TargetImage,
 		CachePaths:  updatedConfig.CachePaths,
-		RuntimeInfo: runtimeInfoConfig(identityPod, identityContainer, modelURI),
+		RuntimeInfo: runtimeInfoConfig(identityPod, identityContainer, modelURI, cfg.CacheFolders()),
 	}
 	if workload.Group != nil {
 		plan.RuntimeInfo.LeaderRuntimeHash = workload.Group.LeaderRuntimeHash
@@ -171,7 +171,7 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 				return err
 			}
 		}
-		volume, err := ensureCaptureMount(&mutatedPod.Spec, cachePath)
+		volume, err := ensureCaptureMount(&mutatedPod.Spec, cachePath, cfg.CacheFolders())
 		if err != nil {
 			return err
 		}
@@ -348,8 +348,8 @@ func failedCaptures(captures []*v1alpha1.KernelCacheCapture) error {
 	return errors.Join(failures...)
 }
 
-func runtimeInfoConfig(pod *corev1.Pod, container *corev1.Container, modelURI string) captureconfig.RuntimeInfo {
-	runtime := buildRuntimeIdentityFactors(pod, container, modelURI)
+func runtimeInfoConfig(pod *corev1.Pod, container *corev1.Container, modelURI string, caches []kernelcacheutil.CacheFolder) captureconfig.RuntimeInfo {
+	runtime := buildRuntimeIdentityFactors(pod, container, modelURI, caches)
 	return captureconfig.RuntimeInfo{
 		RuntimeImage:    runtime.RuntimeImage,
 		CommandHash:     runtime.CommandHash,
@@ -380,7 +380,7 @@ func defaultCachePaths(podSpec *corev1.PodSpec, container *corev1.Container) ([]
 
 // ensureCaptureMount makes the cache path a writable volume of the runtime container, an emptyDir
 // unless the runtime mounts one there itself, and returns that volume and its folder.
-func ensureCaptureMount(podSpec *corev1.PodSpec, cachePath v1alpha1.KernelCachePath) (captureconfig.Volume, error) {
+func ensureCaptureMount(podSpec *corev1.PodSpec, cachePath v1alpha1.KernelCachePath, caches []kernelcacheutil.CacheFolder) (captureconfig.Volume, error) {
 	if err := validateCachePath(cachePath); err != nil {
 		return captureconfig.Volume{}, err
 	}
@@ -390,7 +390,7 @@ func ensureCaptureMount(podSpec *corev1.PodSpec, cachePath v1alpha1.KernelCacheP
 	}
 	container := &podSpec.Containers[containerIndex]
 	home := homeCacheOf(podSpec, container)
-	kernelcacheutil.PinCacheEnvironment(container, cachePath.OCIPath, cachePath.ContainerPath)
+	kernelcacheutil.PinCacheEnvironment(container, caches, cachePath.OCIPath, cachePath.ContainerPath)
 	for _, existing := range container.VolumeMounts {
 		// A second volume at the same folder, spelled in another way, would hide what the runtime
 		// writes from the capture.

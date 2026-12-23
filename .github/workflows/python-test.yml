@@ -66,10 +66,10 @@ jobs:
           cd python/storage
           .venv/bin/python -m pytest --cov=localmodelcache_storage --junitxml=/tmp/junit_unit_storage.xml ./test
 
-      # The check of each vLLM release, tested without vLLM.
-      - name: Test the release check
+      # The checks of each vLLM and SGLang release, tested without them.
+      - name: Test the release checks
         working-directory: hack/release-check
-        run: python -m unittest check_vllm_hash_test
+        run: python -m unittest check_vllm_hash_test runtime_caches_test
 
       - name: Upload unit test results
         if: always()

@@ -29,13 +29,13 @@ kubectl get localmodelnodegroups -o custom-columns='GROUP:.metadata.name,NODES:.
   node that has no taint from the first sync until the controller starts.
 
 **Kernel caches are captured once more.** The webhook now also points the caches of TileLang, CuTeDSL,
-cuTile, FlashAttention 4 and Humming into the cache path, and places Triton's with `TRITON_CACHE_DIR`
-instead of `TRITON_HOME`. The caches that it moves are part of a cache's identity, so the caches captured
-before the upgrade do not fit: each workload's Pods start once without their cache, and the next Pod on
-each GPU or CPU model captures. Delete the old `KernelCache`s once the new ones are `Ready`. If a workload
-sets `TRITON_CACHE_DIR`, `TILELANG_CACHE_DIR`, `CUTE_DSL_CACHE_DIR`, `CUDA_TILE_CACHE_DIR`,
-`FLASH_ATTENTION_CUTE_DSL_CACHE_DIR` or `HUMMING_CACHE_DIR` through `envFrom`, set it under `env` to keep
-it.
+cuTile, FlashAttention 4, Humming, FlashInfer's DeepGEMM, b12x, QuACK, MiniMax M3's attention and
+SGLang's own kernels into the cache path, and places Triton's with `TRITON_CACHE_DIR` instead of
+`TRITON_HOME`. The caches that it moves are part of a cache's identity, so the caches captured before the
+upgrade do not fit: each workload's Pods start once without their cache, and the next Pod on each GPU or
+CPU model captures. Delete the old `KernelCache`s once the new ones are `Ready`. If a workload sets one of
+the variables in [Settings of the runtime](kernel-cache.md#settings-of-the-runtime) through `envFrom`, set
+it under `env` to keep it.
 
 **vLLM starts faster from its cache.** With `TRITON_HOME`, vLLM 0.35 did not find the Triton kernels of
 its sampler in the cache, and compiled them again at every start, which took five to ten seconds.
@@ -62,6 +62,11 @@ keep the path.
 capture failed with `NoKernels`. If you set `TRITON_CACHE_DIR` and `TILELANG_CACHE_DIR` to work around it, you can remove
 both. Some of these models' kernels are still compiled at every start: see
 [Kernels that no cache can hold](kernel-cache.md#kernels-that-no-cache-can-hold).
+
+**You can add kernel caches in the values.** `kernelcache.runtimeCaches` names the caches of libraries that
+LocalModelCache does not know yet. The defaults are not in the values, so an upgrade with
+`--reuse-values` or with a values file of your own gets the new ones too. See
+[Add a cache](kernel-cache.md#add-a-cache).
 
 **A capture that finds no kernels is tried again.** After one that failed with `NoKernels`, the later
 Pods of the revision did not capture, and the webhook no longer pointed their caches into the cache

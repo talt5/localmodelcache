@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/talt5/localmodelcache/pkg/constants"
+	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
@@ -40,7 +41,7 @@ var errRayGroupWorker = errors.New("Ray gives the workers of a group of 3 or mor
 // this webhook and the platform change it, as identities are. Its workers read it from the leader:
 // with Ray, they compile what the leader's runtime tells them. An error means that the Pod cannot
 // use kernel caches.
-func groupRecord(pod *corev1.Pod, runtime *corev1.Container, resolved *workload.Workload) (*workload.GroupRecord, error) {
+func groupRecord(pod *corev1.Pod, runtime *corev1.Container, resolved *workload.Workload, caches []kernelcacheutil.CacheFolder) (*workload.GroupRecord, error) {
 	group := resolved.Group
 	if group == nil {
 		return nil, nil
@@ -51,7 +52,7 @@ func groupRecord(pod *corev1.Pod, runtime *corev1.Container, resolved *workload.
 		if cacheidentity.ModelURIHash(modelURI) == "" {
 			return nil, fmt.Errorf("the Pod needs a valid %s annotation, which names the model that its caches are kept for", constants.KernelCacheModelURIAnnotationKey)
 		}
-		hash, err := cacheidentity.RuntimeHash(buildRuntimeIdentityFactors(pod, runtime, modelURI))
+		hash, err := cacheidentity.RuntimeHash(buildRuntimeIdentityFactors(pod, runtime, modelURI, caches))
 		if err != nil {
 			return nil, err
 		}

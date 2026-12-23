@@ -93,6 +93,8 @@ localmodelcache:
         subjectRegexp: 'spiffe://localmodelcache/kernelcache-signer'
     # -- The most that the image of a capture may hold, after the files that the capture leaves out, such as model weights. A larger cache fails its capture with `CacheTooLarge`, and the revision does not capture again. `0` means no limit.
     captureSizeLimit: '8Gi'
+    # -- More caches of kernel libraries to keep in the kernel cache, such as `newlib: {folderEnv: NEWLIB_CACHE_DIR}`. The key is a folder of the cache path, `folderEnv` the variable with which the library places its cache, and `env` other variables to set with it. They add to the built-in caches, which each release brings up to date with vLLM and SGLang, and an entry wins over the built-in one with its folder or variable. `enabled: false` turns a built-in one off. After a change, each workload captures once more. `docs/kernel-cache.md` has the details, under Add a cache.
+    runtimeCaches: {}
     abandonedCapturePolicy: 'retain'
     jobTTLSecondsAfterFinished: 600
     reconcileIntervalSeconds: 300

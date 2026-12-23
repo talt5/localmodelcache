@@ -204,6 +204,12 @@ func TestPinCacheEnvironment(t *testing.T) {
 			{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Value: root + "/flashattention"},
 			{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED", Value: "1"},
 			{Name: "HUMMING_CACHE_DIR", Value: root + "/humming"},
+			{Name: "TRTLLM_DG_CACHE_DIR", Value: root + "/trtllm_dg"},
+			{Name: "B12X_COMPILE_CACHE_DIR", Value: root + "/b12x"},
+			{Name: "QUACK_CACHE_DIR", Value: root + "/quack"},
+			{Name: "MINFER_FMHA_CACHE_DIR", Value: root + "/minfer_fmha"},
+			{Name: "MM_SPARSE_ATTN_AOT_CACHE", Value: root + "/minfer_mm_sparse_attn"},
+			{Name: "SGLANG_JIT_CACHE_DIR", Value: root + "/sglang_jit"},
 			{Name: "SGLANG_CACHE_DIR", Value: root + "/sglang"},
 		}
 	}
@@ -280,8 +286,14 @@ func TestPinCacheEnvironment(t *testing.T) {
 				{Name: "TILELANG_CACHE_DIR", Value: "/g"},
 				{Name: "CUTE_DSL_CACHE_DIR", Value: "/h"},
 				{Name: "CUDA_TILE_CACHE_DIR", Value: "/i"},
-				{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Value: "/j"},
-				{Name: "HUMMING_CACHE_DIR", Value: "/k"},
+				{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Value: "/p"},
+				{Name: "HUMMING_CACHE_DIR", Value: "/q"},
+				{Name: "TRTLLM_DG_CACHE_DIR", Value: "/o"},
+				{Name: "B12X_COMPILE_CACHE_DIR", Value: "/j"},
+				{Name: "QUACK_CACHE_DIR", Value: "/k"},
+				{Name: "MINFER_FMHA_CACHE_DIR", Value: "/l"},
+				{Name: "MM_SPARSE_ATTN_AOT_CACHE", Value: "/m"},
+				{Name: "SGLANG_JIT_CACHE_DIR", Value: "/n"},
 				{Name: "SGLANG_CACHE_DIR", Value: "/f"},
 			},
 			ociPath:       defaultOCIPath,
@@ -295,8 +307,14 @@ func TestPinCacheEnvironment(t *testing.T) {
 				{Name: "TILELANG_CACHE_DIR", Value: "/g"},
 				{Name: "CUTE_DSL_CACHE_DIR", Value: "/h"},
 				{Name: "CUDA_TILE_CACHE_DIR", Value: "/i"},
-				{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Value: "/j"},
-				{Name: "HUMMING_CACHE_DIR", Value: "/k"},
+				{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Value: "/p"},
+				{Name: "HUMMING_CACHE_DIR", Value: "/q"},
+				{Name: "TRTLLM_DG_CACHE_DIR", Value: "/o"},
+				{Name: "B12X_COMPILE_CACHE_DIR", Value: "/j"},
+				{Name: "QUACK_CACHE_DIR", Value: "/k"},
+				{Name: "MINFER_FMHA_CACHE_DIR", Value: "/l"},
+				{Name: "MM_SPARSE_ATTN_AOT_CACHE", Value: "/m"},
+				{Name: "SGLANG_JIT_CACHE_DIR", Value: "/n"},
 				{Name: "SGLANG_CACHE_DIR", Value: "/f"},
 			},
 		},
@@ -349,14 +367,23 @@ func TestPinCacheEnvironment(t *testing.T) {
 			want: append([]corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "0"}, {Name: vllmCacheRootEnv, Value: defaultVLLMCachePath}},
 				without(defaults(defaultVLLMCachePath), "SGLANG_CACHE_DIR")...),
 		},
+		{
+			// SGLang stops at a kernel that is not in its cache, so its image has them in the default folder.
+			name:          "leaves SGLang's own kernels alone when it must not compile any",
+			env:           []corev1.EnvVar{{Name: "SGLANG_CRASH_ON_JIT_COMPILE", Value: "1"}},
+			ociPath:       defaultOCIPath,
+			containerPath: defaultVLLMCachePath,
+			want: append([]corev1.EnvVar{{Name: "SGLANG_CRASH_ON_JIT_COMPILE", Value: "1"}, {Name: vllmCacheRootEnv, Value: defaultVLLMCachePath}},
+				without(defaults(defaultVLLMCachePath), "SGLANG_JIT_CACHE_DIR")...),
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			container := &corev1.Container{Env: append([]corev1.EnvVar(nil), test.env...)}
-			PinCacheEnvironment(container, test.ociPath, test.containerPath)
+			PinCacheEnvironment(container, BuiltInCacheFolders(), test.ociPath, test.containerPath)
 			require.Equal(t, test.want, container.Env)
 			// Pods with a cache for each of several GPU models get the variables once.
-			PinCacheEnvironment(container, test.ociPath, test.containerPath)
+			PinCacheEnvironment(container, BuiltInCacheFolders(), test.ociPath, test.containerPath)
 			require.Equal(t, test.want, container.Env)
 		})
 	}
@@ -366,7 +393,7 @@ func TestPinCacheEnvironment(t *testing.T) {
 // changes what a runtime loads.
 func TestPinCacheEnvironmentLeavesTheseAlone(t *testing.T) {
 	container := &corev1.Container{}
-	PinCacheEnvironment(container, defaultOCIPath, defaultVLLMCachePath)
+	PinCacheEnvironment(container, BuiltInCacheFolders(), defaultOCIPath, defaultVLLMCachePath)
 	set := map[string]string{}
 	for _, variable := range container.Env {
 		set[variable.Name] = variable.Value
@@ -387,8 +414,8 @@ func TestPinCacheEnvironmentLeavesTheseAlone(t *testing.T) {
 	names = append(names, vllmCacheRootEnv)
 	for _, cache := range runtimeCacheFolders {
 		names = append(names, cache.Env)
-		if cache.Switch != "" {
-			names = append(names, cache.Switch)
+		for name := range cache.Set {
+			names = append(names, name)
 		}
 	}
 	require.ElementsMatch(t, names, slices.Collect(maps.Keys(set)))
@@ -397,53 +424,61 @@ func TestPinCacheEnvironmentLeavesTheseAlone(t *testing.T) {
 // Each cache has a folder of its own in the cache path, apart from the folders that vLLM makes
 // there, and the capture sees each, as it does not see a hidden one.
 func TestRuntimeCacheFoldersAreApart(t *testing.T) {
-	vllmFolders := []string{"torch_compile_cache", "deep_gemm", "flashinfer_autotune_cache", "modelinfos", "assets", "xla_cache"}
 	seen := map[string]bool{}
 	for _, cache := range runtimeCacheFolders {
 		require.NotEmpty(t, cache.Folder)
 		require.NotContains(t, cache.Folder, "/", cache.Env)
 		require.False(t, strings.HasPrefix(cache.Folder, "."), cache.Env)
-		require.NotContains(t, vllmFolders, cache.Folder, cache.Env)
+		require.NotContains(t, vllmCacheFolders, cache.Folder, cache.Env)
 		require.False(t, seen[cache.Folder], cache.Folder)
 		seen[cache.Folder] = true
 	}
 }
 
 // SGLang reads its switches as true for true, 1, yes, y and on, and as false for false, 0, no, n and
-// off, in any case. The webhook moves SGLang's cache only while the FA3 kernels are surely on.
-func TestRuntimeCacheFoldersFollowSGLangFA3Kernels(t *testing.T) {
-	valueFrom := &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "runtime"}, Key: "fa3"}}
-	for _, test := range []struct {
-		name   string
-		env    []corev1.EnvVar
-		sglang bool
+// off, in any case. The webhook moves SGLang's cache only while the FA3 kernels are surely on, and
+// SGLang's own kernels only while SGLang may surely compile them.
+func TestRuntimeCacheFoldersFollowSGLangSwitches(t *testing.T) {
+	valueFrom := &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "runtime"}, Key: "switch"}}
+	for _, decides := range []struct {
+		name, cache                string
+		whenUnset, whenOn, whenOff bool
 	}{
-		{name: "not set", sglang: true},
-		{name: "true", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "true"}}, sglang: true},
-		{name: "1", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "1"}}, sglang: true},
-		{name: "YES", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "YES"}}, sglang: true},
-		{name: "y", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "y"}}, sglang: true},
-		{name: "On", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "On"}}, sglang: true},
-		{name: "False", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "False"}}},
-		{name: "0", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "0"}}},
-		{name: "no", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "no"}}},
-		{name: "n", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "n"}}},
-		{name: "OFF", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "OFF"}}},
-		// The webhook cannot read it.
-		{name: "from a ConfigMap", env: []corev1.EnvVar{{Name: "SGLANG_USE_SGL_FA3_KERNEL", ValueFrom: valueFrom}}},
-		// Kubernetes uses the last of two variables of one name.
-		{name: "the last value counts", env: []corev1.EnvVar{
-			{Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "0"}, {Name: "SGLANG_USE_SGL_FA3_KERNEL", Value: "1"},
-		}, sglang: true},
+		{name: "SGLANG_USE_SGL_FA3_KERNEL", cache: "SGLANG_CACHE_DIR", whenUnset: true, whenOn: true},
+		{name: "SGLANG_CRASH_ON_JIT_COMPILE", cache: "SGLANG_JIT_CACHE_DIR", whenUnset: true, whenOff: true},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			folders := RuntimeCacheFolders(&corev1.Container{Env: test.env})
-			envs := make([]string, 0, len(folders))
-			for _, cache := range folders {
-				envs = append(envs, cache.Env)
-			}
-			require.Equal(t, test.sglang, slices.Contains(envs, "SGLANG_CACHE_DIR"), envs)
-			require.Contains(t, envs, "CUDA_CACHE_PATH")
-		})
+		value := func(value string) corev1.EnvVar { return corev1.EnvVar{Name: decides.name, Value: value} }
+		for _, test := range []struct {
+			name  string
+			env   []corev1.EnvVar
+			moves bool
+		}{
+			{name: "not set", moves: decides.whenUnset},
+			{name: "true", env: []corev1.EnvVar{value("true")}, moves: decides.whenOn},
+			{name: "1", env: []corev1.EnvVar{value("1")}, moves: decides.whenOn},
+			{name: "YES", env: []corev1.EnvVar{value("YES")}, moves: decides.whenOn},
+			{name: "y", env: []corev1.EnvVar{value("y")}, moves: decides.whenOn},
+			{name: "On", env: []corev1.EnvVar{value("On")}, moves: decides.whenOn},
+			{name: "False", env: []corev1.EnvVar{value("False")}, moves: decides.whenOff},
+			{name: "0", env: []corev1.EnvVar{value("0")}, moves: decides.whenOff},
+			{name: "no", env: []corev1.EnvVar{value("no")}, moves: decides.whenOff},
+			{name: "n", env: []corev1.EnvVar{value("n")}, moves: decides.whenOff},
+			{name: "OFF", env: []corev1.EnvVar{value("OFF")}, moves: decides.whenOff},
+			// The webhook cannot read it.
+			{name: "from a ConfigMap", env: []corev1.EnvVar{{Name: decides.name, ValueFrom: valueFrom}}},
+			{name: "another value", env: []corev1.EnvVar{value("maybe")}},
+			// Kubernetes uses the last of two variables of one name.
+			{name: "the last value counts", env: []corev1.EnvVar{value("0"), value("1")}, moves: decides.whenOn},
+		} {
+			t.Run(decides.name+" "+test.name, func(t *testing.T) {
+				folders := RuntimeCacheFolders(&corev1.Container{Env: test.env}, BuiltInCacheFolders())
+				envs := make([]string, 0, len(folders))
+				for _, cache := range folders {
+					envs = append(envs, cache.Env)
+				}
+				require.Equal(t, test.moves, slices.Contains(envs, decides.cache), envs)
+				require.Contains(t, envs, "CUDA_CACHE_PATH")
+			})
+		}
 	}
 }

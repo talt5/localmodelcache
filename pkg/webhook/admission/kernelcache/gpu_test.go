@@ -35,6 +35,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
@@ -87,7 +88,7 @@ func (c *gpuCluster) cache(t *testing.T, name, model string) v1alpha1.KernelCach
 	identified := c.pod.DeepCopy()
 	identified.Namespace = "team"
 	identified.Labels[constants.KernelCacheWorkloadLabelKey] = "vllm"
-	identity, err := identityForPod(identified, "hf://Qwen/Qwen3-0.6B")
+	identity, err := identityForPod(identified, "hf://Qwen/Qwen3-0.6B", kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 	cache := readyCache(name, identity)
 	cache.Spec.Artifact.GPUModel = model

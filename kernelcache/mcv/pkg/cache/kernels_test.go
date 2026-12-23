@@ -144,7 +144,7 @@ func TestCheckFirstKeyHashOfOtherLibraries(t *testing.T) {
 		"vLLM's model info":        {content: `{"hash":"5d41402a","modelinfo":{}}`},
 		"Humming's command":        {content: `["nvrtc_compile","--input"]`},
 		"a kernel cut off":         {content: `{"hash":"5d41402a"`, fails: true},
-		"a hash of another format": {content: `{"hash":["5d41402a"]}`, fails: true},
+		"a hash of another format": {content: `{"hash":["5d41402a"]}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "k.json")

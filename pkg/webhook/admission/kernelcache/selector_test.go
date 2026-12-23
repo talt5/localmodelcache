@@ -28,6 +28,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	kernelcachetypes "github.com/talt5/localmodelcache/pkg/kernelcache/types"
@@ -41,7 +42,7 @@ func TestSelectKernelCacheWorkloadMatch(t *testing.T) {
 	pod.Annotations = map[string]string{
 		constants.KernelCacheModelURIAnnotationKey: "hf://Qwen/Qwen3-0.6B",
 	}
-	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 
 	workloadCache := readyCache("workload", requested)
@@ -136,7 +137,7 @@ func TestSelectKernelCacheUsesReadyNode(t *testing.T) {
 	pod.Annotations = map[string]string{
 		constants.KernelCacheModelURIAnnotationKey: "hf://Qwen/Qwen3-0.6B",
 	}
-	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 	cache := readyCache("matching", requested)
 	readyNode := kernelCacheNode("node-a", cache, v1alpha1.KernelCacheNodePreparationStateReady)
@@ -157,7 +158,7 @@ func TestSelectKernelCacheRequiresSuccessfulArtifactVerification(t *testing.T) {
 	pod.Annotations = map[string]string{
 		constants.KernelCacheModelURIAnnotationKey: "hf://Qwen/Qwen3-0.6B",
 	}
-	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 	cache := readyCache("verified", requested)
 	node := kernelCacheNode("node-a", cache, v1alpha1.KernelCacheNodePreparationStateReady)
@@ -222,7 +223,7 @@ func TestSelectKernelCacheRequiresExactCompatibility(t *testing.T) {
 				constants.KernelCacheModelURIAnnotationKey: "hf://Qwen/Qwen3-0.6B",
 			}
 			pod.Spec.Containers[0].Command = []string{"vllm", "--dtype", "bfloat16", "--max-model-len", "4096", "--tensor-parallel-size", "2"}
-			requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+			requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 			require.NoError(t, err)
 
 			candidateFactors := requestedFactors(requested)
@@ -247,7 +248,7 @@ func TestSelectKernelCacheUsesCompatibilityMatchAcrossWorkloads(t *testing.T) {
 	pod.Annotations = map[string]string{
 		constants.KernelCacheModelURIAnnotationKey: "hf://Qwen/Qwen3-0.6B",
 	}
-	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 	candidateFactors := requestedFactors(requested)
 	candidateFactors.WorkloadName = "other"
@@ -271,7 +272,7 @@ func TestSelectKernelCacheIgnoresUnreadyNode(t *testing.T) {
 	pod.Annotations = map[string]string{
 		constants.KernelCacheModelURIAnnotationKey: "hf://Qwen/Qwen3-0.6B",
 	}
-	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 	cache := readyCache("preparing", requested)
 	node := kernelCacheNode("node-a", cache, v1alpha1.KernelCacheNodePreparationStatePending)
@@ -290,7 +291,7 @@ func TestSelectKernelCacheUsesCompatibilityForVersionTag(t *testing.T) {
 	pod.Annotations = map[string]string{
 		constants.KernelCacheModelURIAnnotationKey: "hf://Qwen/Qwen3-0.6B",
 	}
-	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 	cache := readyCache("matching", requested)
 	node := kernelCacheNode("node-a", cache, v1alpha1.KernelCacheNodePreparationStateReady)
@@ -309,7 +310,7 @@ func TestIdentityForPodIncludesWorkloadName(t *testing.T) {
 	firstPod.Annotations = map[string]string{
 		constants.KernelCacheModelURIAnnotationKey: "hf://Qwen/Qwen3-0.6B",
 	}
-	firstIdentity, err := identityForPod(firstPod, firstPod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	firstIdentity, err := identityForPod(firstPod, firstPod.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 
 	secondPod := firstPod.DeepCopy()
@@ -319,7 +320,7 @@ func TestIdentityForPodIncludesWorkloadName(t *testing.T) {
 		Name:  "proxy",
 		Image: "registry.example/proxy:latest",
 	})
-	secondIdentity, err := identityForPod(secondPod, secondPod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	secondIdentity, err := identityForPod(secondPod, secondPod.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 
 	require.Equal(t, workload.KindDeployment, firstIdentity.Factors[cacheidentity.WorkloadKindFactor])
@@ -331,7 +332,7 @@ func TestIdentityForPodIncludesWorkloadName(t *testing.T) {
 func TestIdentityForPodRequiresContainerAnnotationForSeveralContainers(t *testing.T) {
 	pod := selectionPod("registry.example/vllm:v0.10")
 	pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "proxy", Image: "registry.example/proxy:latest"})
-	_, err := identityForPod(pod, "hf://Qwen/Qwen3-0.6B")
+	_, err := identityForPod(pod, "hf://Qwen/Qwen3-0.6B", kernelcacheutil.BuiltInCacheFolders())
 	require.ErrorContains(t, err, constants.KernelCacheContainerAnnotationKey)
 }
 
@@ -356,7 +357,7 @@ func TestCacheMountProblemResolvesOptionalContainerPath(t *testing.T) {
 func TestSelectKernelCacheReportsCacheThatCannotBeMounted(t *testing.T) {
 	pod := selectionPod("registry.example/vllm@sha256:" + strings.Repeat("b", 64))
 	pod.Annotations = map[string]string{constants.KernelCacheModelURIAnnotationKey: "hf://Qwen/Qwen3-0.6B"}
-	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	requested, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 	cache := readyCache("workload", requested)
 	pod.Spec.Volumes = []corev1.Volume{{Name: "cache", VolumeSource: corev1.VolumeSource{

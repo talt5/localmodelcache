@@ -226,6 +226,12 @@ func runtimeCacheEnv(root string) []corev1.EnvVar {
 		{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_DIR", Value: root + "/flashattention"},
 		{Name: "FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED", Value: "1"},
 		{Name: "HUMMING_CACHE_DIR", Value: root + "/humming"},
+		{Name: "TRTLLM_DG_CACHE_DIR", Value: root + "/trtllm_dg"},
+		{Name: "B12X_COMPILE_CACHE_DIR", Value: root + "/b12x"},
+		{Name: "QUACK_CACHE_DIR", Value: root + "/quack"},
+		{Name: "MINFER_FMHA_CACHE_DIR", Value: root + "/minfer_fmha"},
+		{Name: "MM_SPARSE_ATTN_AOT_CACHE", Value: root + "/minfer_mm_sparse_attn"},
+		{Name: "SGLANG_JIT_CACHE_DIR", Value: root + "/sglang_jit"},
 		{Name: "SGLANG_CACHE_DIR", Value: root + "/sglang"},
 	}
 }

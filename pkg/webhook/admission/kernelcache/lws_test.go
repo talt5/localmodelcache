@@ -40,6 +40,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
@@ -180,7 +181,7 @@ func identityOf(t *testing.T, admitted, patched *corev1.Pod) v1alpha1.KernelCach
 	identified.Namespace = "team"
 	identified.Labels[constants.KernelCacheWorkloadLabelKey] = patched.Labels[constants.KernelCacheWorkloadLabelKey]
 	identified.Annotations[constants.KernelCacheGroupAnnotationKey] = patched.Annotations[constants.KernelCacheGroupAnnotationKey]
-	identity, err := identityForPod(identified, lwsModel)
+	identity, err := identityForPod(identified, lwsModel, kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 	return identity
 }
@@ -200,7 +201,7 @@ func leaderRuntimeHash(t *testing.T, leader *corev1.Pod) string {
 	t.Helper()
 	admitted := leader.DeepCopy()
 	admitted.Namespace = "team"
-	hash, err := cacheidentity.RuntimeHash(buildRuntimeIdentityFactors(admitted, &admitted.Spec.Containers[0], lwsModel))
+	hash, err := cacheidentity.RuntimeHash(buildRuntimeIdentityFactors(admitted, &admitted.Spec.Containers[0], lwsModel, kernelcacheutil.BuiltInCacheFolders()))
 	require.NoError(t, err)
 	require.NotEmpty(t, hash)
 	return hash
@@ -415,7 +416,7 @@ func TestDeploymentPodsHaveNoGroup(t *testing.T) {
 	require.Equal(t, constants.KernelCacheTargetImage("registry.example:5000", "team", "vllm", "669889f77f"), capturePlan(t, pod).TargetImage)
 	require.Empty(t, capturePlan(t, pod).RuntimeInfo.LeaderRuntimeHash)
 	pod.Namespace = "team"
-	identity, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey])
+	identity, err := identityForPod(pod, pod.Annotations[constants.KernelCacheModelURIAnnotationKey], kernelcacheutil.BuiltInCacheFolders())
 	require.NoError(t, err)
 	for factor := range identity.Factors {
 		require.False(t, strings.HasPrefix(factor, "group."), factor)

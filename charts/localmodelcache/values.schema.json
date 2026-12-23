@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "localmodelcache": {
+      "type": "object",
+      "properties": {
+        "kernelcache": {
+          "type": "object",
+          "properties": {
+            "runtimeCaches": {
+              "description": "More caches of kernel libraries, by their folder of the cache path. pkg/kernelcache/runtimecaches.go checks the same, and localmodelcache.runtimeCaches in templates/_helpers.tpl what a schema cannot say.",
+              "type": ["object", "null"],
+              "propertyNames": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+                "not": { "$ref": "#/definitions/takenFolder" }
+              },
+              "additionalProperties": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": { "type": "boolean" },
+                  "folderEnv": { "$ref": "#/definitions/variable" },
+                  "env": {
+                    "type": "object",
+                    "propertyNames": { "$ref": "#/definitions/variable" },
+                    "additionalProperties": { "type": "string" }
+                  }
+                },
+                "anyOf": [{ "required": ["folderEnv"] }, { "required": ["enabled"] }]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "variable": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "not": {
+        "enum": [
+          "VLLM_CACHE_ROOT",
+          "FLASHINFER_CUBIN_DIR",
+          "HOME",
+          "XDG_CACHE_HOME",
+          "HF_HOME",
+          "HF_HUB_CACHE",
+          "HUGGINGFACE_HUB_CACHE",
+          "TMPDIR"
+        ]
+      }
+    },
+    "takenFolder": {
+      "anyOf": [
+        {
+          "enum": [
+            "torch_compile_cache",
+            "deep_gemm",
+            "flashinfer_autotune_cache",
+            "modelinfos",
+            "assets",
+            "xla_cache",
+            "startup_plan",
+            "rocm_segmented_attention",
+            "huggingface",
+            "paged_experts",
+            "model_streamer",
+            "ple"
+          ]
+        },
+        { "pattern": "^(models|datasets|spaces)--" },
+        { "pattern": "\\.tmp([.-]|$)" }
+      ]
+    }
+  }
+}

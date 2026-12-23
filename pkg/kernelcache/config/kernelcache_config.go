@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	"github.com/talt5/localmodelcache/pkg/kernelcache"
 	kernelcachetypes "github.com/talt5/localmodelcache/pkg/kernelcache/types"
 )
 
@@ -88,6 +90,9 @@ type KernelCacheConfig struct {
 	// capture leaves out, such as model weights. A larger cache fails its capture with
 	// CacheTooLarge, and the revision does not capture again. 0 means no limit.
 	CaptureSizeLimit *resource.Quantity `json:"captureSizeLimit,omitempty"`
+	// RuntimeCaches are the caches of kernel libraries to keep besides the built-in ones, by their
+	// folder of the cache path. See kernelcache.ResolveCacheFolders.
+	RuntimeCaches map[string]*kernelcache.RuntimeCache `json:"runtimeCaches,omitempty"`
 	// Registry configures the OCI registry used by capture and prefetch operations.
 	Registry KernelCacheRegistryConfig `json:"registry,omitempty"`
 	// ArtifactSecurity controls signing of completed capture artifacts.
@@ -239,6 +244,19 @@ func (c *KernelCacheConfig) CaptureSizeLimitBytes() int64 {
 	return c.CaptureSizeLimit.Value()
 }
 
+// CacheFolders returns the caches that the webhook points into the cache path of a runtime: the
+// built-in ones and those of RuntimeCaches that can work.
+func (c *KernelCacheConfig) CacheFolders() []kernelcache.CacheFolder {
+	folders, _ := kernelcache.ResolveCacheFolders(c.RuntimeCaches)
+	return folders
+}
+
+// RuntimeCacheProblems says which RuntimeCaches cannot work, and why. They have no effect.
+func (c *KernelCacheConfig) RuntimeCacheProblems() []string {
+	_, problems := kernelcache.ResolveCacheFolders(c.RuntimeCaches)
+	return problems
+}
+
 // DeepCopy returns an independent configuration for one Pod admission.
 func (c *KernelCacheConfig) DeepCopy() *KernelCacheConfig {
 	out := *c
@@ -247,6 +265,7 @@ func (c *KernelCacheConfig) DeepCopy() *KernelCacheConfig {
 		out.CaptureSizeLimit = &value
 	}
 	out.CachePaths = append([]v1alpha1.KernelCachePath(nil), c.CachePaths...)
+	out.RuntimeCaches = maps.Clone(c.RuntimeCaches)
 	if c.JobTTLSecondsAfterFinished != nil {
 		value := *c.JobTTLSecondsAfterFinished
 		out.JobTTLSecondsAfterFinished = &value

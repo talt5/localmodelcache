@@ -29,6 +29,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
@@ -253,7 +254,7 @@ func TestCacheRootInAClaimAtHomeIsRefused(t *testing.T) {
 	pod := homeTestPod("/home/app", withVolume(claim, corev1.VolumeMount{Name: "home", MountPath: "/home/app"}))
 	pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: "VLLM_CACHE_ROOT", Value: root})
 	cachePath := v1alpha1.KernelCachePath{ContainerName: "vllm", ContainerPath: root, OCIPath: "io.vllm.cache"}
-	_, err := ensureCaptureMount(&pod.Spec, cachePath)
+	_, err := ensureCaptureMount(&pod.Spec, cachePath, kernelcacheutil.BuiltInCacheFolders())
 	require.ErrorContains(t, err, `overlaps mount "/home/app"`)
 	_, err = ensureKernelCacheTargetMount(&pod.Spec, &pod.Spec.Containers[0], cachePath)
 	require.ErrorContains(t, err, `overlaps mount "/home/app"`)
@@ -317,7 +318,7 @@ func TestCacheIsMountedInAHomeThatCanHoldIt(t *testing.T) {
 
 			// A capture for a third model takes what is there.
 			before := pod.DeepCopy()
-			volume, err := ensureCaptureMount(&pod.Spec, v1alpha1.KernelCachePath{ContainerName: "vllm", ContainerPath: test.want, OCIPath: "io.vllm.cache"})
+			volume, err := ensureCaptureMount(&pod.Spec, v1alpha1.KernelCachePath{ContainerName: "vllm", ContainerPath: test.want, OCIPath: "io.vllm.cache"}, kernelcacheutil.BuiltInCacheFolders())
 			require.NoError(t, err)
 			require.Equal(t, "kernel-cache-runtime-0", volume.Name)
 			require.Equal(t, before, pod)
