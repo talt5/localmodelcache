@@ -71,7 +71,7 @@ shows up as a slow start. `kernelcache.runtimeCaches` adds it on a cluster until
    runner. It needs Docker, the NVIDIA Container Toolkit (`docker run --gpus all` must work),
    room on disk for the runtime images, which are tens of GB, and a driver that supports the CUDA
    version of the images. vLLM 0.35.0 is built with CUDA 13.2, so the driver must support
-   CUDA 13.2 or later (`nvidia-smi` shows it as "CUDA Version"). SGLang 1.0.0 needs CUDA 13.0. The workflow
+   CUDA 13.2 or later (`nvidia-smi` shows it as "CUDA Version"). SGLang 1.0.1 needs CUDA 13.4. The workflow
    checks this first and stops with a clear message if the driver is too old.
 2. Set the repository variable `GPU_RUNNER_LABEL` to the runner's label
    (Settings > Secrets and variables > Actions > Variables). Until it is set, the GPU job is
