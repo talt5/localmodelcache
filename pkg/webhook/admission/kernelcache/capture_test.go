@@ -571,6 +571,8 @@ func TestCaptureFinished(t *testing.T) {
 		{name: "no kernels", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "NoKernels", generated: true},
 		// Kubernetes would refuse the capture container of every Pod of the revision.
 		{name: "capture refused", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "CaptureRefused", generated: true, wantFinished: true},
+		// The capture of the next Pod would have it evicted as well.
+		{name: "producer evicted", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "ProducerEvicted", generated: true, wantFinished: true},
 		{name: "producer gone with ready condition", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "ProducerGone", conditionStatus: metav1.ConditionTrue, generated: true, wantFinished: true},
 		{name: "producer gone with unknown condition", phase: v1alpha1.KernelCacheCapturePhaseFailed, reason: "ProducerGone", conditionStatus: metav1.ConditionUnknown, generated: true, wantFinished: true},
 	} {

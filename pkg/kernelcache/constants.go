@@ -32,7 +32,12 @@ const (
 	// KernelCacheCaptureReasonRefused marks a capture whose capture container Kubernetes refused,
 	// such as by a policy against ephemeral containers. It would refuse the capture container of
 	// every Pod of the revision alike.
-	KernelCacheCaptureReasonRefused  = "CaptureRefused"
+	KernelCacheCaptureReasonRefused = "CaptureRefused"
+	// KernelCacheCaptureReasonProducerEvicted marks a capture whose Pod the kubelet evicted while it
+	// ran. It needs disk space for copies of the cache, which count in the Pod's ephemeral storage,
+	// so the next Pod that serves could be evicted for it as well.
+	KernelCacheCaptureReasonProducerEvicted = "ProducerEvicted"
+
 	RegistryInsecureEnv              = "MCV_REGISTRY_INSECURE"
 	RuntimeResultSourcePodNameKey    = "sourcePodName"
 	RuntimeResultSourcePodUIDKey     = "sourcePodUID"

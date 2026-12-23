@@ -16,7 +16,11 @@ limitations under the License.
 
 package utils
 
-import "strings"
+import (
+	"crypto/sha256"
+	"fmt"
+	"strings"
+)
 
 // MaxEventNote is the longest note of an event, in bytes, that the API server takes.
 const MaxEventNote = 1024
@@ -28,4 +32,13 @@ func EventNote(note string) string {
 		return note
 	}
 	return strings.ToValidUTF8(note[:MaxEventNote-len("...")], "") + "..."
+}
+
+// EventAction returns the action of an event whose note can differ from that of another event with
+// the same objects and reason. The recorder counts events that agree on these and the action as one
+// series, for about six minutes, and keeps the first note: the next problem would show up under the
+// text of the last one. A hash of the note in the action keeps them apart.
+func EventAction(action, note string) string {
+	sum := sha256.Sum256([]byte(note))
+	return fmt.Sprintf("%s-%x", action, sum[:4])
 }

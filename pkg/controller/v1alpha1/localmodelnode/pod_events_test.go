@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	lmcutils "github.com/talt5/localmodelcache/pkg/utils"
 )
 
 // recordedEvent is an event that eventCapture received.
@@ -161,7 +162,7 @@ func TestWarnWaitingPods(t *testing.T) {
 	for _, event := range events {
 		require.Equal(t, corev1.EventTypeWarning, event.eventType)
 		require.Equal(t, ModelDownloadErrorReason, event.reason)
-		require.Equal(t, "Download", event.action)
+		require.Equal(t, lmcutils.EventAction("Download", event.note), event.action, "the recorder would show the next cause under this note")
 		require.Same(t, failedJob, event.related, "the failed Job is the related object")
 		require.Equal(t, "Waits for the models qwen3, team/qwen3 (hf://Qwen/Qwen3-8B), whose download to node worker-1 failed: "+
 			"its Job qwen3-worker-1-abcde failed.", event.note)

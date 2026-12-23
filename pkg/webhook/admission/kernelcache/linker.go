@@ -46,13 +46,40 @@ const (
 	// its CPU model, and links the one cache that was made for it. Each cache path is five
 	// arguments: the cache's GPU model and CPU model, its namespace and name, the folder in its
 	// image and the folder that the runtime reads. The script reports a gpumodel.Decision, and
-	// finds the models as gpumodel.Detect and cpumodel.Detect do. It never fails over a cache that
-	// does not fit: the Pod starts without it. It forks no process for each line of cpuinfo, which
-	// has thousands on a large node.
+	// finds the models as gpumodel.Detect and cpumodel.Detect do. It forks no process for each line
+	// of cpuinfo, which has thousands on a large node.
+	//
+	// It never fails, since the Pod would not start: a cache that does not fit is left out, one that
+	// cannot be linked, such as on a full disk, is taken away again, since the runtime may trust an
+	// index that names files which are missing, and the trap on EXIT turns every other error into a
+	// decision that says so.
 	//
 	// No word may follow itself, not even "fi" on two lines: dupword, which make precommit runs with
 	// --fix, deletes one of them.
 	kernelCacheLinkerScript = `set -euf
+model=""
+cpu=""
+loaded=""
+finished=""
+report() {
+    decision="{\"gpuModel\":\"$model\",\"cpuModel\":\"$cpu\",\"identified\":$1,\"kernelCache\":\"$loaded\",\"message\":\"$2\"}"
+    echo "kernel-cache-linker: $decision"
+    for file in "${KERNEL_CACHE_DECISION_FILE:-}" "${KERNEL_CACHE_TERMINATION_LOG:-/dev/termination-log}"; do
+        [ -z "$file" ] || echo "$decision" >"$file" || true
+    done
+}
+empty() { find "$1" -mindepth 1 -delete 2>/dev/null || true; }
+stop() {
+    [ -z "$finished" ] || exit 0
+    set +e
+    [ -z "$loaded" ] || empty "$target"
+    model=""
+    cpu=""
+    loaded=""
+    report false "the linker failed; its log says why"
+    exit 0
+}
+trap stop EXIT
 root="${KERNEL_CACHE_DRIVER_ROOT:-/proc/driver/nvidia}"
 cpuinfo="${KERNEL_CACHE_CPUINFO:-/proc/cpuinfo}"
 words() { echo $1; }
@@ -60,7 +87,20 @@ squeeze() {
     set -- $1
     squeezed="$*"
 }
-model=""
+# link gives the runtime the files of one cache folder.
+link() {
+    mkdir -p "$target" &&
+        # -f: after a node reboot the links of the first run are still there.
+        cp -srf "$source"/. "$target"/ &&
+        # Runtimes open their lock and log files for writing, which a link into the read-only
+        # image volume refuses (EROFS). They create them again on demand.
+        find "$target" -type l \( -name '*.lock' -o -name '*.log' \) -exec rm -f {} + &&
+        # Runtimes also rewrite some small files in place, such as vLLM's index of its compiled
+        # graphs, and databases of any size, such as cuTile's. They get copies of those; the other
+        # large files stay linked.
+        (cd "$source" && find . -type f ! -name '*.lock' ! -name '*.log' \( -size ` + kernelCacheLinkerCopyLimit + ` -o -name '*.db*' \) \
+            -exec cp --remove-destination --parents -t "$target" {} +)
+}
 problem=""
 gpus=0
 for id in $(ls "$root/gpus" 2>/dev/null); do
@@ -96,7 +136,6 @@ elif [ "$gpus" -gt 0 ]; then
     done
     [ "$sliced" -lt "$gpus" ] || problem="the Pod got a MIG slice, and its resources do not name the profile"
 fi
-cpu=""
 if [ "$gpus" -eq 0 ] && [ -z "$problem" ]; then
     # The model name of each processor, or on arm64, whose kernel names none, its implementer
     # and part. Compiled CPU kernels use the instructions of the CPU that compiled them.
@@ -145,7 +184,6 @@ echo "kernel-cache-linker: GPU model: ${model:-none}"
 [ -z "$problem" ] || echo "kernel-cache-linker: $problem"
 here="${model:-the CPU $cpu}"
 
-loaded=""
 offered=""
 missing=""
 while [ "$#" -gt 0 ]; do
@@ -177,17 +215,11 @@ while [ "$#" -gt 0 ]; do
         missing="the image of kernel cache $cache has no $source"
         continue
     fi
-    mkdir -p "$target"
-    # -f: after a node reboot the links of the first run are still there.
-    cp -srf "$source"/. "$target"/
-    # Runtimes open their lock and log files for writing, which a link into the read-only
-    # image volume refuses (EROFS). They create them again on demand.
-    find "$target" -type l \( -name '*.lock' -o -name '*.log' \) -exec rm -f {} +
-    # Runtimes also rewrite some small files in place, such as vLLM's index of its compiled
-    # graphs, and databases of any size, such as cuTile's. They get copies of those; the other
-    # large files stay linked.
-    (cd "$source" && find . -type f ! -name '*.lock' ! -name '*.log' \( -size ` + kernelCacheLinkerCopyLimit + ` -o -name '*.db*' \) \
-        -exec cp --remove-destination --parents -t "$target" {} +)
+    if ! link; then
+        empty "$target"
+        missing="the linker could not link kernel cache $cache, such as on a full disk; its log says why"
+        continue
+    fi
     # The runtime can run as another user than the linker: it must still add and rewrite
     # files. Files that the runtime wrote before a node reboot are not the linker's to change.
     find "$target" \( -type d -o -type f \) -exec chmod a+rwX {} + 2>/dev/null || true
@@ -205,11 +237,8 @@ elif [ -z "$loaded" ] && [ -n "$offered" ]; then
 fi
 identified=true
 [ -z "$problem" ] || identified=false
-decision="{\"gpuModel\":\"$model\",\"cpuModel\":\"$cpu\",\"identified\":$identified,\"kernelCache\":\"$loaded\",\"message\":\"$message\"}"
-echo "kernel-cache-linker: $decision"
-for file in "${KERNEL_CACHE_DECISION_FILE:-}" "${KERNEL_CACHE_TERMINATION_LOG:-/dev/termination-log}"; do
-    [ -z "$file" ] || echo "$decision" >"$file" || true
-done`
+report "$identified" "$message"
+finished=true`
 )
 
 // newLinker returns the init container that loads the cache of the node's GPU model. The args of

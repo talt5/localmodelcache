@@ -18,6 +18,7 @@ package reconcilers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -33,6 +34,8 @@ import (
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/nodegroup"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/registry"
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 // KernelCacheReconciler prepares KernelCache artifacts on the selected nodes
@@ -43,6 +46,9 @@ type KernelCacheReconciler struct {
 	Log                        logr.Logger
 	Recorder                   events.EventRecorder
 	prefetchAuthorizationMutex sync.Mutex
+	// ImageProbe, when set, finds caches whose image is gone from the registry. It reuses its
+	// answers between the many times that a KernelCache is reconciled.
+	ImageProbe *registry.Probe
 }
 
 const (
@@ -63,6 +69,7 @@ const (
 	reasonPreparing               = "Preparing"
 	reasonCacheReady              = "CacheReady"
 	reasonPreparationFailed       = "PreparationFailed"
+	reasonImageNotFound           = "ImageNotFound"
 	// verificationRetryDelay is how soon a cache is checked again when the check could not be made,
 	// usually because the registry is down. The rate limiter would back off to about 16 minutes,
 	// and the cache would stay unusable that long after the registry is back.
@@ -70,6 +77,11 @@ const (
 	// failedVerificationRetryDelay is how soon a cache is checked again whose signature is missing
 	// or not trusted: somebody may have signed it since, or changed the trust bundle.
 	failedVerificationRetryDelay = 10 * time.Minute
+	// imageCheckInterval is how often the registry is asked whether it still has the image of a
+	// cache. Nothing tells the controller when somebody deletes it there.
+	imageCheckInterval = time.Hour
+	// ImageProbeTTL is how long the answer is reused.
+	ImageProbeTTL = 10 * time.Minute
 )
 
 // storageErrorRetry brings back a KernelCache with the reason StorageError. Most of its causes are
@@ -183,7 +195,8 @@ func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if runtimeErr != nil {
 		r.Log.Error(runtimeErr, "Unable to prefetch runtime image", "kernelCache", client.ObjectKeyFromObject(kernelCache))
 		if r.Recorder != nil {
-			r.Recorder.Eventf(kernelCache, nil, corev1.EventTypeWarning, "RuntimeImagePrefetchFailed", "PrefetchRuntimeImage", "%v", runtimeErr)
+			note := utils.EventNote(runtimeErr.Error())
+			r.Recorder.Eventf(kernelCache, nil, corev1.EventTypeWarning, "RuntimeImagePrefetchFailed", utils.EventAction("PrefetchRuntimeImage", note), "%s", note)
 		}
 	}
 
@@ -191,6 +204,7 @@ func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err != nil {
 		return storageErrorRetry, r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, len(readyNodes.Items), reasonStorageError, err.Error(), mountType)
 	}
+	checkImageAfter := r.checkImage(ctx, kernelCache, config, &aggregate)
 	if err := r.updateStatusWithCounts(ctx, kernelCache, aggregate.State, aggregate.NodeCount, aggregate.NodesReady, aggregate.NodesPreparing, aggregate.NodesError, aggregate.Reason, aggregate.Message, mountType); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -200,7 +214,30 @@ func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if artifactNeedsRequeue || runtimeNeedsRequeue {
 		return ctrl.Result{RequeueAfter: prefetchJobRequeueDelay}, nil
 	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: checkImageAfter}, nil
+}
+
+// checkImage reports a cache whose image is gone from the registry as failed, whatever its nodes
+// still have: the webhook leaves it out, since a Pod can land on a node without the image. It returns
+// when to check again.
+func (r *KernelCacheReconciler) checkImage(ctx context.Context, kernelCache *v1alpha1.KernelCache, config *kernelcacheconfig.KernelCacheConfig, aggregate *kernelCacheAggregate) time.Duration {
+	if r.ImageProbe == nil {
+		return 0
+	}
+	reader := r.Reader
+	if reader == nil {
+		reader = r.Client
+	}
+	image := kernelCache.Spec.Artifact.ImageReference
+	err := r.ImageProbe.Check(ctx, reader, kernelCache.Namespace, config.Registry, image)
+	if !errors.Is(err, registry.ErrImageNotFound) {
+		// A registry that does not answer says nothing about the image.
+		return imageCheckInterval
+	}
+	aggregate.State = v1alpha1.KernelCacheStateError
+	aggregate.Reason = reasonImageNotFound
+	aggregate.Message = err.Error() + "; Pods start without this cache. Delete the KernelCache, and the next Pod captures again"
+	return ImageProbeTTL
 }
 
 func kernelCacheNodeGroupName(kernelCache *v1alpha1.KernelCache, defaultNodeGroup string) string {

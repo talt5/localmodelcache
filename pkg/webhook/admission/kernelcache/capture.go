@@ -40,17 +40,19 @@ import (
 	cacheidentity "github.com/talt5/localmodelcache/pkg/kernelcache/identity"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/podconfig"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registryauth"
+	workloads "github.com/talt5/localmodelcache/pkg/kernelcache/workload"
 )
 
 // prepareCapture readies a Pod that can land on a GPU or CPU model which has no kernel cache yet. Its
 // cache path becomes a volume that a capture container can read, and the linker carries the
 // capture plan. The controller adds the capture container once the runtime is ready, so the Pod
-// gets no container that could hold up its start. mounted are what the caches that the Pod
-// already has are for. On a node whose cache the linker loads, nothing is captured. admitted is
+// gets no container that could hold up its start. cached are what the caches are for that the Pod
+// has, or that fit it and that it goes without for now, such as one that no node has yet: they are
+// not captured again. On a node whose cache the linker loads, nothing is captured. admitted is
 // the Pod as it was admitted, before this webhook changed it, which the capture's identity comes
 // from: the environment that the webhook adds for the caches it mounts must not count, since the
 // Pods that look for the cache do not have it yet. nil means pod.
-func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig, gpus podGPUs, mounted []gpumodel.Target, admitted *corev1.Pod) error {
+func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig, gpus podGPUs, cached []gpumodel.Target, admitted *corev1.Pod) error {
 	if _, prepared, err := captureconfig.PlanOf(pod); prepared || err != nil {
 		return err
 	}
@@ -58,7 +60,7 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 	if err != nil {
 		return err
 	}
-	captureID := captureIDForPod(pod, workload)
+	captureID := workloads.RecordedCaptureID(pod)
 	if captureID == "" || constants.KernelCacheCaptureRevisionName(workload.Name, captureID, "") == "" {
 		return nil
 	}
@@ -71,7 +73,7 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 	if !known {
 		return nil
 	}
-	capture, needed, finished, err := captureNeeded(ctx, reader, pod.Namespace, workload, captureID, gpus, mounted)
+	capture, needed, finished, err := captureNeeded(ctx, reader, pod.Namespace, workload, captureID, gpus, cached)
 	if err != nil {
 		return err
 	}
@@ -239,12 +241,12 @@ func captureNeeded(
 	workload workloadRef,
 	captureID string,
 	gpus podGPUs,
-	mounted []gpumodel.Target,
+	cached []gpumodel.Target,
 ) (*v1alpha1.KernelCacheCapture, bool, []*v1alpha1.KernelCacheCapture, error) {
 	models := gpus.models
 	if len(models) == 0 {
 		// None of the nodes is known. A Pod that has a cache most likely lands where it fits.
-		if len(mounted) > 0 {
+		if len(cached) > 0 {
 			return nil, false, nil, nil
 		}
 		if gpus.request.NVIDIA {
@@ -254,7 +256,7 @@ func captureNeeded(
 	}
 	var finished []*v1alpha1.KernelCacheCapture
 	for _, model := range models {
-		if slices.Contains(mounted, model) {
+		if slices.Contains(cached, model) {
 			continue
 		}
 		capture := &v1alpha1.KernelCacheCapture{}

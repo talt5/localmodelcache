@@ -97,11 +97,8 @@ func TestWorkloadMatchRequiresCompatibility(t *testing.T) {
 	}
 	cache := readyCache("same-workload-but-incompatible", requireFullIdentity(t, changed))
 
-	candidate := kernelCacheNodeCandidate{
-		ref:   v1alpha1.NamespacedName{Namespace: cache.Namespace, Name: cache.Name},
-		infos: []v1alpha1.KernelCacheNodeCacheInfo{kernelCacheNodeInfo(cache, v1alpha1.KernelCacheNodePreparationStateReady)},
-	}
-	require.False(t, candidateMatchesWorkload(requested, candidate))
+	require.Equal(t, requested.Footprints.WorkloadFootprint, cache.Spec.Artifact.Identity.Footprints.WorkloadFootprint)
+	require.Empty(t, matchFootprints(requested.Footprints, cache.Spec.Artifact.Identity.Footprints))
 }
 
 // Treats workload kind differences as compatibility-only differences.
@@ -121,12 +118,7 @@ func TestWorkloadKindIsNotExactMatch(t *testing.T) {
 	otherKind := requestedFactors(requested)
 	otherKind.WorkloadKind = "StatefulSet"
 	candidate := readyCache("other-kind", requireFullIdentity(t, otherKind))
-	nodeCandidate := kernelCacheNodeCandidate{
-		ref:   v1alpha1.NamespacedName{Namespace: candidate.Namespace, Name: candidate.Name},
-		infos: []v1alpha1.KernelCacheNodeCacheInfo{kernelCacheNodeInfo(candidate, v1alpha1.KernelCacheNodePreparationStateReady)},
-	}
-	require.False(t, candidateMatchesWorkload(requested, nodeCandidate))
-	require.True(t, candidateMatchesCompatibility(requested, nodeCandidate))
+	require.Equal(t, kernelCacheMatchCompatibility, matchFootprints(requested.Footprints, candidate.Spec.Artifact.Identity.Footprints))
 }
 
 // Uses a Ready KCN footprint without consulting KernelCacheCapture.
@@ -166,15 +158,16 @@ func TestSelectKernelCacheRequiresSuccessfulArtifactVerification(t *testing.T) {
 		Mode: string(kernelcachetypes.ModeCert),
 	}}
 
-	cache.Status.Verification = &v1alpha1.KernelCacheVerificationStatus{
-		Mode:  string(kernelcachetypes.ModeCert),
-		State: v1alpha1.KernelCacheArtifactSecurityStateFailed,
-	}
 	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&node, &cache).Build()}
-	selection, found, err := findOneSelection(t, mutator, pod, config)
-	require.NoError(t, err)
-	require.False(t, found)
-	require.Nil(t, selection)
+	require.ErrorContains(t, onlyProblem(t, mutator, pod, config), "not checked yet")
+
+	cache.Status.Verification = &v1alpha1.KernelCacheVerificationStatus{
+		Mode:   string(kernelcachetypes.ModeCert),
+		State:  v1alpha1.KernelCacheArtifactSecurityStateFailed,
+		Reason: "SignatureInvalid",
+	}
+	mutator = &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&node, &cache).Build()}
+	require.ErrorContains(t, onlyProblem(t, mutator, pod, config), "SignatureInvalid")
 
 	cache.Status.Verification = &v1alpha1.KernelCacheVerificationStatus{
 		Mode:     string(kernelcachetypes.ModeCert),
@@ -182,7 +175,7 @@ func TestSelectKernelCacheRequiresSuccessfulArtifactVerification(t *testing.T) {
 		Verified: true,
 	}
 	mutator = &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&node, &cache).Build()}
-	selection, found, err = findOneSelection(t, mutator, pod, config)
+	selection, found, err := findOneSelection(t, mutator, pod, config)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, cache.Name, selection.cache.Name)
@@ -278,10 +271,7 @@ func TestSelectKernelCacheIgnoresUnreadyNode(t *testing.T) {
 	node := kernelCacheNode("node-a", cache, v1alpha1.KernelCacheNodePreparationStatePending)
 	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&node, &cache).Build()}
 
-	selection, found, err := findOneSelection(t, mutator, pod, &kernelcacheconfig.KernelCacheConfig{ArtifactSecurity: kernelcacheconfig.KernelCacheArtifactSecurityConfig{Mode: "none"}})
-	require.NoError(t, err)
-	require.False(t, found)
-	require.Nil(t, selection)
+	require.ErrorContains(t, onlyProblem(t, mutator, pod, &kernelcacheconfig.KernelCacheConfig{ArtifactSecurity: kernelcacheconfig.KernelCacheArtifactSecurityConfig{Mode: "none"}}), "no node has it ready")
 }
 
 func TestSelectKernelCacheUsesCompatibilityForVersionTag(t *testing.T) {
@@ -336,20 +326,13 @@ func TestIdentityForPodRequiresContainerAnnotationForSeveralContainers(t *testin
 	require.ErrorContains(t, err, constants.KernelCacheContainerAnnotationKey)
 }
 
-func TestCacheMountProblemResolvesOptionalContainerPath(t *testing.T) {
+func TestCacheOfAnUnknownPathIsNotMounted(t *testing.T) {
 	pod := selectionPod("registry.example/vllm:v0.10")
-	pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", Value: "/runtime/cache"}}
+	pod.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "VLLM_CACHE_ROOT", ValueFrom: &corev1.EnvVarSource{}}}
 	cache := readyCache("manual", v1alpha1.KernelCacheIdentity{})
 	cache.Spec.Artifact.CachePaths[0].ContainerName = ""
 	cache.Spec.Artifact.CachePaths[0].ContainerPath = ""
-
-	require.NoError(t, cacheMountProblem(&cache, pod, &kernelcacheconfig.KernelCacheConfig{}))
-
-	pod.Spec.Containers[0].Env[0] = corev1.EnvVar{
-		Name:      "VLLM_CACHE_ROOT",
-		ValueFrom: &corev1.EnvVarSource{},
-	}
-	require.Error(t, cacheMountProblem(&cache, pod, &kernelcacheconfig.KernelCacheConfig{}))
+	require.Error(t, injectKernelCacheMount(pod, &cache, &kernelcacheconfig.KernelCacheConfig{}))
 }
 
 // A PersistentVolumeClaim at the cache path outlives the Pod, so the cache is not linked into it.
@@ -371,9 +354,7 @@ func TestSelectKernelCacheReportsCacheThatCannotBeMounted(t *testing.T) {
 	mutator := &PodMutator{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&node, &cache).Build()}
 	config := &kernelcacheconfig.KernelCacheConfig{ArtifactSecurity: kernelcacheconfig.KernelCacheArtifactSecurityConfig{Mode: "none"}}
 
-	_, found, err := findOneSelection(t, mutator, pod, config)
-	require.ErrorContains(t, err, "not an emptyDir")
-	require.False(t, found)
+	require.ErrorContains(t, onlyProblem(t, mutator, pod, config), "not an emptyDir")
 
 	pod.Spec.Volumes[0].VolumeSource = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
 	selection, found, err := findOneSelection(t, mutator, pod, config)
@@ -384,14 +365,24 @@ func TestSelectKernelCacheReportsCacheThatCannotBeMounted(t *testing.T) {
 
 // findOneSelection returns the cache that is mounted into a Pod when all caches are for the same
 // GPU model.
-func findOneSelection(t *testing.T, mutator *PodMutator, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig) (*kernelCacheSelection, bool, error) {
+func findOneSelection(t *testing.T, mutator *PodMutator, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig) (*kernelCacheCandidate, bool, error) {
 	t.Helper()
-	selections, err := mutator.findKernelCacheSelectionsWithConfig(t.Context(), pod, cfg, podGPUs{})
-	if len(selections) == 0 {
-		return nil, false, err
+	fitting, err := mutator.findKernelCaches(t.Context(), pod, cfg, podGPUs{})
+	for _, candidate := range fitting {
+		if candidate.problem == nil {
+			return candidate, true, err
+		}
 	}
-	require.Len(t, selections, 1)
-	return &selections[0], true, err
+	return nil, false, err
+}
+
+// onlyProblem returns why a Pod goes without the only cache that fits it.
+func onlyProblem(t *testing.T, mutator *PodMutator, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig) error {
+	t.Helper()
+	fitting, err := mutator.findKernelCaches(t.Context(), pod, cfg, podGPUs{})
+	require.NoError(t, err)
+	require.Len(t, fitting, 1)
+	return fitting[0].problem
 }
 
 func selectionPod(image string) *corev1.Pod {

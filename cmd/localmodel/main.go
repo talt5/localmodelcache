@@ -37,6 +37,8 @@ import (
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcachecontroller "github.com/talt5/localmodelcache/pkg/controller/v1alpha1/kernelcache"
 	localmodelcontroller "github.com/talt5/localmodelcache/pkg/controller/v1alpha1/localmodel"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/blocked"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/registry"
 	lmcmetrics "github.com/talt5/localmodelcache/pkg/metrics"
 	"github.com/talt5/localmodelcache/pkg/oteljson"
 	lmcscheme "github.com/talt5/localmodelcache/pkg/scheme"
@@ -256,6 +258,20 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Setup the controller that replaces Pods which the kernel cache keeps from starting. The Pod
+	// webhook reads what it remembers about them.
+	setupLog.Info("Setting up v1alpha1 KernelCache blocked Pod controller")
+	blockedPods := blocked.NewMemory()
+	if err = (&kernelcachecontroller.KernelCacheBlockedPodReconciler{
+		Client:   mgr.GetClient(),
+		Reader:   mgr.GetAPIReader(),
+		Recorder: mgr.GetEventRecorder("localmodelcache-controller"),
+		Memory:   blockedPods,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "v1alpha1Controllers", "KernelCacheBlockedPod")
+		os.Exit(1)
+	}
+
 	// Setup KernelCache check controller, which checks that runtimes use the caches they load.
 	setupLog.Info("Setting up v1alpha1 KernelCache check controller")
 	if err = (&kernelcachecontroller.KernelCacheCheckReconciler{
@@ -285,6 +301,8 @@ func main() {
 		Reader:   mgr.GetAPIReader(),
 		Recorder: mgr.GetEventRecorder("localmodelcache-controller"),
 		Log:      ctrl.Log.WithName("v1alpha1Controllers").WithName("KernelCache"),
+
+		ImageProbe: &registry.Probe{TTL: kernelcachecontroller.ImageProbeTTL},
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "v1alpha1Controllers", "KernelCache")
 		os.Exit(1)
@@ -313,7 +331,8 @@ func main() {
 			Reader:        mgr.GetAPIReader(),
 			Clientset:     clientSet,
 			Decoder:       admission.NewDecoder(mgr.GetScheme()),
-			RegistryProbe: &kernelcachewebhook.RegistryProbe{},
+			RegistryProbe: &registry.Probe{},
+			Blocked:       blockedPods,
 			Recorder:      mgr.GetEventRecorder("localmodelcache-controller"),
 		},
 	})

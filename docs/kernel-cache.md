@@ -418,6 +418,7 @@ time per output token were then at most 6% slower, also with the Pod at a limit 
 | `Failed` with `NoKernels`: files in the cache path, and no compiled kernels among them | The next Pod of the revision captures again. See [The capture finds nothing](troubleshooting.md#the-capture-finds-nothing). |
 | `Failed` with `CacheTooLarge`: more than `kernelcache.captureSizeLimit` to pack | The next Pods do not capture again. Move what is not kernels out of the cache path, or raise the limit, then delete the `KernelCacheCapture`. |
 | `Failed` with `CaptureRefused`: Kubernetes refused the capture container | The next Pods do not capture again, since they would be refused alike. |
+| `Failed` with `ProducerEvicted`: the node evicted the Pod while it captured, such as for its `ephemeral-storage` limit | The next Pods do not capture again, since they could be evicted alike. Raise the limit, then delete the `KernelCacheCapture`. |
 
 Each Pod captures once: the next Pod is another replica that has not captured, or a new one.
 
@@ -598,10 +599,40 @@ include:
   value;
 - an image without a version tag or digest, for capture;
 - a runtime container without a readiness or startup probe, for capture;
-- a cache whose registry does not answer. The node would have to reach the registry before the Pod
-  starts, even when it has the image.
+- a cache whose registry does not answer or no longer has the image. The node would have to reach the
+  registry before the Pod starts, even when it has the image;
+- a cache that fits, and that no node with the Pod's GPU or CPU model has ready yet, or can get.
 
 While the controller is down, Pods start without the kernel cache and without a warning.
+
+### A Pod that the kernel cache keeps from starting
+
+The kernel cache only saves time, so a problem with it never keeps a Pod from starting for good. Some
+problems show only once the Pod is on its node: the image of a cache disappears from the registry, one
+node cannot pull it, or the runtime crashes with it. The volumes of a Pod cannot change, so the
+controller deletes such a Pod, and its Deployment or LeaderWorkerSet creates another one. It does so
+
+- one minute after the kubelet reports that the init container `kernel-cache-linker`, or an image volume
+  that the webhook added, does not start;
+- when the runtime was started four times and crashed each time, before the Pod was ready or within ten
+  minutes. The kernel cache may not be the reason. If the next Pod crashes as well, it stays.
+
+The Pods of the revision then start without the kernel cache for ten minutes, and do not capture. After
+that the next Pod tries again. A `KernelCacheBlockedPod` event on the Deployment or LeaderWorkerSet
+names the Pod, its node and the reason:
+
+```sh
+kubectl get events -A --field-selector reason=KernelCacheBlockedPod
+```
+
+When the API server refuses a Pod after the webhook changed it, for example because a policy forbids
+image volumes, the next Pod of the revision is not changed. A LeaderWorkerSet does not say why a Pod of
+it was refused, so its next Pods start without the kernel cache for ten minutes whatever the reason was,
+such as a full `ResourceQuota`.
+
+The controller needs `delete` on `pods` for this, which the chart grants. It deletes only Pods that the
+kernel cache webhook handled and that have a controller to replace them. It also needs `list` on
+`events`, since only an event says that a node evicted a Pod whose containers then ended well.
 
 The init container `kernel-cache-linker` has the requests and limits of CPU, memory and ephemeral
 storage of the runtime container, so that whatever admits the runtime, such as a `LimitRange`, a

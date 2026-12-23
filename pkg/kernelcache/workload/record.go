@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -44,6 +45,20 @@ func RecordedName(pod *corev1.Pod) string {
 		return name
 	}
 	return label
+}
+
+// RecordedCaptureID names the captures of a Pod that Record and RecordGroup wrote to, as
+// Workload.CaptureID does for the workload that owns it: its revision and, in a multi-node group, its
+// place there. It is empty for a Pod without a revision.
+func RecordedCaptureID(pod *corev1.Pod) string {
+	group, err := RecordedGroup(pod)
+	if err != nil {
+		return ""
+	}
+	if group == nil {
+		return pod.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
+	}
+	return constants.KernelCacheGroupRevisionID(pod.Labels[LeaderWorkerSetRevisionLabel], group.WorkerIndex)
 }
 
 // GroupRecord is what the kernel cache webhook records on a Pod of a multi-node group: its place

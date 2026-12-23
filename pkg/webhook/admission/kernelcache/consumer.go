@@ -25,9 +25,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -36,6 +37,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/kernelcache/captureconfig"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/gpumodel"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/registry"
 )
 
 const (
@@ -45,55 +47,98 @@ const (
 	kernelCacheTargetVolumeName = "kernel-cache-runtime"
 )
 
+// cachesOfPod is what the webhook found among the kernel caches that fit a Pod. The targets are what
+// the caches were made for.
+type cachesOfPod struct {
+	// mounted are the targets of the caches that the Pod can load.
+	mounted []gpumodel.Target
+	// waiting are the targets of the caches that the Pod goes without for now. No Pod captures them
+	// again.
+	waiting []gpumodel.Target
+	// problems say why the Pod goes without a cache that fits it.
+	problems []string
+}
+
 // injectKernelCacheArtifact mounts the best cache of each GPU model, or CPU model of nodes without
 // an NVIDIA GPU, that the Pod can land on, and returns what they are for. The scheduler has not
-// picked a node yet, so the linker chooses between them once the Pod is on one.
+// picked a node yet, so the linker chooses between them once the Pod is on one. The kubelet pulls
+// all of them before the Pod starts, whichever node it is on, so one that cannot be pulled would
+// keep the Pod from starting everywhere: it is left out.
 func (m *PodMutator) injectKernelCacheArtifact(
 	ctx context.Context,
 	pod *corev1.Pod,
 	cfg *kernelcacheconfig.KernelCacheConfig,
 	gpus podGPUs,
-) ([]gpumodel.Target, error) {
-	selections, err := m.findKernelCacheSelectionsWithConfig(ctx, pod, cfg, gpus)
+) (cachesOfPod, error) {
+	fitting, err := m.findKernelCaches(ctx, pod, cfg, gpus)
 	if err != nil {
-		return nil, err
+		return cachesOfPod{}, err
 	}
-	var models []gpumodel.Target
-	var problem error
+	m.checkImages(ctx, pod.Namespace, cfg, fitting)
+
+	caches := cachesOfPod{}
 	mutatedPod := pod.DeepCopy()
-	for _, selection := range selections {
-		cache := selection.cache
-		if m.RegistryProbe != nil {
-			if err := m.RegistryProbe.Check(ctx, m.reader(), pod.Namespace, cfg.Registry, cache.Spec.Artifact.ImageReference); err != nil {
-				problem = errors.Join(problem, fmt.Errorf("KernelCache %s/%s: %w", cache.Namespace, cache.Name, err))
-				continue
-			}
+	for _, candidate := range fitting {
+		target := targetOf(candidate.cache)
+		if candidate.problem != nil || slices.Contains(caches.mounted, target) {
+			continue
 		}
 		// A cache that cannot be mounted next to the others must not leave half of its volumes.
 		withCache := mutatedPod.DeepCopy()
-		if err := injectKernelCacheMount(withCache, cache, cfg); err != nil {
-			problem = errors.Join(problem, err)
+		if err := injectKernelCacheMount(withCache, candidate.cache, cfg); err != nil {
+			candidate.problem = fmt.Errorf("it cannot be mounted into the Pod: %w", err)
 			continue
 		}
 		mutatedPod = withCache
-		models = append(models, targetOf(cache))
+		caches.mounted = append(caches.mounted, target)
+		logger.Info("Matched KernelCache", "kernelCache", client.ObjectKeyFromObject(candidate.cache), "matchType", candidate.matchType, "gpuModel", target.GPUModel, "cpuModel", target.CPUModel)
 	}
-	if len(models) == 0 {
-		return nil, problem
-	}
-	if problem != nil {
-		logger.Info("Some matching KernelCaches are not mounted", "pod", pod.GenerateName, "namespace", pod.Namespace, "reason", problem.Error())
+	for _, candidate := range fitting {
+		target := targetOf(candidate.cache)
+		if candidate.problem == nil || slices.Contains(caches.mounted, target) {
+			continue
+		}
+		if !candidate.captureAgain && !slices.Contains(caches.waiting, target) {
+			caches.waiting = append(caches.waiting, target)
+		}
+		logger.Info("KernelCache is not mounted", "kernelCache", client.ObjectKeyFromObject(candidate.cache), "pod", pod.GenerateName, "namespace", pod.Namespace, "reason", candidate.problem.Error())
+		caches.problems = append(caches.problems, fmt.Sprintf("KernelCache %s fits the Pod, but %v", client.ObjectKeyFromObject(candidate.cache), candidate.problem))
 	}
 	*pod = *mutatedPod
-	return models, nil
+	return caches, nil
 }
 
-func (m *PodMutator) findKernelCacheSelectionsWithConfig(
+// checkImages finds the caches whose image the kubelet cannot get. It asks for all images at once: a
+// registry that does not answer must not use up the time that the API server gives the webhook.
+func (m *PodMutator) checkImages(ctx context.Context, namespace string, cfg *kernelcacheconfig.KernelCacheConfig, fitting []*kernelCacheCandidate) {
+	if m.RegistryProbe == nil {
+		return
+	}
+	var group sync.WaitGroup
+	for _, candidate := range fitting {
+		if candidate.problem != nil {
+			continue
+		}
+		group.Go(func() {
+			err := m.RegistryProbe.Check(ctx, m.reader(), namespace, cfg.Registry, candidate.cache.Spec.Artifact.ImageReference)
+			if errors.Is(err, registry.ErrImageNotFound) {
+				candidate.captureAgain = true
+				err = fmt.Errorf("%w; delete the KernelCache, and the next Pod captures again", err)
+			}
+			candidate.problem = err
+		})
+	}
+	group.Wait()
+}
+
+// findKernelCaches returns the KernelCaches that fit a Pod and the nodes that it can land on, those
+// of its own workload first, with the problem of each that would keep the Pod from starting.
+func (m *PodMutator) findKernelCaches(
 	ctx context.Context,
 	pod *corev1.Pod,
 	cfg *kernelcacheconfig.KernelCacheConfig,
 	gpus podGPUs,
-) ([]kernelCacheSelection, error) {
+) ([]*kernelCacheCandidate, error) {
 	reader := m.reader()
 	workload, err := workloadRefForPod(pod)
 	if err != nil {
@@ -113,96 +158,33 @@ func (m *PodMutator) findKernelCacheSelectionsWithConfig(
 	if requested.Footprints.WorkloadFootprint == "" && requested.Footprints.CompatibilityFootprint == "" {
 		return nil, nil
 	}
+	kernelCaches := &v1alpha1.KernelCacheList{}
+	if err := reader.List(ctx, kernelCaches, client.InNamespace(pod.Namespace)); err != nil {
+		return nil, err
+	}
+	fitting := fittingKernelCaches(kernelCaches.Items, requested, gpus)
+	if len(fitting) == 0 {
+		return nil, nil
+	}
 	nodes := &v1alpha1.KernelCacheNodeList{}
 	if err := reader.List(ctx, nodes); err != nil {
 		return nil, err
 	}
-	candidates := readyKernelCacheCandidates(nodes, pod.Namespace)
-	if len(candidates) == 0 {
-		return nil, nil
-	}
-
-	selections, err := selectKernelCacheCandidates(ctx, reader, pod, requested, candidates, cfg, gpus)
-	if err != nil {
-		return nil, err
-	}
-	for _, selection := range selections {
-		target := targetOf(selection.cache)
-		logger.Info("Matched KernelCache", "kernelCache", client.ObjectKeyFromObject(selection.cache), "matchType", selection.matchType, "gpuModel", target.GPUModel, "cpuModel", target.CPUModel)
-	}
-	return selections, nil
-}
-
-// selectKernelCacheCandidates returns one cache for each GPU or CPU model, and prefers workload matches
-// to compatibility matches. When caches fit the Pod but none can be mounted into it, it returns
-// why, so that the Pod's creator learns it instead of the Pod starting without a cache in silence.
-func selectKernelCacheCandidates(
-	ctx context.Context,
-	reader client.Reader,
-	pod *corev1.Pod,
-	requested v1alpha1.KernelCacheIdentity,
-	candidates []kernelCacheNodeCandidate,
-	cfg *kernelcacheconfig.KernelCacheConfig,
-	gpus podGPUs,
-) ([]kernelCacheSelection, error) {
-	var selections []kernelCacheSelection
-	selected := map[gpumodel.Target]bool{}
-	var mountProblem error
-	for _, match := range []struct {
-		matches   func(v1alpha1.KernelCacheIdentity, kernelCacheNodeCandidate) bool
-		matchType kernelCacheMatch
-	}{
-		{candidateMatchesWorkload, kernelCacheMatchWorkload},
-		{candidateMatchesCompatibility, kernelCacheMatchCompatibility},
-	} {
-		for _, candidate := range candidates {
-			if !match.matches(requested, candidate) {
-				continue
-			}
-			cache, found, err := loadKernelCacheCandidate(ctx, reader, pod, candidate, cfg)
-			if err != nil {
-				return nil, err
-			}
-			if !found || selected[targetOf(cache)] || !gpus.canGet(targetOf(cache)) {
-				continue
-			}
-			if err := cacheMountProblem(cache, pod, cfg); err != nil {
-				if mountProblem == nil {
-					mountProblem = err
-				}
-				continue
-			}
-			selected[targetOf(cache)] = true
-			selections = append(selections, kernelCacheSelection{cache: cache, matchType: match.matchType})
+	for _, candidate := range fitting {
+		candidate.problem = verificationProblem(candidate.cache, cfg)
+		if candidate.problem != nil {
+			candidate.captureAgain = verificationFailed(candidate.cache)
+			continue
+		}
+		if candidate.problem = nodeProblem(candidate.cache, nodes.Items, gpus.nodes, time.Now()); candidate.problem != nil {
+			continue
+		}
+		// Each cache is tried on its own first: the owner of the Pod learns what is in its way.
+		if err := injectKernelCacheMount(pod.DeepCopy(), candidate.cache, cfg); err != nil {
+			candidate.problem = fmt.Errorf("it cannot be mounted into the Pod: %w", err)
 		}
 	}
-	if len(selections) == 0 {
-		return nil, mountProblem
-	}
-	return selections, nil
-}
-
-func loadKernelCacheCandidate(
-	ctx context.Context,
-	reader client.Reader,
-	pod *corev1.Pod,
-	candidate kernelCacheNodeCandidate,
-	cfg *kernelcacheconfig.KernelCacheConfig,
-) (*v1alpha1.KernelCache, bool, error) {
-	cache := &v1alpha1.KernelCache{}
-	key := client.ObjectKey{Namespace: candidate.ref.Namespace, Name: candidate.ref.Name}
-	if err := reader.Get(ctx, key, cache); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-	// A KernelCache that is being deleted may lose its image from the registry at any moment.
-	if cache.Namespace != pod.Namespace || !cache.DeletionTimestamp.IsZero() ||
-		!candidateMatchesKernelCache(candidate, cache) || !kernelCacheVerificationAllowsUse(cache, cfg) {
-		return nil, false, nil
-	}
-	return cache, true, nil
+	return fitting, nil
 }
 
 func injectKernelCacheMount(pod *corev1.Pod, kernelCache *v1alpha1.KernelCache, cfg *kernelcacheconfig.KernelCacheConfig) error {

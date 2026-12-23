@@ -373,7 +373,9 @@ although the cache was used, see
 FlashAttention 4 found a broken file in its cache. vLLM 0.35 compiles the kernel again, but not for the
 Inkling models, which have a FlashAttention of their own: there it stops, as earlier versions do for every
 model. The container was most likely killed while it wrote the file, and the cache folder of a Pod
-outlives its containers. Delete the Pod: the next one starts with a new folder. To leave
+outlives its containers. The controller replaces the Pod after four crashes: see
+[A Pod that the kernel cache keeps from starting](kernel-cache.md#a-pod-that-the-kernel-cache-keeps-from-starting).
+To have it sooner, delete the Pod: the next one starts with a new folder. To leave
 FlashAttention's cache out, set `FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED` to `0` in the runtime container.
 
 ### The capture finds nothing
@@ -413,6 +415,9 @@ The next Pod of the revision captures again.
 | The `KernelCacheCapture` is `Failed` with `CaptureFailed` | The registry did not take the image, or the capture container did not start in five minutes, for example because its image cannot be pulled, or ran out of the Pod's memory. The message says which | The next Pod of the revision captures again. To make one now, delete a Pod of the Deployment. |
 | The `KernelCacheCapture` is `Failed` with `CacheTooLarge` | The runtime wrote more than `kernelcache.captureSizeLimit` into the cache path, such as a model that it downloads or converts there | Move the data out of the cache path, or raise the limit, then delete the `KernelCacheCapture`. The next Pod captures. |
 | The `KernelCacheCapture` is `Failed` with `CaptureRefused` | A policy of the cluster refuses ephemeral containers. The message names it | Allow the controller's ServiceAccount, then delete the `KernelCacheCapture`. See [Capture](kernel-cache.md#capture). |
+| The `KernelCacheCapture` is `Failed` with `ProducerEvicted` | The node evicted the Pod while it captured. The capture container copies the compiled files, which count against the Pod's `ephemeral-storage` limit | Raise the limit of the runtime container, then delete the `KernelCacheCapture`. The next Pod captures. |
+| A `KernelCacheBlockedPod` event on the Deployment or LeaderWorkerSet | The Pod did not start with the kernel cache, so the controller replaced it by one without. The message says why | Fix what the message names. After ten minutes the next Pod uses the kernel cache again. If the runtime crashes without it too, the reason is another one: see the log of the Pod. |
+| A `KernelCacheSkipped` event says `the kernel cache kept a Pod of this revision from starting` | The same, for the Pods that start in the ten minutes after it | Nothing, or delete the Pod after that time to have it use the cache. |
 | A `KernelCacheCapture` gets a `CaptureNotUsed` event | The capture was not created by the controller for this revision | Delete it. The next Pod of the revision captures. |
 | The `KernelCacheCapture` is `Complete`, and its `Ready` condition says `SignerUnavailable`, `SigningFailed` or `RegistryUnavailable` | The image is in the registry, but the controller could not sign it, for example because cert-manager has not issued the Secret `kernelcache-signer` | Fix what the message names. The controller tries again every minute. |
 | A deleted `KernelCache` is not created again | The controller does not create it again from its capture | Nothing: the next Pod of the revision that loads no cache captures a new one. To stop using the kernel cache, remove the opt-in annotation. |
@@ -446,6 +451,7 @@ kubectl describe kernelcache <cache> -n <namespace>
 | `StorageError` | The controller could not start pulling its image onto the nodes, for example because the kernel cache job namespace is missing or a quota refuses the Jobs. The message says why, and the controller tries again every minute. |
 | `WaitingForPreparation`, `Preparing` | The nodes are pulling its image. |
 | `PreparationFailed` | A node could not pull its image. |
+| `ImageNotFound` | The registry no longer has its image, so Pods start without it. The controller asks the registry every hour, and every ten minutes once the image is missing. Delete the `KernelCache`, and the next Pod captures again. |
 | `CacheReady` | The nodes can mount it. |
 
 ## A `KernelCache` stays `Terminating`, or its image stays in the registry

@@ -472,7 +472,7 @@ func TestPodMutatorWarnsAboutAnOfflineModelWithoutACommit(t *testing.T) {
 // A ReplicaSet creates the Pods of a Deployment, so the API server gives it their warnings. The
 // webhook records them on the Deployment too, where its users look, with the ReplicaSet as the
 // related object, since the Pod has no name yet. Each reason gets one event, which holds its
-// warnings: the recorder keeps the first note of events that share their objects, reason and action.
+// warnings.
 func TestWarningsOfDeploymentPodsAreEventsOnIt(t *testing.T) {
 	fixture := newPodMutatorFixture()
 	fixture.pod.Annotations[constants.KernelCacheSidecarInjectionAnnotationKey] = "true"
@@ -485,9 +485,13 @@ func TestWarningsOfDeploymentPodsAreEventsOnIt(t *testing.T) {
 	require.True(t, response.Allowed, response.Result)
 	require.Len(t, response.Warnings, 2)
 	prefix := "Deployment team/vllm(deployment-uid) ReplicaSet team/vllm-669889f77f Warning "
+	event := func(reason, note string) string {
+		note = "Pod of ReplicaSet vllm-669889f77f: " + note
+		return prefix + reason + " " + utils.EventAction("AdmitPod", note) + ": " + note
+	}
 	require.Equal(t, []string{
-		prefix + "KernelCacheSkipped AdmitPod: Pod of ReplicaSet vllm-669889f77f: " + response.Warnings[1],
-		prefix + "KernelCacheWarning AdmitPod: Pod of ReplicaSet vllm-669889f77f: " + response.Warnings[0],
+		event("KernelCacheSkipped", response.Warnings[1]),
+		event("KernelCacheWarning", response.Warnings[0]),
 	}, recorder.events)
 	require.Contains(t, response.Warnings[1], "kernel cache capture skipped")
 
@@ -499,7 +503,7 @@ func TestWarningsOfDeploymentPodsAreEventsOnIt(t *testing.T) {
 	}
 	mutator.recordWarnings(podCreateRequest(t, fixture.pod), admittedPod{workload: deployment},
 		[]string{"kernel cache skipped: one", "kernel cache mount skipped: two"})
-	require.Equal(t, []string{prefix + "KernelCacheSkipped AdmitPod: Pod of ReplicaSet vllm-669889f77f: kernel cache skipped: one; kernel cache mount skipped: two"}, recorder.events)
+	require.Equal(t, []string{event("KernelCacheSkipped", "kernel cache skipped: one; kernel cache mount skipped: two")}, recorder.events)
 
 	// A note longer than the API server takes is cut.
 	recorder.events = nil
@@ -507,7 +511,7 @@ func TestWarningsOfDeploymentPodsAreEventsOnIt(t *testing.T) {
 	mutator.recordWarnings(podCreateRequest(t, fixture.pod), admittedPod{workload: deployment},
 		[]string{"kernel cache skipped: " + long, "kernel cache mount skipped: " + long})
 	require.Len(t, recorder.events, 1)
-	note := recorder.events[0][strings.Index(recorder.events[0], "AdmitPod: ")+len("AdmitPod: "):]
+	_, note, _ := strings.Cut(recorder.events[0], ": ")
 	require.Len(t, note, utils.MaxEventNote)
 	require.True(t, strings.HasSuffix(note, "..."))
 }

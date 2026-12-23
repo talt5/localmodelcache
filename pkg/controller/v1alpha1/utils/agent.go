@@ -40,8 +40,7 @@ const AgentDisabledValue = "disabled"
 const InvalidEntriesInterval = 30 * time.Minute
 
 // WarnInvalidEntries tells the owner of entries that the API server would refuse that the agent is
-// placed without them. All of them go into one event: the recorder counts another one for the same
-// reason as a repetition, and drops its text.
+// placed without them, in one event.
 func WarnInvalidEntries(recorder events.EventRecorder, log logr.Logger, owner client.Object, agent, reason string, problems []string) {
 	if len(problems) == 0 {
 		return
@@ -49,7 +48,8 @@ func WarnInvalidEntries(recorder events.EventRecorder, log logr.Logger, owner cl
 	note := "The " + agent + " is placed without what is not valid: " + strings.Join(problems, "; ")
 	log.Info(note, "reason", reason, "name", owner.GetName())
 	if recorder != nil {
-		recorder.Eventf(owner, nil, corev1.EventTypeWarning, reason, "PlaceNodeAgent", "%s", utils.EventNote(note))
+		note = utils.EventNote(note)
+		recorder.Eventf(owner, nil, corev1.EventTypeWarning, reason, utils.EventAction("PlaceNodeAgent", note), "%s", note)
 	}
 }
 

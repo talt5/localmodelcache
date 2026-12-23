@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	corev1helpers "k8s.io/component-helpers/scheduling/corev1"
 	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -36,6 +37,9 @@ type podGPUs struct {
 	// models are the GPU models of the kernel cache nodes that the Pod can land on, and the CPU
 	// models of those without an NVIDIA GPU. It is empty when none of these nodes is known.
 	models []gpumodel.Target
+	// nodes are the names of the kernel cache nodes that take the Pod as they are now, without
+	// those that are cordoned or tainted against it. A cache that fails on another node harms no Pod.
+	nodes map[string]bool
 }
 
 // canGet reports whether the Pod can land on a node where a cache made for the target loads.
@@ -50,7 +54,7 @@ func (g podGPUs) canGet(target gpumodel.Target) bool {
 // can land on from the nodes that the kernel cache agents report, the Pod's own node selector and
 // affinity, and the GPUs that it requests. It changes nothing about where the Pod goes.
 func (m *PodMutator) gpusOfPod(ctx context.Context, pod *corev1.Pod, runtime *corev1.Container) (podGPUs, error) {
-	gpus := podGPUs{request: gpumodel.RequestOf(runtime)}
+	gpus := podGPUs{request: gpumodel.RequestOf(runtime), nodes: map[string]bool{}}
 	kernelCacheNodes := &v1alpha1.KernelCacheNodeList{}
 	if err := m.reader().List(ctx, kernelCacheNodes); err != nil {
 		return gpus, err
@@ -86,6 +90,7 @@ func (m *PodMutator) gpusOfPod(ctx context.Context, pod *corev1.Pod, runtime *co
 			if !offersGPUs(node, runtime) {
 				continue
 			}
+			gpus.nodes[node.Name] = takesPod(node, pod)
 		}
 		if !slices.Contains(gpus.models, target) {
 			gpus.models = append(gpus.models, target)
@@ -95,6 +100,15 @@ func (m *PodMutator) gpusOfPod(ctx context.Context, pod *corev1.Pod, runtime *co
 		return strings.Compare(a.GPUModel+"\x00"+a.CPUModel, b.GPUModel+"\x00"+b.CPUModel)
 	})
 	return gpus, nil
+}
+
+// takesPod reports whether the scheduler can put a Pod on a node by the node's taints. A cordoned
+// node has one too, and so has one that is not ready or whose disk is full.
+func takesPod(node *corev1.Node, pod *corev1.Pod) bool {
+	_, refused := corev1helpers.FindMatchingUntoleratedTaint(logger, node.Spec.Taints, pod.Spec.Tolerations, func(taint *corev1.Taint) bool {
+		return taint.Effect == corev1.TaintEffectNoSchedule || taint.Effect == corev1.TaintEffectNoExecute
+	}, true)
+	return !refused && !node.Spec.Unschedulable
 }
 
 // offersGPUs reports whether a node has the NVIDIA resources that a container requests, such as

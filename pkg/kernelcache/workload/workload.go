@@ -17,8 +17,10 @@ limitations under the License.
 package workload
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -53,6 +55,9 @@ type Workload struct {
 	CaptureOwner metav1.OwnerReference
 	// Group is the Pod's place in the group of a LeaderWorkerSet, nil for a Deployment.
 	Group *Group
+	// CreateFailure is why the API server refused the last Pod of the ReplicaSet that creates the
+	// Pod, empty when it did not, or for a reason that no change of the Pod helps against.
+	CreateFailure string
 }
 
 // Group is a Pod's place in the group of a LeaderWorkerSet: a leader and size-1 workers, which
@@ -89,7 +94,11 @@ func resolveReplicaSetPod(ctx context.Context, reader client.Reader, pod *corev1
 		return nil, err
 	}
 	if owner := controllerOwner(resolved.Source, LeaderWorkerSetGVK.GroupVersion().String(), LeaderWorkerSetGVK.Kind); owner != nil {
-		return resolveLeader(ctx, reader, pod, owner)
+		leader, err := resolveLeader(ctx, reader, pod, owner)
+		if leader != nil {
+			leader.CreateFailure = createFailure(resolved.ReplicaSet)
+		}
+		return leader, err
 	}
 	podRevisionID := pod.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
 	replicaSetRevisionID := resolved.ReplicaSet.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
@@ -102,7 +111,41 @@ func resolveReplicaSetPod(ctx context.Context, reader client.Reader, pod *corev1
 		UID:          resolved.Source.UID,
 		RevisionID:   resolved.RevisionID,
 		CaptureOwner: captureOwner(resolved.ReplicaSet, appsv1.SchemeGroupVersion.WithKind(replicaSetKind)),
+
+		CreateFailure: createFailure(resolved.ReplicaSet),
 	}, nil
+}
+
+// unrelatedRefusals are in the messages of the API server when it refuses a Pod whatever is in it: a
+// used up quota, a service account that is missing, and the webhook of somebody else that is down.
+var unrelatedRefusals = []string{"exceeded quota", "error looking up service account", "failed calling webhook"}
+
+// createFailure returns why the API server refused the last Pod of a ReplicaSet. The ReplicaSet
+// controller drops the condition with the first Pod that it can create.
+func createFailure(replicaSet *appsv1.ReplicaSet) string {
+	for _, condition := range replicaSet.Status.Conditions {
+		if condition.Type != appsv1.ReplicaSetReplicaFailure || condition.Status != corev1.ConditionTrue || condition.Reason != "FailedCreate" {
+			continue
+		}
+		for _, unrelated := range unrelatedRefusals {
+			if strings.Contains(condition.Message, unrelated) {
+				return ""
+			}
+		}
+		return cmp.Or(condition.Message, condition.Reason)
+	}
+	return ""
+}
+
+// Object returns a reference to the workload in a namespace, for events about it.
+func (w *Workload) Object(namespace string) client.Object {
+	gvk := appsv1.SchemeGroupVersion.WithKind(KindDeployment)
+	if w.Kind == KindLeaderWorkerSet {
+		gvk = LeaderWorkerSetGVK
+	}
+	object := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: w.Name, UID: w.UID}}
+	object.SetGroupVersionKind(gvk)
+	return object
 }
 
 // CaptureID names the captures of the workload's Pods of one revision and, in a multi-node group,

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -289,6 +290,9 @@ func (r *KernelCacheCaptureReconciler) shouldDeleteGeneratedCapture(
 	if capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] != "true" {
 		return false, nil
 	}
+	if evicted, err := r.failEvictedCapture(ctx, capture); evicted || err != nil {
+		return false, err
+	}
 	if isReopenableProducerGoneCapture(capture) {
 		return config.AbandonedCapturePolicy == "delete", nil
 	}
@@ -322,7 +326,7 @@ func (r *KernelCacheCaptureReconciler) shouldDeleteGeneratedCapture(
 	if !captureInProgress(capture.Status.Phase) {
 		return false, nil
 	}
-	if err := r.markCaptureProducerGone(ctx, capture); err != nil {
+	if err := r.failCapture(ctx, capture, kernelCacheCaptureReasonProducerGone, "capture producer Pod no longer exists"); err != nil {
 		return false, err
 	}
 	return config.AbandonedCapturePolicy == "delete", nil
@@ -349,18 +353,88 @@ func isTerminalCapture(capture *v1alpha1.KernelCacheCapture) bool {
 	}
 }
 
-func (r *KernelCacheCaptureReconciler) markCaptureProducerGone(ctx context.Context, capture *v1alpha1.KernelCacheCapture) error {
+// failEvictedCapture ends a capture for good when the kubelet evicted its Pod while it ran: the next
+// Pod that serves could be evicted for it as well, and the one after that. The capture container dies
+// before the Pod is marked, so the capture may have failed by then for a reason that allows another
+// try.
+func (r *KernelCacheCaptureReconciler) failEvictedCapture(ctx context.Context, capture *v1alpha1.KernelCacheCapture) (bool, error) {
+	session := capture.Status.ActiveSession
+	if session == nil || session.PodName == "" || (!captureInProgress(capture.Status.Phase) && !kernelcacheutil.CaptureCanRetry(failedCaptureReason(capture))) {
+		return false, nil
+	}
+	reader := r.Reader
+	if reader == nil {
+		reader = r.Client
+	}
+	pod := &corev1.Pod{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: capture.Namespace, Name: session.PodName}, pod); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	name := captureContainerName(session.ID)
+	if !producedBy(capture, pod) || !slices.ContainsFunc(pod.Spec.EphemeralContainers, func(container corev1.EphemeralContainer) bool { return container.Name == name }) {
+		return false, nil
+	}
+	var ended *corev1.ContainerStateTerminated
+	for index := range pod.Status.EphemeralContainerStatuses {
+		if status := &pod.Status.EphemeralContainerStatuses[index]; status.Name == name {
+			ended = status.State.Terminated
+		}
+	}
+	if ended == nil && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+		return false, nil
+	}
+	evicted, why, err := evictionOf(ctx, reader, pod)
+	// The times are in seconds.
+	if err != nil || evicted == nil || (ended != nil && ended.FinishedAt.Time.Before(evicted.Add(-time.Second))) {
+		return false, err
+	}
+	return true, r.failCapture(ctx, capture, kernelcacheutil.KernelCacheCaptureReasonProducerEvicted,
+		fmt.Sprintf("the kubelet evicted Pod %s while its cache was captured: %s", pod.Name, strings.TrimSpace(why)))
+}
+
+// evictionOf returns since when and why the kubelet evicts a Pod, for using too much disk space or
+// memory, and nil when it does not. A Pod whose containers end well once they are told to stop ends as
+// Succeeded, and its status says nothing of the eviction. The kubelet's event does, and it comes
+// before the kubelet stops the first container.
+func evictionOf(ctx context.Context, reader client.Reader, pod *corev1.Pod) (*metav1.Time, string, error) {
+	const evicted = "Evicted"
+	if pod.Status.Phase == corev1.PodFailed && pod.Status.Reason == evicted {
+		since := &metav1.Time{}
+		for _, condition := range pod.Status.Conditions {
+			if condition.Type == corev1.DisruptionTarget {
+				since = condition.LastTransitionTime.DeepCopy()
+			}
+		}
+		return since, pod.Status.Message, nil
+	}
+	events := &corev1.EventList{}
+	if err := reader.List(ctx, events, client.InNamespace(pod.Namespace), client.MatchingFields{podUIDOfEvent: string(pod.UID)}); err != nil {
+		return nil, "", fmt.Errorf("list the events of Pod %s: %w", pod.Name, err)
+	}
+	for index := range events.Items {
+		if event := &events.Items[index]; event.Reason == evicted && event.Source.Component == "kubelet" {
+			return &event.LastTimestamp, event.Message, nil
+		}
+	}
+	return nil, "", nil
+}
+
+// podUIDOfEvent is the field of an event that the API server can select by.
+const podUIDOfEvent = "involvedObject.uid"
+
+// failCapture ends a capture that is in progress, or that another Pod could try again.
+func (r *KernelCacheCaptureReconciler) failCapture(ctx context.Context, capture *v1alpha1.KernelCacheCapture, reason, message string) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &v1alpha1.KernelCacheCapture{}
 		if err := r.Get(ctx, client.ObjectKeyFromObject(capture), current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
-		if !captureInProgress(current.Status.Phase) {
+		if current.UID != capture.UID || (!captureInProgress(current.Status.Phase) && !kernelcacheutil.CaptureCanRetry(failedCaptureReason(current))) {
 			return nil
 		}
 		desired := current.Status.DeepCopy()
 		desired.Phase = v1alpha1.KernelCacheCapturePhaseFailed
-		setCaptureCondition(desired, metav1.ConditionFalse, kernelCacheCaptureReasonProducerGone, "capture producer Pod no longer exists", current.Generation)
+		setCaptureCondition(desired, metav1.ConditionFalse, reason, message, current.Generation)
 		current.Status = *desired
 		return r.Status().Update(ctx, current)
 	})

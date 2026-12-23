@@ -19,7 +19,6 @@ package kernelcache
 import (
 	"errors"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -78,16 +77,6 @@ func workloadRefForPod(pod *corev1.Pod) (workloadRef, error) {
 		return workloadRef{Kind: workload.KindLeaderWorkerSet, Name: name, Group: group}, nil
 	}
 	return workloadRef{Kind: workload.KindDeployment, Name: name}, nil
-}
-
-// captureIDForPod names the captures of the Pod: its revision and, in a multi-node group, its place
-// there. It is empty for a Pod without a revision, which does not capture. The controller names
-// the captures that it creates the same way, from the Pod's workload.
-func captureIDForPod(pod *corev1.Pod, source workloadRef) string {
-	if source.Group == nil {
-		return pod.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
-	}
-	return constants.KernelCacheGroupRevisionID(pod.Labels[workload.LeaderWorkerSetRevisionLabel], source.Group.WorkerIndex)
 }
 
 // resolveRuntimeContainerName resolves the requested container, or else the container the
