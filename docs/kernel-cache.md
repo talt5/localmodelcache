@@ -283,10 +283,14 @@ misspells the name of a built-in cache. When such an entry reaches the ConfigMap
 another way, it has no effect, and a `KernelCacheWarning` event on each workload says what is wrong with
 it. The other caches keep working.
 
-A library's documentation names its variable, or its source where it calls `getenv`. Some libraries compile
-again when they find their kernels in a copied folder, for example because they compare the times of
-files. After the next start, the `KernelCacheUsed` or `KernelCacheIgnored` event of the Pod shows
+A library's documentation names its variable, or its source where it calls `getenv`. The files of a cache
+keep their dates, but some libraries still compile again when they find their kernels in a copied folder.
+After the next start, the `KernelCacheUsed` or `KernelCacheIgnored` event of the Pod shows
 [whether it used them](troubleshooting.md#did-this-start-use-the-cache).
+
+The runtime gets copies of the files up to 1 MiB, of databases (`*.db*`) and of the folders in which a
+library builds with ninja, and links to the other files, in a volume that it can only read. A library that
+writes to a linked file, instead of replacing it, fails with `Read-only file system`.
 
 ### Kernels that no cache can hold
 
@@ -649,7 +653,9 @@ The capture also leaves out symbolic links, sockets and other special files, nam
 `.wh.`, and the models that Hugging Face downloads when `HF_HOME` is under the cache path. A file
 that the runtime writes to gets a minute to settle before it is left out, and the temporary files of a
 compilation that has not finished are always left out, such as `<key>.o.tmp.<pid>`. The capture
-container's log names them after `Left out of the cache image`.
+container's log names them after `Left out of the cache image`. The files in the image keep the time of
+their last change, by which FlashInfer knows that it has nothing to compile, and programs can still be
+run.
 
 If the runtime's image has a non-root user of its own, set `runAsUser` to its UID, except on
 OpenShift. The webhook cannot see the image's user, and a capture container with another UID captures

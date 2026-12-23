@@ -1,5 +1,22 @@
 # Upgrade
 
+## From v0.8 to v0.9
+
+Upgrade the CRD chart first, then `localmodelcache`.
+
+**vLLM starts from a cache with modules that FlashInfer compiled.** FlashInfer compiles the modules that its
+wheels do not bring for the GPU, such as `trtllm_mnnvl_comm` on Hopper GPUs, with which vLLM adds up
+tensors across GPUs with the backend `mnnvl`. A start from a cache with such a module stopped with
+`Ninja build failed` and `Could not open output file`. Now it loads the module and compiles nothing.
+
+**Action required** for caches from before the upgrade: vLLM starts with them, but FlashInfer compiles these
+modules again at each start, which took 90 seconds for that one on 4 CPUs. Delete the `KernelCache`, and the
+next Pod captures it again. This lists the caches that hold FlashInfer's kernels:
+
+```sh
+kubectl get kernelcachecaptures -A -o custom-columns='NAMESPACE:.metadata.namespace,CACHE:.status.kernelCacheRef.name,KERNELS:.status.runtimeResult.kernels' | grep flashinfer
+```
+
 ## From v0.7 to v0.8
 
 Upgrade the CRD chart first, then `localmodelcache`.
