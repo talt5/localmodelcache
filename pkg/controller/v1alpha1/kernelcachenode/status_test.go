@@ -23,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -89,8 +90,8 @@ func TestDiscoverCachesForNode(t *testing.T) {
 	if podsUsing != 1 {
 		t.Fatalf("expected one Pod using the cache, got %d", podsUsing)
 	}
-	if !changed {
-		t.Fatal("expected cache discovery to report a new CacheStatus entry")
+	if !changed.Equal(sets.New("staging/qwen-cache")) {
+		t.Fatalf("expected cache discovery to report the new CacheStatus entry, got %v", sets.List(changed))
 	}
 
 	cacheInfo, ok := kernelCacheNode.Status.CacheStatus["staging/qwen-cache"]
@@ -177,8 +178,8 @@ func TestDiscoverCachesRemovesAndRestoresEntryWithNodeReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !changed {
-		t.Fatal("expected cache discovery to report a restored CacheStatus entry")
+	if !changed.Equal(sets.New("team/cache")) {
+		t.Fatalf("expected cache discovery to report the restored CacheStatus entry, got %v", sets.List(changed))
 	}
 	if _, ok := kernelCacheNode.Status.CacheStatus["team/cache"]; !ok {
 		t.Fatal("expected cache status to be restored for a Ready node")

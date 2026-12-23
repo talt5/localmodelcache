@@ -59,6 +59,9 @@ const (
 	missingImageMessage    = "OCI artifact is not present in Node.status.images"
 	// kubeletDefaultNodeStatusMaxImages is the kubelet's default nodeStatusMaxImages.
 	kubeletDefaultNodeStatusMaxImages = 50
+	// nodeImagesDelay is how long the kubelet may take to list an image that it pulled. It looks at its
+	// images every 30 seconds, and at what changed on the node every 10 seconds.
+	nodeImagesDelay = 2 * time.Minute
 )
 
 // KernelCacheNodeReconciler reports cache preparation status for one node.

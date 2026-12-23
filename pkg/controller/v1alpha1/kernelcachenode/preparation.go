@@ -20,12 +20,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -33,12 +35,14 @@ import (
 	kernelcachelabels "github.com/talt5/localmodelcache/pkg/kernelcache/labels"
 )
 
-// Preparation status is derived from Jobs, Pods, and node image inventory.
+// updateCacheStatuses derives the state of each cache from its prefetch Job and the Pods of it. The
+// images that the node lists decide only for the changed caches, or with validateAll for every cache.
 func (r *KernelCacheNodeReconciler) updateCacheStatuses(
 	ctx context.Context,
 	kernelCacheNode *v1alpha1.KernelCacheNode,
 	config *kernelcacheconfig.KernelCacheConfig,
-	validateImages bool,
+	validateAll bool,
+	changed sets.Set[string],
 ) error {
 	var node *corev1.Node
 	var nodeLoaded bool
@@ -62,7 +66,10 @@ func (r *KernelCacheNodeReconciler) updateCacheStatuses(
 		if err != nil {
 			return fmt.Errorf("inspect preparation Pods for KernelCache %s/%s: %w", kernelCache.Namespace, kernelCache.Name, err)
 		}
-		if validateImages && (job == nil || cacheInfo.State == v1alpha1.KernelCacheNodePreparationStateReady) && !nodeLoaded {
+		validate := (validateAll || changed.Has(cacheKey)) &&
+			(job == nil || cacheInfo.State == v1alpha1.KernelCacheNodePreparationStateReady) &&
+			!justPulled(job, time.Now())
+		if validate && !nodeLoaded {
 			node = &corev1.Node{}
 			if err := r.Get(ctx, client.ObjectKey{Name: r.NodeName}, node); err != nil {
 				return fmt.Errorf("get Node %q for image validation: %w", r.NodeName, err)
@@ -70,7 +77,7 @@ func (r *KernelCacheNodeReconciler) updateCacheStatuses(
 			nodeLoaded = true
 		}
 		state, message := cachePreparationState(job, cacheInfo, podFailureMessage)
-		if validateImages && (job == nil || cacheInfo.State == v1alpha1.KernelCacheNodePreparationStateReady) {
+		if validate {
 			state, message = cacheImageValidationState(cacheInfo, node)
 		}
 		if state != cacheInfo.State || message != cacheInfo.Message {
@@ -200,6 +207,12 @@ func preparationState(
 		return current, "OCI artifact was prefetched on the node"
 	}
 	return v1alpha1.KernelCacheNodePreparationStatePending, "waiting for the OCI prefetch Job"
+}
+
+// justPulled reports whether a prefetch Job ended so recently that the node may not list its image yet.
+func justPulled(job *batchv1.Job, now time.Time) bool {
+	return job != nil && jobCompleted(job) && job.Status.CompletionTime != nil &&
+		now.Sub(job.Status.CompletionTime.Time) < nodeImagesDelay
 }
 
 func nodeContainsImage(node *corev1.Node, imageReference string) bool {
