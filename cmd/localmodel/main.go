@@ -25,6 +25,7 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth/gcp"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -294,6 +295,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	// The webhook asks the registry for the image of a cache whenever a Pod could load it, and the
+	// controller then updates the state of the KernelCache.
+	imageProbe, lostImages := &registry.Probe{}, make(chan event.GenericEvent, 100)
+
 	// Setup KernelCache preparation and aggregation controller.
 	setupLog.Info("Setting up v1alpha1 KernelCache controller")
 	if err = (&kernelcachecontroller.KernelCacheReconciler{
@@ -302,7 +307,8 @@ func main() {
 		Recorder: mgr.GetEventRecorder("localmodelcache-controller"),
 		Log:      ctrl.Log.WithName("v1alpha1Controllers").WithName("KernelCache"),
 
-		ImageProbe: &registry.Probe{TTL: kernelcachecontroller.ImageProbeTTL},
+		ImageProbe: imageProbe,
+		LostImages: lostImages,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "v1alpha1Controllers", "KernelCache")
 		os.Exit(1)
@@ -331,7 +337,8 @@ func main() {
 			Reader:        mgr.GetAPIReader(),
 			Clientset:     clientSet,
 			Decoder:       admission.NewDecoder(mgr.GetScheme()),
-			RegistryProbe: &registry.Probe{},
+			RegistryProbe: imageProbe,
+			LostImages:    lostImages,
 			Blocked:       blockedPods,
 			Recorder:      mgr.GetEventRecorder("localmodelcache-controller"),
 		},

@@ -58,6 +58,3 @@ type (
 	KernelCacheNodeReconciler              = reconcilers.KernelCacheNodeReconciler
 	KernelCacheReconciler                  = reconcilers.KernelCacheReconciler
 )
-
-// ImageProbeTTL is how long the KernelCacheReconciler reuses what the registry said about an image.
-const ImageProbeTTL = reconcilers.ImageProbeTTL

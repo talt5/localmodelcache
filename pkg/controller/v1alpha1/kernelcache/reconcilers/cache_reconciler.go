@@ -29,6 +29,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
@@ -49,6 +50,8 @@ type KernelCacheReconciler struct {
 	// ImageProbe, when set, finds caches whose image is gone from the registry. It reuses its
 	// answers between the many times that a KernelCache is reconciled.
 	ImageProbe *registry.Probe
+	// LostImages, when set, brings the caches whose image the webhook did not find in the registry.
+	LostImages <-chan event.GenericEvent
 }
 
 const (
@@ -78,10 +81,11 @@ const (
 	// or not trusted: somebody may have signed it since, or changed the trust bundle.
 	failedVerificationRetryDelay = 10 * time.Minute
 	// imageCheckInterval is how often the registry is asked whether it still has the image of a
-	// cache. Nothing tells the controller when somebody deletes it there.
+	// cache. The webhook tells the controller sooner when a Pod could have had the cache.
 	imageCheckInterval = time.Hour
-	// ImageProbeTTL is how long the answer is reused.
-	ImageProbeTTL = 10 * time.Minute
+	// imageAnswerMaxAge is how long the answer is reused, and how often the registry is asked for a
+	// missing image.
+	imageAnswerMaxAge = 10 * time.Minute
 )
 
 // storageErrorRetry brings back a KernelCache with the reason StorageError. Most of its causes are
@@ -229,7 +233,7 @@ func (r *KernelCacheReconciler) checkImage(ctx context.Context, kernelCache *v1a
 		reader = r.Client
 	}
 	image := kernelCache.Spec.Artifact.ImageReference
-	err := r.ImageProbe.Check(ctx, reader, kernelCache.Namespace, config.Registry, image)
+	err := r.ImageProbe.Check(ctx, imageAnswerMaxAge, reader, kernelCache.Namespace, config.Registry, image)
 	if !errors.Is(err, registry.ErrImageNotFound) {
 		// A registry that does not answer says nothing about the image.
 		return imageCheckInterval
@@ -238,7 +242,7 @@ func (r *KernelCacheReconciler) checkImage(ctx context.Context, kernelCache *v1a
 	aggregate.NodesReady = 0
 	aggregate.Reason = reasonImageNotFound
 	aggregate.Message = err.Error() + "; Pods start without this cache. Delete the KernelCache, and the next Pod captures again"
-	return ImageProbeTTL
+	return imageAnswerMaxAge
 }
 
 func kernelCacheNodeGroupName(kernelCache *v1alpha1.KernelCache, defaultNodeGroup string) string {

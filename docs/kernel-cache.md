@@ -459,6 +459,25 @@ the chart grants. A policy that refuses ephemeral containers, as some do against
 fails the capture with `CaptureRefused`. Allow the controller's ServiceAccount, then delete the
 `KernelCacheCapture`, and the next Pod captures.
 
+### Let a rollout wait for its cache
+
+A rollout starts the next Pod as soon as the first one is ready, and the capture only begins then. So the
+next Pods start without a cache too, until a node has the new one. They do not capture again. With
+`minReadySeconds`, the rollout waits after each Pod:
+
+```yaml
+spec:
+  minReadySeconds: 180
+  progressDeadlineSeconds: 1800
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+```
+
+Choose a time that covers the capture and the pull of the cache by a node. `progressDeadlineSeconds`,
+ten minutes by default, must cover that and the start of a Pod without a cache.
+
 ## Caches that the runtime ignores
 
 To see whether a start used its cache, read

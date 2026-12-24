@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
@@ -136,6 +137,8 @@ func TestACacheWhoseImageIsGoneIsLeftOut(t *testing.T) {
 	cluster.setImage(t, &l4, host+"/team/l4"+testDigest)
 	cluster.addNode(t, "node-a", "nvidia.com/gpu", []string{teslaT4}, t4)
 	cluster.addNode(t, "node-b", "nvidia.com/gpu", []string{nvidiaL4}, l4)
+	lost := make(chan event.GenericEvent, 1)
+	cluster.mutator.LostImages = lost
 
 	pod, warnings := cluster.admitWithWarnings(t)
 	require.Equal(t, []string{nvidiaL4}, offeredModels(t, pod))
@@ -144,9 +147,36 @@ func TestACacheWhoseImageIsGoneIsLeftOut(t *testing.T) {
 		require.False(t, volume.Image != nil && strings.Contains(volume.Image.Reference, "/team/t4"), "the kubelet would pull it")
 	}
 	require.Contains(t, warnings, "KernelCache team/t4 fits the Pod, but the registry does not have the image")
-	require.Contains(t, warnings, "delete the KernelCache")
+	require.Contains(t, warnings, "; delete KernelCache team/t4. Pods start without a kernel cache until a Pod has captured a new one and a node has it")
 	require.NotContains(t, warnings, "team/l4")
 	require.True(t, hasCapturePlan(pod), "another cache can replace the lost one")
+
+	require.Len(t, lost, 1, "the controller learns which cache lost its image")
+	require.Equal(t, client.ObjectKey{Namespace: "team", Name: "t4"}, client.ObjectKeyFromObject((<-lost).Object))
+	lost <- event.GenericEvent{}
+	cluster.admitWithWarnings(t) // must not wait for a controller that is busy, or not the leader
+}
+
+// During a rollout the next Pods can start before a node has the cache that the first one captured. Their
+// owner must not take the new cache for the one to delete.
+func TestAMissingImageNamesTheCacheThatReplacesIt(t *testing.T) {
+	cluster := newGPUCluster(t)
+	host := onlyRegistry(t, "team/new")
+	settings := `{"enabled": true, "artifactSecurity": {"mode": "none"}, "mcvImage": "example/mcv:test", "registry": {"insecure": true, "endpoint": "` + host + `"}}`
+	cluster.mutator = cluster.podMutatorFixture.mutator(t, settings)
+	cluster.mutator.RegistryProbe = &registry.Probe{Timeout: time.Second}
+	old, other, replacement := cluster.cache(t, "a-old", teslaT4), cluster.cache(t, "b-other", nvidiaL4), cluster.cache(t, "c-new", teslaT4)
+	cluster.setImage(t, &old, host+"/team/old"+testDigest)
+	cluster.setImage(t, &other, host+"/team/new"+testDigest)
+	cluster.setImage(t, &replacement, host+"/team/new"+testDigest)
+	cluster.addNode(t, "node-a", "nvidia.com/gpu", []string{teslaT4}, old)
+	cluster.addNode(t, "node-b", "nvidia.com/gpu", []string{nvidiaL4})
+
+	pod, warnings := cluster.admitWithWarnings(t)
+	require.Empty(t, mountedCaches(pod))
+	require.Contains(t, warnings, "; delete KernelCache team/a-old, which KernelCache team/c-new replaces once Pods can load it")
+	require.Contains(t, warnings, "KernelCache team/c-new fits the Pod, but no node has it ready yet")
+	require.NotContains(t, warnings, "delete KernelCache team/c-new")
 }
 
 // Two caches can fit a Pod, such as after its Deployment was created again. The next one is taken when

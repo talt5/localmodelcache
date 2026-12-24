@@ -30,6 +30,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
@@ -45,6 +46,9 @@ const (
 	kernelCacheSourceVolumeName = "kernel-cache-source"
 	kernelCacheSourceMountPath  = "/var/run/gkm/kernel-cache"
 	kernelCacheTargetVolumeName = "kernel-cache-runtime"
+
+	// imageAnswerMaxAge is how long the webhook goes by what a registry said about an image.
+	imageAnswerMaxAge = 10 * time.Second
 )
 
 // cachesOfPod is what the webhook found among the kernel caches that fit a Pod. The targets are what
@@ -101,6 +105,9 @@ func (m *PodMutator) injectKernelCacheArtifact(
 		if !candidate.captureAgain && !slices.Contains(caches.waiting, target) {
 			caches.waiting = append(caches.waiting, target)
 		}
+		if candidate.lostImage {
+			candidate.problem = fmt.Errorf("%w; %s", candidate.problem, lostImageAdvice(candidate, fitting))
+		}
 		logger.Info("KernelCache is not mounted", "kernelCache", client.ObjectKeyFromObject(candidate.cache), "pod", pod.GenerateName, "namespace", pod.Namespace, "reason", candidate.problem.Error())
 		caches.problems = append(caches.problems, fmt.Sprintf("KernelCache %s fits the Pod, but %v", client.ObjectKeyFromObject(candidate.cache), candidate.problem))
 	}
@@ -120,15 +127,37 @@ func (m *PodMutator) checkImages(ctx context.Context, namespace string, cfg *ker
 			continue
 		}
 		group.Go(func() {
-			err := m.RegistryProbe.Check(ctx, m.reader(), namespace, cfg.Registry, candidate.cache.Spec.Artifact.ImageReference)
+			err := m.RegistryProbe.Check(ctx, imageAnswerMaxAge, m.reader(), namespace, cfg.Registry, candidate.cache.Spec.Artifact.ImageReference)
 			if errors.Is(err, registry.ErrImageNotFound) {
-				candidate.captureAgain = true
-				err = fmt.Errorf("%w; delete the KernelCache, and the next Pod captures again", err)
+				candidate.captureAgain, candidate.lostImage = true, true
+				m.reportLostImage(candidate.cache)
 			}
 			candidate.problem = err
 		})
 	}
 	group.Wait()
+}
+
+// reportLostImage lets the controller update the state of a cache whose image is gone. The controller
+// asks the registry itself only once in a while. It never waits: the controller may be busy, or run in
+// another replica.
+func (m *PodMutator) reportLostImage(cache *v1alpha1.KernelCache) {
+	select {
+	case m.LostImages <- event.GenericEvent{Object: cache.DeepCopy()}:
+	default:
+	}
+}
+
+// lostImageAdvice says which cache to delete, and what comes after it: during a rollout the next Pods can
+// start before a node has the cache that the first one captured.
+func lostImageAdvice(lost *kernelCacheCandidate, fitting []*kernelCacheCandidate) string {
+	advice := fmt.Sprintf("delete KernelCache %s", client.ObjectKeyFromObject(lost.cache))
+	for _, other := range fitting {
+		if !other.captureAgain && targetOf(other.cache) == targetOf(lost.cache) {
+			return fmt.Sprintf("%s, which KernelCache %s replaces once Pods can load it", advice, client.ObjectKeyFromObject(other.cache))
+		}
+	}
+	return advice + ". Pods start without a kernel cache until a Pod has captured a new one and a node has it"
 }
 
 // findKernelCaches returns the KernelCaches that fit a Pod and the nodes that it can land on, those
