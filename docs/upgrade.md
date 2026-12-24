@@ -1,6 +1,6 @@
 # Upgrade
 
-## From v0.8 to v0.9
+## From v0.8.0 to v0.8.1
 
 Upgrade the CRD chart first, then `localmodelcache`.
 
