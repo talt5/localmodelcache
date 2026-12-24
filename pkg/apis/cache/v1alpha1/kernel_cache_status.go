@@ -28,7 +28,9 @@ const (
 	KernelCacheStatePending   KernelCacheState = "Pending"
 	KernelCacheStatePreparing KernelCacheState = "Preparing"
 	KernelCacheStateReady     KernelCacheState = "Ready"
-	KernelCacheStateError     KernelCacheState = "Error"
+	// KernelCacheStateDegraded is the state of a cache that some nodes have and others cannot get.
+	KernelCacheStateDegraded KernelCacheState = "Degraded"
+	KernelCacheStateError    KernelCacheState = "Error"
 )
 
 // KernelCacheArtifactSecurityState represents a signing or verification outcome.
@@ -155,7 +157,8 @@ type KernelCacheCounts struct {
 	// +kubebuilder:validation:Minimum=0
 	NodeCount int `json:"nodeCount"`
 
-	// NodesReady is the number of nodes where the cache is ready.
+	// NodesReady is the number of nodes where the cache is ready. It is zero while the registry does
+	// not have the image, since no Pod loads the cache then.
 	// +kubebuilder:validation:Minimum=0
 	NodesReady int `json:"nodesReady"`
 
@@ -171,8 +174,10 @@ type KernelCacheCounts struct {
 // KernelCacheStatus defines the observed state of a KernelCache.
 // +k8s:openapi-gen=true
 type KernelCacheStatus struct {
-	// State is the aggregate node preparation state.
-	// +kubebuilder:validation:Enum=Pending;Preparing;Ready;Error
+	// State is the aggregate node preparation state. Degraded means that some nodes have the cache and
+	// others cannot get it. Error means that no node can get it, or that the cache itself or its
+	// settings have a problem.
+	// +kubebuilder:validation:Enum=Pending;Preparing;Ready;Degraded;Error
 	// +optional
 	State KernelCacheState `json:"state,omitempty"`
 

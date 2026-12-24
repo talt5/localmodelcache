@@ -438,6 +438,15 @@ kubectl get kernelcaches -n <namespace>
 kubectl describe kernelcache <cache> -n <namespace>
 ```
 
+| State | Means |
+| --- | --- |
+| `Pending`, `Preparing` | Not all nodes have the cache yet. Pods load it as soon as one node has it. |
+| `Ready` | All nodes have the cache. |
+| `Degraded` | Some nodes have the cache, and others cannot get it. Pods that can land on one of the others start without it, and the rest load it. |
+| `Error` | No node can get the cache, or the cache itself or its settings have a problem, such as a missing image. Pods start without a cache that they cannot load. |
+
+The `REASON` column says why, and the message of the condition says more:
+
 | Reason | Means |
 | --- | --- |
 | `FeatureDisabled` | The kernel cache is turned off in `localmodelcache-config`. |
@@ -451,7 +460,7 @@ kubectl describe kernelcache <cache> -n <namespace>
 | `VerifierUnavailable` | The CA that signatures are checked with, `kernelcache.artifactSecurity.cert.trustBundle`, could not be read. The controller tries again every minute. |
 | `StorageError` | The controller could not start pulling its image onto the nodes, for example because the kernel cache job namespace is missing or a quota refuses the Jobs. The message says why, and the controller tries again every minute. |
 | `WaitingForPreparation`, `Preparing` | The nodes are pulling its image. |
-| `PreparationFailed` | A node could not pull its image. |
+| `PreparationFailed` | Nodes could not pull its image. The message names them, and says why for the first. The state is `Degraded` when other nodes have the cache. |
 | `ImageNotFound` | The registry no longer has its image, so Pods start without it. The controller asks the registry every hour, and every ten minutes once the image is missing. Delete the `KernelCache`, and the next Pod captures again. |
 | `CacheReady` | The nodes can mount it. |
 

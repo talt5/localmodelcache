@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -331,7 +332,9 @@ func aggregateKernelCacheNodeStatuses(
 		Reason:    reasonWaitingForPreparation,
 		Message:   "waiting for node cache preparation status",
 	}
-	for _, nodeName := range expectedNodes {
+	failed, problem := []string{}, ""
+	// The message must not change with the order in which the cache lists the nodes.
+	for _, nodeName := range slices.Sorted(slices.Values(expectedNodes)) {
 		cacheInfo, exists := nodeStatuses[nodeName]
 		if !exists {
 			aggregate.NodesPreparing++
@@ -342,8 +345,9 @@ func aggregateKernelCacheNodeStatuses(
 			aggregate.NodesReady++
 		case v1alpha1.KernelCacheNodePreparationStateError:
 			aggregate.NodesError++
-			if aggregate.Message == "waiting for node cache preparation status" && cacheInfo.Message != "" {
-				aggregate.Message = cacheInfo.Message
+			failed = append(failed, nodeName)
+			if problem == "" && cacheInfo.Message != "" {
+				problem = " On " + nodeName + ": " + cacheInfo.Message
 			}
 		default:
 			aggregate.NodesPreparing++
@@ -354,6 +358,13 @@ func aggregateKernelCacheNodeStatuses(
 	case aggregate.NodesError > 0:
 		aggregate.State = v1alpha1.KernelCacheStateError
 		aggregate.Reason = reasonPreparationFailed
+		aggregate.Message = fmt.Sprintf("%d of %d nodes cannot get the cache: %s.", aggregate.NodesError, aggregate.NodeCount, listNodes(failed))
+		if aggregate.NodesReady > 0 {
+			aggregate.State = v1alpha1.KernelCacheStateDegraded
+			// The webhook leaves the cache out of a Pod that can land on a node that cannot get it.
+			aggregate.Message += " Pods that can land on none of them still load it."
+		}
+		aggregate.Message += problem
 	case aggregate.NodeCount > 0 && aggregate.NodesReady == aggregate.NodeCount:
 		aggregate.State = v1alpha1.KernelCacheStateReady
 		aggregate.Reason = reasonCacheReady
@@ -364,6 +375,15 @@ func aggregateKernelCacheNodeStatuses(
 		aggregate.Message = "cache preparation is in progress"
 	}
 	return aggregate
+}
+
+// listNodes names the first nodes, since a group can have hundreds of them.
+func listNodes(names []string) string {
+	const most = 5
+	if len(names) <= most {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(names[:most], ", "), len(names)-most)
 }
 
 func conditionStatusForKernelCacheState(state v1alpha1.KernelCacheState) metav1.ConditionStatus {

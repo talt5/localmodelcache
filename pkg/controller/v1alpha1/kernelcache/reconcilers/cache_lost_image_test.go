@@ -103,9 +103,12 @@ func TestKernelCacheWhoseImageIsGoneSaysSo(t *testing.T) {
 			condition := meta.FindStatusCondition(cache.Status.Conditions, kernelCacheReadyConditionType)
 			require.NotNil(t, condition)
 			require.Equal(t, test.reason, condition.Reason)
-			require.EqualValues(t, 1, cache.Status.Counts.NodesReady, "the nodes still have it")
+			require.Equal(t, 1, cache.Status.Counts.NodeCount)
 			if test.reason == reasonImageNotFound {
+				require.Zero(t, cache.Status.Counts.NodesReady, "no Pod gets what the node still has")
 				require.Contains(t, condition.Message, "Delete the KernelCache")
+			} else {
+				require.Equal(t, 1, cache.Status.Counts.NodesReady)
 			}
 		})
 	}

@@ -1,5 +1,15 @@
 # Upgrade
 
+## From v0.8 to v0.9
+
+Upgrade the CRD chart first, then `localmodelcache`.
+
+**A `KernelCache` that only some nodes cannot get is `Degraded`.** Its `status.state` was `Error`, although
+Pods on the other nodes load it. **Action required** if a script or an alert looks for `Error`: look for
+`Degraded` as well. The `Ready` condition stays `False` for both.
+
+`kubectl get kernelcaches` now shows the reason of the state and how many nodes have the cache.
+
 ## From v0.7 to v0.8
 
 Upgrade the CRD chart first, then `localmodelcache`.

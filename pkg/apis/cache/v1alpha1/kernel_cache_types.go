@@ -28,6 +28,9 @@ import (
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=kc
 // +kubebuilder:printcolumn:name="State",type=string,JSONPath=".status.state"
+// +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
+// +kubebuilder:printcolumn:name="Ready-Nodes",type=integer,JSONPath=".status.counts.nodesReady"
+// +kubebuilder:printcolumn:name="Nodes",type=integer,JSONPath=".status.counts.nodeCount"
 // +kubebuilder:printcolumn:name="GPU",type=string,JSONPath=".spec.artifact.gpuModel"
 // +kubebuilder:printcolumn:name="CPU",type=string,JSONPath=".spec.artifact.cpuModel"
 // +kubebuilder:printcolumn:name="MountType",type=string,JSONPath=".status.mountType"
