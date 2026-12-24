@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -471,20 +472,28 @@ func requireWritableCopy(t *testing.T, path string) {
 	require.NoError(t, file.Close())
 }
 
-// SQLite updates the database of cuTile's kernels at each lookup, which a link into the read-only
-// image volume refuses, so the runtime gets a copy of databases of any size.
-func TestKernelCacheLinkerCopiesDatabases(t *testing.T) {
+// SQLite updates the database of cuTile's kernels at each lookup, and vLLM and SGLang write the index of
+// their compiled graphs again when they compile another one. A link into the read-only image volume
+// refuses both, so the runtime gets a copy of those files, whatever their size.
+func TestKernelCacheLinkerCopiesWhatRuntimesRewrite(t *testing.T) {
 	requireGNUTools(t)
 	source, target := t.TempDir(), filepath.Join(t.TempDir(), "cache")
-	require.NoError(t, os.MkdirAll(filepath.Join(source, "cutile"), 0o750))
 	content := append([]byte("captured"), make([]byte, 2<<20)...)
-	for _, name := range []string{"cache.db", "cache.db-wal", "kernel.so"} {
-		require.NoError(t, os.WriteFile(filepath.Join(source, "cutile", name), content, 0o400))
+	rewritten := []string{
+		filepath.Join("cutile", "cache.db"),
+		filepath.Join("cutile", "cache.db-wal"),
+		filepath.Join("torch_compile_cache", "rank_0_0", "vllm_compile_cache.py"),
+		filepath.Join("sglang", "torch_compile_cache", "rank_0_0", "sglang_compile_cache.py"),
+	}
+	kernel := filepath.Join("cutile", "kernel.so")
+	for _, name := range append([]string{kernel}, rewritten...) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(source, name)), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(source, name), content, 0o400))
 	}
 	require.Equal(t, "team/cache", runLinker(t, driverRoot(t, nil), nil, "", testCPU, "team/cache", source, target).KernelCache)
 
-	for _, name := range []string{"cache.db", "cache.db-wal"} {
-		path := filepath.Join(target, "cutile", name)
+	for _, name := range rewritten {
+		path := filepath.Join(target, name)
 		info, err := os.Lstat(path)
 		require.NoError(t, err)
 		require.True(t, info.Mode().IsRegular(), name)
@@ -492,8 +501,49 @@ func TestKernelCacheLinkerCopiesDatabases(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, file.Close())
 	}
-	_, err := os.Readlink(filepath.Join(target, "cutile", "kernel.so"))
+	_, err := os.Readlink(filepath.Join(target, kernel))
 	require.NoError(t, err, "other large files stay linked")
+}
+
+// FlashInfer runs ninja in the folder of each module at every start. Ninja compiles again when the dates
+// differ from those that it recorded, and FlashInfer names what it builds by the paths that links lead
+// to, which are in the read-only image volume. So everything next to a build.ninja is a copy with the
+// date that it was captured with.
+func TestKernelCacheLinkerCopiesNinjaBuilds(t *testing.T) {
+	requireGNUTools(t)
+	source, target := t.TempDir(), filepath.Join(t.TempDir(), "cache")
+	module := filepath.Join("flashinfer", "cached_ops", "module")
+	content := append([]byte("captured"), make([]byte, 2<<20)...)
+	built := time.Date(2026, 12, 23, 20, 47, 4, 939817162, time.UTC)
+	write := func(name string, content []byte) {
+		t.Helper()
+		path := filepath.Join(source, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+		require.NoError(t, os.WriteFile(path, content, 0o400))
+		require.NoError(t, os.Chtimes(path, time.Time{}, built))
+	}
+	names := []string{"build.ninja", ".ninja_log", ".ninja_deps", "module.cuda.o", "module.so"}
+	for _, name := range names[:2] {
+		write(filepath.Join(module, name), []byte("captured"))
+	}
+	for _, name := range names[2:] {
+		write(filepath.Join(module, name), content)
+	}
+	write(filepath.Join("flashinfer", "cached_ops", "large"), content)
+	require.Equal(t, "team/cache", runLinker(t, driverRoot(t, nil), nil, "", testCPU, "team/cache", source, target).KernelCache)
+
+	for _, name := range names {
+		path := filepath.Join(target, module, name)
+		info, err := os.Lstat(path)
+		require.NoError(t, err)
+		require.True(t, info.Mode().IsRegular(), "%s is a copy", name)
+		require.True(t, built.Equal(info.ModTime()), "%s has the date %s", name, info.ModTime())
+		file, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- test directory
+		require.NoError(t, err, "ninja can write %s", name)
+		require.NoError(t, file.Close())
+	}
+	_, err := os.Readlink(filepath.Join(target, "flashinfer", "cached_ops", "large"))
+	require.NoError(t, err, "the files of other folders stay linked")
 }
 
 // Inductor opens the lock files it captured for writing. Links to them would point into the

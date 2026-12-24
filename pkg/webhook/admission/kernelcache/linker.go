@@ -95,11 +95,16 @@ link() {
         # Runtimes open their lock and log files for writing, which a link into the read-only
         # image volume refuses (EROFS). They create them again on demand.
         find "$target" -type l \( -name '*.lock' -o -name '*.log' \) -exec rm -f {} + &&
-        # Runtimes also rewrite some small files in place, such as vLLM's index of its compiled
-        # graphs, and databases of any size, such as cuTile's. They get copies of those; the other
+        # Runtimes also rewrite some small files in place, and databases of any size, such as
+        # cuTile's, and the index of the graphs that vLLM or SGLang compiled. They get copies of
+        # those, and of what is next to a build.ninja: FlashInfer runs ninja there at each start,
+        # with the paths that its links lead to, so ninja would write into the image volume. The
+        # copies keep their dates, by which ninja knows that there is nothing to build. The other
         # large files stay linked.
-        (cd "$source" && find . -type f ! -name '*.lock' ! -name '*.log' \( -size ` + kernelCacheLinkerCopyLimit + ` -o -name '*.db*' \) \
-            -exec cp --remove-destination --parents -t "$target" {} +)
+        (cd "$source" && find . -type f ! -name '*.lock' ! -name '*.log' \
+            \( -size ` + kernelCacheLinkerCopyLimit + ` -o -name '*.db*' -o -name '*_compile_cache.py' \
+            -o -execdir test -e build.ninja ';' \) \
+            -exec cp --remove-destination --preserve=timestamps --parents -t "$target" {} +)
 }
 problem=""
 gpus=0

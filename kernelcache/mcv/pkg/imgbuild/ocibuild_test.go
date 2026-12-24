@@ -766,6 +766,62 @@ func TestCreateChangedImage(t *testing.T) {
 	require.NotContains(t, files, "io.vllm.cache/torch_compile_cache/old/kept.bin", "a file from before the runtime started is not its cache")
 }
 
+// The files keep their dates, to the nanosecond: ninja compiles a kernel again when it is older than its
+// sources, or newer than ninja's record of it. A program stays one: Humming can keep the program that
+// calls its compiler in its cache. A capture that is tried again makes the same image.
+func TestCreateChangedImageKeepsDatesAndPrograms(t *testing.T) {
+	ctx := context.Background()
+	cacheDir := t.TempDir()
+	since := time.Now()
+	time.Sleep(20 * time.Millisecond)
+	type packed struct {
+		Date time.Time
+		Mode os.FileMode
+	}
+	want := map[string]packed{
+		"flashinfer/cached_ops/module/build.ninja": {time.Date(2026, 12, 23, 20, 45, 34, 927969620, time.UTC), 0o644},
+		"flashinfer/cached_ops/module/module.so":   {time.Date(2026, 12, 23, 20, 47, 4, 939817162, time.UTC), 0o644},
+		"humming/nvrtc_compile":                    {time.Date(2026, 12, 23, 20, 47, 5, 0, time.UTC), 0o755},
+	}
+	for file, made := range want {
+		target := filepath.Join(cacheDir, filepath.FromSlash(file))
+		require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o700))
+		// The runtime's umask does not reach the image.
+		require.NoError(t, os.WriteFile(target, []byte("\x7fELF"), made.Mode&0o700))
+		require.NoError(t, os.Chtimes(target, time.Time{}, made.Date))
+	}
+
+	imageName := newTestRegistry(t) + "/cache:dates"
+	result, err := (&ociBuilder{}).CreateChangedImageWithResult(imageName, cacheDir, since)
+	require.NoError(t, err)
+	require.Equal(t, CreateStateSucceeded, result.State)
+	ref, err := name.NewDigest(result.ImageReference, name.Insecure)
+	require.NoError(t, err)
+	image, err := remote.Image(ref, remote.WithContext(ctx))
+	require.NoError(t, err)
+	layers, err := image.Layers()
+	require.NoError(t, err)
+	reader, err := layers[0].Uncompressed()
+	require.NoError(t, err)
+	defer reader.Close()
+	got := map[string]packed{}
+	for tr := tar.NewReader(reader); ; {
+		header, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		if file, isCache := strings.CutPrefix(header.Name, "io.vllm.cache/"); isCache && header.Typeflag == tar.TypeReg {
+			got[file] = packed{header.ModTime.UTC(), header.FileInfo().Mode()}
+		}
+	}
+	require.Equal(t, want, got)
+
+	again, err := (&ociBuilder{}).CreateChangedImageWithResult(imageName, cacheDir, since)
+	require.NoError(t, err)
+	require.Equal(t, result.ImageReference, again.ImageReference)
+}
+
 // Packs the whole folder when it was empty at the time, as the folder that the webhook adds is.
 func TestCreateChangedImageOfAnEmptyFolder(t *testing.T) {
 	ctx := context.Background()

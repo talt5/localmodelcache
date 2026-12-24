@@ -107,6 +107,13 @@ When no explicit credential is configured, MCV uses the default registry keychai
 
 Credentials are checked against the target registry before a request is sent.
 
+## Dates and modes
+
+The files of the cache keep the time of their last change, to the nanosecond: libraries that build with
+ninja, such as FlashInfer, compile a kernel again when it is older than its sources, or newer than ninja's
+record of it. The files of the manifest have no date, so that pushing the same cache again makes the same
+image. Everyone can read the files, and a file that its owner could run stays a program (`0755`).
+
 ## Entries that are left out
 
 The snapshot and the image leave out, with a warning in the log of `--create`:

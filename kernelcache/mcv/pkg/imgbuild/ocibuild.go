@@ -417,7 +417,7 @@ func copyCacheFile(file cacheFile, destination string, size *sizeLimit) (changed
 		return false, err
 	}
 	copied, copyErr := io.Copy(dst, io.LimitReader(src, before.Size()))
-	if err := errors.Join(copyErr, dst.Close()); err != nil {
+	if err := errors.Join(copyErr, dst.Close(), cache.KeepMetadata(target, before)); err != nil {
 		return false, err
 	}
 	after, err := src.Stat()
@@ -527,9 +527,11 @@ func packageOCIImage(ctx context.Context, prep *buildContext, layerPath string) 
 		return nil, err
 	}
 	tw := tar.NewWriter(file)
-	writeErr := writeOCITree(ctx, tw, prep.CacheBuildDir, prep.CacheTag)
+	writeErr := writeOCITree(ctx, tw, prep.CacheBuildDir, prep.CacheTag, true)
 	if writeErr == nil {
-		writeErr = writeOCITree(ctx, tw, prep.ManifestBuildDir, prep.ManifestTag)
+		// The manifest is written anew by each attempt to push the cache. Its date would give each
+		// attempt another layer, and none would find what the one before it pushed.
+		writeErr = writeOCITree(ctx, tw, prep.ManifestBuildDir, prep.ManifestTag, false)
 	}
 	if err := errors.Join(writeErr, tw.Close(), file.Close()); err != nil {
 		return nil, fmt.Errorf("write OCI layer: %w", err)
@@ -557,7 +559,10 @@ func packageOCIImage(ctx context.Context, prep *buildContext, layerPath string) 
 	return mutate.ConfigMediaType(img, types.OCIConfigJSON), nil
 }
 
-func writeOCITree(ctx context.Context, tw *tar.Writer, directory, prefix string) error {
+// writeOCITree packs a directory below the prefix. With dates, the files keep the time of their last
+// change: libraries that build with ninja, such as FlashInfer, compile a kernel again when it is older
+// than its sources, or newer than ninja's record of it.
+func writeOCITree(ctx context.Context, tw *tar.Writer, directory, prefix string, dates bool) error {
 	normalizedPrefix, err := normalizeOCIPrefix(prefix)
 	if err != nil {
 		return err
@@ -580,10 +585,18 @@ func writeOCITree(ctx context.Context, tw *tar.Writer, directory, prefix string)
 		if err != nil {
 			return err
 		}
-		// Ownership and access modes belong to the artifact, not the producer UID.
+		// Ownership and access modes belong to the artifact, not the producer UID, but a program stays one.
 		header := &tar.Header{Name: path.Join(normalizedPrefix, filepath.ToSlash(relative)), Mode: 0o644, Size: info.Size(), Typeflag: tar.TypeReg}
 		if info.IsDir() {
 			header.Typeflag, header.Mode, header.Size = tar.TypeDir, 0o755, 0
+		} else {
+			if cache.IsProgram(info) {
+				header.Mode = 0o755
+			}
+			if dates {
+				// Without PAX, the writer rounds the time to a second, half of the times up.
+				header.ModTime, header.Format = info.ModTime(), tar.FormatPAX
+			}
 		}
 		if err := tw.WriteHeader(header); err != nil {
 			return err

@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	logging "github.com/sirupsen/logrus"
 
@@ -100,7 +101,29 @@ func WriteManifest(path string, manifest Manifest) error {
 	return nil
 }
 
-// CopyDir performs a native recursive copy of srcDir into dstDir
+// KeepMetadata gives the copy of a file what the libraries read of the original besides its content: the
+// time of its last change, by which those that build with ninja tell whether a kernel is up to date, and
+// whether it is a program.
+func KeepMetadata(copied string, original os.FileInfo) error {
+	info, err := os.Stat(copied)
+	if err != nil {
+		return err
+	}
+	if IsProgram(original) && !IsProgram(info) {
+		if err := os.Chmod(copied, info.Mode().Perm()|0o100); err != nil {
+			return err
+		}
+	}
+	return os.Chtimes(copied, time.Time{}, original.ModTime())
+}
+
+// IsProgram reports whether a file can be run. Humming can keep the program that calls its compiler in
+// its cache.
+func IsProgram(info os.FileInfo) bool {
+	return info.Mode()&0o111 != 0
+}
+
+// CopyDir performs a native recursive copy of srcDir into dstDir. The files keep their dates and modes.
 func CopyDir(srcDir, dstDir string) error {
 	return filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -127,10 +150,9 @@ func CopyDir(srcDir, dstDir string) error {
 		if err != nil {
 			return err
 		}
-		defer dstFile.Close()
 
-		_, err = io.Copy(dstFile, srcFile)
-		return err
+		_, copyErr := io.Copy(dstFile, srcFile)
+		return errors.Join(copyErr, dstFile.Close(), KeepMetadata(target, info))
 	})
 }
 
