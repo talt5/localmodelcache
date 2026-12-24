@@ -51,6 +51,24 @@ spec:
 If the agent, the DaemonSet `localmodelcache-kernelcache-agent`, does not run on a node of the group, look
 for an `InvalidNodeSelector` or `InvalidTolerations` event in `kubectl describe kernelcachenodegroup <group>`.
 
+### Pull access of the workloads
+
+A Pod pulls its caches, and `kernelcache.prefetchImage`, with its own credentials. The kubelet asks for
+them even when the node has the image already, since Kubernetes 1.35. Without access, the Pod waits in
+`Init:ErrImagePull` with `authentication required`.
+
+- **The registry of OpenShift:** every ServiceAccount has a pull secret for it. Kubernetes gives a Pod
+  the secrets of its ServiceAccount only when the Pod lists none, so a Deployment with
+  `imagePullSecrets` of its own loses that login. Link its secrets to the ServiceAccount, and remove
+  `imagePullSecrets` from the Pod template:
+
+  ```sh
+  oc secrets link <service account> <pull secret> --for=pull -n <namespace>
+  ```
+
+  The webhook warns about such a Pod with a `KernelCacheWarning` event.
+- **Another registry that asks for a login:** add a pull secret for it to the ServiceAccount.
+
 ## Opt in a Deployment
 
 A Deployment opts in with annotations on its Pod template:
