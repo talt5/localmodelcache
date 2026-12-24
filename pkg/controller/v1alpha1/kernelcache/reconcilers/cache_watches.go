@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
@@ -39,7 +40,7 @@ import (
 
 // SetupWithManager registers KC and the resources that can change its status.
 func (r *KernelCacheReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	controller := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.KernelCache{}).
 		Watches(&v1alpha1.KernelCacheCapture{}, handler.EnqueueRequestsFromMapFunc(r.enqueueKCForCompletedKCC)).
 		Watches(&v1alpha1.KernelCacheNodeGroup{}, handler.EnqueueRequestsFromMapFunc(r.enqueueKCsOnNodeGroupChange)).
@@ -48,8 +49,11 @@ func (r *KernelCacheReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.enqueueKCsOnConfigChange), builder.WithPredicates(predicate.NewPredicateFuncs(isLocalModelConfigMap))).
 		Watches(&corev1.ServiceAccount{}, handler.EnqueueRequestsFromMapFunc(r.enqueueKCsOnPrefetchAuthChange), builder.WithPredicates(prefetchAuthResourcePredicate())).
 		Watches(&rbacv1.RoleBinding{}, handler.EnqueueRequestsFromMapFunc(r.enqueueKCsOnPrefetchAuthChange), builder.WithPredicates(prefetchAuthResourcePredicate())).
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.enqueueKCOnPodUsageChange), builder.WithPredicates(consumerPodPredicate())).
-		Complete(r)
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.enqueueKCOnPodUsageChange), builder.WithPredicates(consumerPodPredicate()))
+	if r.LostImages != nil {
+		controller = controller.WatchesRawSource(source.Channel(r.LostImages, &handler.EnqueueRequestForObject{}))
+	}
+	return controller.Complete(r)
 }
 
 // isLocalModelConfigMap reports whether obj is the localmodelcache-config ConfigMap that

@@ -36,6 +36,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registry"
 )
 
@@ -95,6 +96,13 @@ func TestKernelCacheWhoseImageIsGoneSaysSo(t *testing.T) {
 			).Build()
 			reconciler := &KernelCacheReconciler{Client: k8sClient, Reader: k8sClient, Log: logr.Discard(), ImageProbe: &registry.Probe{}}
 
+			if test.reason == reasonImageNotFound {
+				// The webhook found it just now. The controller must not go by its older answer.
+				reconciler.ImageProbe = &registry.Probe{}
+				config := kernelcacheconfig.KernelCacheRegistryConfig{Insecure: true, Endpoint: host}
+				require.ErrorIs(t, reconciler.ImageProbe.Check(t.Context(), time.Nanosecond, nil, "team", config, cache.Spec.Artifact.ImageReference), registry.ErrImageNotFound)
+				server.Close()
+			}
 			result, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cache)})
 			require.NoError(t, err)
 			require.Equal(t, test.again, result.RequeueAfter)

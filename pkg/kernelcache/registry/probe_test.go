@@ -83,13 +83,57 @@ func TestProbeFindsTheImageOnce(t *testing.T) {
 	host, image, requests := cacheRegistry(t, 0)
 	probe := &Probe{}
 	config := kernelcacheconfig.KernelCacheRegistryConfig{Insecure: true, Endpoint: host}
-	require.NoError(t, probe.Check(t.Context(), nil, "team", config, image))
-	require.NoError(t, probe.Check(t.Context(), nil, "team", config, image))
+	require.NoError(t, probe.Check(t.Context(), time.Minute, nil, "team", config, image))
+	require.NoError(t, probe.Check(t.Context(), time.Minute, nil, "team", config, image))
 	require.Equal(t, int32(1), requests.Load(), "the answer is reused")
 
 	// Another image of the same registry is another question.
-	require.ErrorIs(t, probe.Check(t.Context(), nil, "team", config, host+"/team/cache"+testDigest), ErrImageNotFound)
+	require.ErrorIs(t, probe.Check(t.Context(), time.Minute, nil, "team", config, host+"/team/cache"+testDigest), ErrImageNotFound)
 	require.Equal(t, int32(2), requests.Load())
+
+	// The webhook wants a newer answer than the controller, which then has it as well.
+	time.Sleep(2 * time.Millisecond)
+	require.NoError(t, probe.Check(t.Context(), time.Millisecond, nil, "team", config, image))
+	require.Equal(t, int32(3), requests.Load(), "an answer that is too old is not reused")
+	require.NoError(t, probe.Check(t.Context(), time.Minute, nil, "team", config, image))
+	require.Equal(t, int32(3), requests.Load())
+}
+
+// The registry of OpenShift answers a request for an image by its digest with an internal error when the
+// image stream is gone, and says only when asked for the tags that it does not know the repository.
+func TestProbeFindsThatTheRepositoryIsGone(t *testing.T) {
+	const unknown = `{"errors":[{"code":"NAME_UNKNOWN","message":"repository name not known to registry"}]}`
+	for name, test := range map[string]struct {
+		tagsStatus int
+		tags       string
+		endpoint   string
+		gone       bool
+	}{
+		"the registry does not know the repository": {tagsStatus: http.StatusNotFound, tags: unknown, gone: true},
+		"the repository is there":                   {tagsStatus: http.StatusOK, tags: `{"name":"team/cache","tags":[]}`},
+		"the registry is broken":                    {tagsStatus: http.StatusInternalServerError},
+		"a proxy does not know the path":            {tagsStatus: http.StatusNotFound, tags: "not found"},
+		"the controller may not read it":            {tagsStatus: http.StatusUnauthorized, tags: `{"errors":[{"code":"UNAUTHORIZED"}]}`},
+		"somebody else's registry":                  {tagsStatus: http.StatusNotFound, tags: unknown, endpoint: "registry.example"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.Contains(r.URL.Path, "/manifests/"):
+					w.WriteHeader(http.StatusInternalServerError)
+				case strings.HasSuffix(r.URL.Path, "/tags/list"):
+					w.WriteHeader(test.tagsStatus)
+					_, _ = io.WriteString(w, test.tags)
+				}
+			}))
+			defer server.Close()
+			host := registryHost(t, server)
+			config := kernelcacheconfig.KernelCacheRegistryConfig{Insecure: true, Endpoint: cmp.Or(test.endpoint, host)}
+			err := (&Probe{}).Check(t.Context(), time.Minute, nil, "team", config, host+"/team/cache"+testDigest)
+			require.Error(t, err)
+			require.Equal(t, test.gone, errors.Is(err, ErrImageNotFound), err)
+		})
+	}
 }
 
 // A Pod with a cache whose image is gone would wait in ImagePullBackOff for good. The kubelet may have
@@ -112,7 +156,7 @@ func TestProbeTellsAGoneImageFromOtherAnswers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			host, image, requests := cacheRegistry(t, test.status)
 			config := kernelcacheconfig.KernelCacheRegistryConfig{Insecure: true, Endpoint: cmp.Or(test.endpoint, host)}
-			err := (&Probe{}).Check(t.Context(), nil, "team", config, image)
+			err := (&Probe{}).Check(t.Context(), time.Minute, nil, "team", config, image)
 			require.Equal(t, int32(1), requests.Load(), "a registry in trouble is asked once")
 			require.Equal(t, test.gone, errors.Is(err, ErrImageNotFound), err)
 			if test.gone || test.fails {
@@ -139,8 +183,8 @@ func TestProbeUsesTheRegistryCA(t *testing.T) {
 	}
 	image := registryHost(t, server) + "/team/cache" + testDigest
 
-	require.NoError(t, (&Probe{}).Check(t.Context(), reader, "team", withCA, image))
-	require.Error(t, (&Probe{}).Check(t.Context(), reader, "team", kernelcacheconfig.KernelCacheRegistryConfig{}, image),
+	require.NoError(t, (&Probe{}).Check(t.Context(), time.Minute, reader, "team", withCA, image))
+	require.Error(t, (&Probe{}).Check(t.Context(), time.Minute, reader, "team", kernelcacheconfig.KernelCacheRegistryConfig{}, image),
 		"without the CA the registry's certificate is not trusted")
 }
 
@@ -149,10 +193,10 @@ func TestProbeUsesTheRegistryCA(t *testing.T) {
 func TestProbeUsesPlainHTTPOnlyWhereItIsConfigured(t *testing.T) {
 	host, image, requests := cacheRegistry(t, 0)
 	config := kernelcacheconfig.KernelCacheRegistryConfig{Endpoint: host}
-	require.ErrorContains(t, (&Probe{}).Check(t.Context(), nil, "team", config, image), "registry "+host+" is unreachable")
+	require.ErrorContains(t, (&Probe{}).Check(t.Context(), time.Minute, nil, "team", config, image), "registry "+host+" is unreachable")
 	require.Zero(t, requests.Load())
 	config.Insecure = true
-	require.NoError(t, (&Probe{}).Check(t.Context(), nil, "team", config, image))
+	require.NoError(t, (&Probe{}).Check(t.Context(), time.Minute, nil, "team", config, image))
 }
 
 func TestProbeRejectsAnUnreachableRegistry(t *testing.T) {
@@ -162,6 +206,6 @@ func TestProbeRejectsAnUnreachableRegistry(t *testing.T) {
 	require.NoError(t, listener.Close())
 
 	probe := &Probe{Timeout: time.Second}
-	err = probe.Check(t.Context(), nil, "team", kernelcacheconfig.KernelCacheRegistryConfig{Insecure: true}, address+"/team/cache"+testDigest)
+	err = probe.Check(t.Context(), time.Minute, nil, "team", kernelcacheconfig.KernelCacheRegistryConfig{Insecure: true}, address+"/team/cache"+testDigest)
 	require.ErrorContains(t, err, address)
 }

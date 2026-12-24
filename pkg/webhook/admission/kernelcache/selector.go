@@ -43,6 +43,8 @@ type kernelCacheCandidate struct {
 	problem error
 	// captureAgain is set for a cache that will never be usable: a Pod may capture another one.
 	captureAgain bool
+	// lostImage is set for a cache whose image is gone from the registry.
+	lostImage bool
 }
 
 // fittingKernelCaches returns the caches that fit the identity of a Pod and a GPU or CPU model that

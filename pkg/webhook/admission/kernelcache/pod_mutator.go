@@ -31,6 +31,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -53,6 +54,8 @@ type PodMutator struct {
 	Decoder   admission.Decoder
 	// RegistryProbe, when set, leaves out a cache whose image the kubelet cannot get.
 	RegistryProbe *registry.Probe
+	// LostImages, when set, gets the KernelCaches whose image the RegistryProbe did not find.
+	LostImages chan<- event.GenericEvent
 	// Blocked, when set, knows the workloads whose Pods the kernel cache held up.
 	Blocked *blocked.Memory
 	// Recorder, when set, records the warnings given to the Pods of a Deployment or a

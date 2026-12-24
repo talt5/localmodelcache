@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -36,7 +37,8 @@ import (
 
 const (
 	defaultProbeTimeout = 3 * time.Second
-	defaultProbeTTL     = 10 * time.Second
+	// answerLifetime is how long an answer is kept, for the caller that asks the least often.
+	answerLifetime = 10 * time.Minute
 )
 
 // ErrImageNotFound is the error of Probe.Check for an image that its registry does not have.
@@ -46,12 +48,11 @@ var ErrImageNotFound = errors.New("the registry does not have the image")
 // volume starts, the kubelet pulls the image or checks the Pod's pull credentials with the registry,
 // even on a node that has the image. Without the registry or the image such a Pod waits in
 // ImagePullBackOff, so the webhook leaves the cache out instead. Answers, including failures, are
-// reused for a while to spare the registry and the admission time.
+// reused for a while to spare the registry and the admission time. The webhook and the controller share
+// a Probe, so that the state of a KernelCache follows what the webhook found.
 type Probe struct {
 	// Timeout bounds one check. Zero means three seconds.
 	Timeout time.Duration
-	// TTL is how long an answer is reused. Zero means ten seconds.
-	TTL time.Duration
 
 	mu      sync.Mutex
 	answers map[string]probeAnswer
@@ -64,9 +65,11 @@ type probeAnswer struct {
 
 // Check returns an error when the registry of an image does not answer or fails, and one that is
 // ErrImageNotFound when it answers that it does not have the image. Any other answer counts as good:
-// the registry may ask for credentials that only the kubelet has.
+// the registry may ask for credentials that only the kubelet has. An answer that is younger than maxAge,
+// of at most ten minutes, is reused.
 func (p *Probe) Check(
 	ctx context.Context,
+	maxAge time.Duration,
 	reader client.Reader,
 	namespace string,
 	cfg kernelcacheconfig.KernelCacheRegistryConfig,
@@ -77,7 +80,7 @@ func (p *Probe) Check(
 	p.mu.Lock()
 	answer, found := p.answers[key]
 	p.mu.Unlock()
-	if found && time.Since(answer.at) < p.ttl() {
+	if found && time.Since(answer.at) < maxAge {
 		return answer.err
 	}
 
@@ -85,7 +88,7 @@ func (p *Probe) Check(
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for other, old := range p.answers {
-		if time.Since(old.at) >= p.ttl() {
+		if time.Since(old.at) >= answerLifetime {
 			delete(p.answers, other)
 		}
 	}
@@ -141,6 +144,8 @@ func (p *Probe) probe(
 	var refusal *transport.Error
 	var noAnswer *url.Error
 	switch {
+	case errors.As(err, &refusal) && refusal.StatusCode >= http.StatusInternalServerError && knowsImages && repositoryGone(image.Context(), options):
+		return fmt.Errorf("%w %s", ErrImageNotFound, imageReference)
 	case errors.As(err, &refusal) && refusal.StatusCode >= http.StatusInternalServerError:
 		return fmt.Errorf("registry %s fails: %w", host, err)
 	case errors.As(err, &refusal) && refusal.StatusCode == http.StatusNotFound && knowsImages:
@@ -150,6 +155,17 @@ func (p *Probe) probe(
 	default:
 		return nil
 	}
+}
+
+// repositoryGone reports whether the registry says that it does not know a repository. The registry of
+// OpenShift says so only when asked for the tags: once the image stream is deleted, it answers a request
+// for an image by its digest with an internal error, for good.
+func repositoryGone(repository name.Repository, options []remote.Option) bool {
+	_, err := remote.List(repository, options...)
+	var refusal *transport.Error
+	return errors.As(err, &refusal) && slices.ContainsFunc(refusal.Errors, func(diagnostic transport.Diagnostic) bool {
+		return diagnostic.Code == transport.NameUnknownErrorCode
+	})
 }
 
 // httpsOnly refuses requests over plain HTTP.
@@ -167,11 +183,4 @@ func (p *Probe) timeout() time.Duration {
 		return p.Timeout
 	}
 	return defaultProbeTimeout
-}
-
-func (p *Probe) ttl() time.Duration {
-	if p.TTL > 0 {
-		return p.TTL
-	}
-	return defaultProbeTTL
 }

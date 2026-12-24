@@ -461,7 +461,7 @@ The `REASON` column says why, and the message of the condition says more:
 | `StorageError` | The controller could not start pulling its image onto the nodes, for example because the kernel cache job namespace is missing or a quota refuses the Jobs. The message says why, and the controller tries again every minute. |
 | `WaitingForPreparation`, `Preparing` | The nodes are pulling its image. |
 | `PreparationFailed` | Nodes could not pull its image. The message names them, and says why for the first. The state is `Degraded` when other nodes have the cache. |
-| `ImageNotFound` | The registry no longer has its image, so Pods start without it. The controller asks the registry every hour, and every ten minutes once the image is missing. Delete the `KernelCache`, and the next Pod captures again. |
+| `ImageNotFound` | The registry no longer has its image, so Pods start without it. The controller asks the registry every hour, when a Pod could load the cache, and every ten minutes once the image is missing. Delete the `KernelCache`, and the next Pod captures again. If the image is only sometimes missing, check that all replicas of the registry use the same storage. |
 | `CacheReady` | The nodes can mount it. |
 
 ## A `KernelCache` stays `Terminating`, or its image stays in the registry
