@@ -1415,6 +1415,15 @@ spec:
     - jsonPath: .status.state
       name: State
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
+    - jsonPath: .status.counts.nodesReady
+      name: Ready-Nodes
+      type: integer
+    - jsonPath: .status.counts.nodeCount
+      name: Nodes
+      type: integer
     - jsonPath: .spec.artifact.gpuModel
       name: GPU
       type: string
@@ -1628,6 +1637,7 @@ spec:
                 - Pending
                 - Preparing
                 - Ready
+                - Degraded
                 - Error
                 type: string
               usage:

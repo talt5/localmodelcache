@@ -178,6 +178,9 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 	if warning := offlineModelWarning(runtime); warning != "" {
 		warnings = append(warnings, warning)
 	}
+	if warning := m.pullSecretsWarning(ctx, pod, kernelCacheConfig); warning != "" {
+		warnings = append(warnings, warning)
+	}
 	gpus, err := m.gpusOfPod(ctx, pod, runtime)
 	if err != nil {
 		// The linker still checks the GPU on the node.
