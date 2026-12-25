@@ -158,7 +158,7 @@ func (r *KernelCacheReconciler) recordIgnored(kernelCache *v1alpha1.KernelCache,
 	if len(message) > maxIgnoredEventMessageLength {
 		message = message[:maxIgnoredEventMessageLength] + "..."
 	}
-	const advice = "The cache does not fit the Pod. To capture it again, delete the KernelCache and its KernelCacheCapture"
+	const advice = "The cache does not fit the Pod. To capture it again, delete the KernelCache"
 	r.Recorder.Eventf(kernelCache, pod, corev1.EventTypeWarning, kernelCacheIgnoredEventReason, "CheckKernelCache",
 		"Pod %s/%s on node %s did not use the cache: %s. %s", pod.Namespace, pod.Name, pod.Spec.NodeName, message, advice)
 	r.Recorder.Eventf(pod, kernelCache, corev1.EventTypeWarning, kernelCacheIgnoredEventReason, "CheckKernelCache",
