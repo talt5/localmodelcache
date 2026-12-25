@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
+	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/blocked"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 )
@@ -95,6 +96,8 @@ func verificationProblem(cache *v1alpha1.KernelCache, cfg *kernelcacheconfig.Ker
 	switch {
 	case verification == nil || verification.Mode != cfg.ArtifactSecurity.Mode:
 		return errors.New("its signature is not checked yet")
+	case imageLost(cache):
+		return errors.New(verification.Message)
 	case verification.State != v1alpha1.KernelCacheArtifactSecurityStateSucceeded || !verification.Verified:
 		return fmt.Errorf("the check of its signature failed: %s: %s", verification.Reason, verification.Message)
 	default:
@@ -106,6 +109,12 @@ func verificationProblem(cache *v1alpha1.KernelCache, cfg *kernelcacheconfig.Ker
 func verificationFailed(cache *v1alpha1.KernelCache) bool {
 	verification := cache.Status.Verification
 	return verification != nil && verification.State == v1alpha1.KernelCacheArtifactSecurityStateFailed
+}
+
+// imageLost reports whether the signature of a cache could not be checked because the registry no longer
+// has the image.
+func imageLost(cache *v1alpha1.KernelCache) bool {
+	return verificationFailed(cache) && cache.Status.Verification.Reason == kernelcacheutil.KernelCacheReasonImageNotFound
 }
 
 // nodeProblem returns why a cache would keep a Pod from starting on a node that it can land on, or

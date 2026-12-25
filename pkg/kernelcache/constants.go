@@ -17,6 +17,8 @@ limitations under the License.
 package kernelcache
 
 const (
+	// KernelCacheReasonImageNotFound says that the registry does not have the image of a KernelCache.
+	KernelCacheReasonImageNotFound       = "ImageNotFound"
 	KernelCacheCaptureReadyConditionType = "Ready"
 	KernelCacheCaptureReasonProducerGone = "ProducerGone"
 	// KernelCacheCaptureReasonFailed marks a capture that its capture container could not
