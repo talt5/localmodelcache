@@ -38,6 +38,7 @@ import (
 
 	localmodelnodecontroller "github.com/talt5/localmodelcache/pkg/controller/v1alpha1/localmodelnode"
 	"github.com/talt5/localmodelcache/pkg/localmodelcache"
+	"github.com/talt5/localmodelcache/pkg/logging"
 	lmcmetrics "github.com/talt5/localmodelcache/pkg/metrics"
 	"github.com/talt5/localmodelcache/pkg/oteljson"
 	lmcscheme "github.com/talt5/localmodelcache/pkg/scheme"
@@ -95,7 +96,7 @@ func main() {
 	if options.logFormat == oteljson.FormatOTelJSON {
 		oteljson.Apply(&options.zapOpts, "localmodelcache-node-controller", os.Stdout)
 	}
-	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&options.zapOpts)))
+	ctrl.SetLogger(logging.Quiet(zap.New(zap.UseFlagOptions(&options.zapOpts))))
 
 	// Get a config to talk to the apiserver
 	setupLog.Info("Setting up client for manager")
