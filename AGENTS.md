@@ -170,7 +170,7 @@ New code follows these. Some older code does not.
 - Propagate `context.Context` via function arguments, avoid `context.Background()`
 - Handle `NotFound` as success for deleted objects
 - Use `Patch` with `MergeFrom` for updates to reduce conflicts
-- Return errors for failures (controller-runtime handles backoff). Use `RequeueAfter` for delays and for work in progress that no watch reports
+- Return errors for failures (controller-runtime handles backoff), also for conflicts: `logging.Quiet` logs those as information. Wrap `logging.ErrBeingDeleted` in the error for an object that is being deleted. Use `RequeueAfter` for delays and for work in progress that no watch reports
 - Short-circuit when no-op - already-compliant objects should reconcile with no API calls
 
 ### Status and Conditions
