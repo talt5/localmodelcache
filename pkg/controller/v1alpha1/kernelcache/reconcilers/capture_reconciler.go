@@ -36,6 +36,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -57,6 +58,7 @@ import (
 	kernelcachesecurity "github.com/talt5/localmodelcache/pkg/kernelcache/security"
 	kernelcachetypes "github.com/talt5/localmodelcache/pkg/kernelcache/types"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/workload"
+	"github.com/talt5/localmodelcache/pkg/utils"
 )
 
 const (
@@ -113,7 +115,8 @@ var errCaptureProducerGone = errors.New("capture producer Pod is no longer avail
 // name, of either kind.
 type KernelCacheCaptureReconciler struct {
 	client.Client
-	Reader client.Reader
+	Reader   client.Reader
+	Recorder events.EventRecorder
 }
 
 func (r *KernelCacheCaptureReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -326,7 +329,7 @@ func (r *KernelCacheCaptureReconciler) shouldDeleteGeneratedCapture(
 	if !captureInProgress(capture.Status.Phase) {
 		return false, nil
 	}
-	if err := r.failCapture(ctx, capture, kernelCacheCaptureReasonProducerGone, "capture producer Pod no longer exists"); err != nil {
+	if _, err := r.failCapture(ctx, capture, kernelCacheCaptureReasonProducerGone, "capture producer Pod no longer exists"); err != nil {
 		return false, err
 	}
 	return config.AbandonedCapturePolicy == "delete", nil
@@ -388,8 +391,14 @@ func (r *KernelCacheCaptureReconciler) failEvictedCapture(ctx context.Context, c
 	if err != nil || evicted == nil || (ended != nil && ended.FinishedAt.Time.Before(evicted.Add(-time.Second))) {
 		return false, err
 	}
-	return true, r.failCapture(ctx, capture, kernelcacheutil.KernelCacheCaptureReasonProducerEvicted,
-		fmt.Sprintf("the kubelet evicted Pod %s while its cache was captured: %s", pod.Name, strings.TrimSpace(why)))
+	message := fmt.Sprintf("the kubelet evicted Pod %s while its cache was captured: %s", pod.Name, strings.TrimSpace(why))
+	failed, err := r.failCapture(ctx, capture, kernelcacheutil.KernelCacheCaptureReasonProducerEvicted, message)
+	if failed && r.Recorder != nil {
+		// The Pod can already have an event that says that its capture container was killed.
+		note := utils.EventNote(fmt.Sprintf("KernelCacheCapture %s failed, and no other Pod captures until it is deleted: %s", capture.Name, message))
+		r.Recorder.Eventf(pod, capture, corev1.EventTypeWarning, "KernelCacheCaptureFailed", utils.EventAction("CaptureKernelCache", note), "%s", note)
+	}
+	return true, err
 }
 
 // evictionOf returns since when and why the kubelet evicts a Pod, for using too much disk space or
@@ -422,9 +431,11 @@ func evictionOf(ctx context.Context, reader client.Reader, pod *corev1.Pod) (*me
 // podUIDOfEvent is the field of an event that the API server can select by.
 const podUIDOfEvent = "involvedObject.uid"
 
-// failCapture ends a capture that is in progress, or that another Pod could try again.
-func (r *KernelCacheCaptureReconciler) failCapture(ctx context.Context, capture *v1alpha1.KernelCacheCapture, reason, message string) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+// failCapture ends a capture that is in progress, or that another Pod could try again, and reports
+// whether it did.
+func (r *KernelCacheCaptureReconciler) failCapture(ctx context.Context, capture *v1alpha1.KernelCacheCapture, reason, message string) (bool, error) {
+	failed := false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &v1alpha1.KernelCacheCapture{}
 		if err := r.Get(ctx, client.ObjectKeyFromObject(capture), current); err != nil {
 			return client.IgnoreNotFound(err)
@@ -436,8 +447,13 @@ func (r *KernelCacheCaptureReconciler) failCapture(ctx context.Context, capture 
 		desired.Phase = v1alpha1.KernelCacheCapturePhaseFailed
 		setCaptureCondition(desired, metav1.ConditionFalse, reason, message, current.Generation)
 		current.Status = *desired
-		return r.Status().Update(ctx, current)
+		if err := r.Status().Update(ctx, current); err != nil {
+			return err
+		}
+		failed = true
+		return nil
 	})
+	return failed, err
 }
 
 func (r *KernelCacheCaptureReconciler) SetupWithManager(mgr ctrl.Manager) error {

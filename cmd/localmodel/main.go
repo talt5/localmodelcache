@@ -242,8 +242,9 @@ func main() {
 		os.Exit(1)
 	}
 	if err = (&kernelcachecontroller.KernelCacheCaptureReconciler{
-		Client: mgr.GetClient(),
-		Reader: mgr.GetAPIReader(),
+		Client:   mgr.GetClient(),
+		Reader:   mgr.GetAPIReader(),
+		Recorder: mgr.GetEventRecorder("localmodelcache-controller"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "v1alpha1Controllers", "KernelCacheCapture")
 		os.Exit(1)
