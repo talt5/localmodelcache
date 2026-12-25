@@ -715,6 +715,10 @@ for up to ten minutes. After that, or at once when the registry refuses or its C
 with an `ImageDeletionFailed` event that names the image to delete by hand. A namespace that is being
 deleted takes no events, so the controller's log names the image as well.
 
+A `KernelCacheCapture` that never got a `KernelCache`, for example because its node group does not exist,
+holds its image in the same way: the image goes with the capture, when its workload or namespace is
+deleted.
+
 The controller does not create a deleted `KernelCache` again. The next Pod of its revision on that
 GPU model that loads no cache captures a new one, once the deletion is done. To stop a workload from
 using the kernel cache, remove its opt-in annotation. Nodes keep the image of a deleted cache until the
