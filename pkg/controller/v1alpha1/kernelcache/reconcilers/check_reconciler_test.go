@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -264,7 +265,7 @@ func TestIgnoredCacheIsReportedOnTheCacheAndThePod(t *testing.T) {
 	for _, note := range recorder.notes {
 		require.Contains(t, note, "Warning KernelCacheIgnored")
 		require.Contains(t, note, "torch_compile_cache/5d1c0b9e2a")
-		require.Contains(t, note, "delete the KernelCache and its KernelCacheCapture")
+		require.True(t, strings.HasSuffix(note, "To capture it again, delete the KernelCache"), note)
 	}
 	require.IsType(t, &v1alpha1.KernelCache{}, recorder.regarding[0])
 	require.Contains(t, recorder.notes[0], "Pod team/ignored on node node-a")
