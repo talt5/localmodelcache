@@ -64,7 +64,7 @@ func verificationPassed(verification v1alpha1.KernelCacheVerificationStatus) boo
 // verificationRetryAfter is when to check a cache again that did not pass.
 func verificationRetryAfter(verification v1alpha1.KernelCacheVerificationStatus) time.Duration {
 	switch verification.Reason {
-	case reasonVerifierUnavailable, reasonRegistryUnavailable:
+	case reasonVerifierUnavailable, reasonRegistryUnavailable, reasonImageNotFound:
 		return verificationRetryDelay
 	default:
 		return failedVerificationRetryDelay
@@ -105,6 +105,15 @@ func (r *KernelCacheReconciler) verifyArtifact(
 	if err != nil {
 		return failed(reasonRegistryUnavailable, err.Error())
 	}
+	if r.ImageProbe != nil {
+		// A cache that a backup or GitOps brings back was never checked. Its image went with the cache
+		// that was deleted, and can come back as well. So the registry is asked now, and checkImage goes
+		// by this answer, not by one from before.
+		lost := r.ImageProbe.Check(ctx, 0, reader, kernelCache.Namespace, config.Registry, image)
+		if errors.Is(lost, registry.ErrImageNotFound) {
+			return failed(reasonImageNotFound, lost.Error())
+		}
+	}
 	claims := artifactClaims(kernelCache.Spec.Artifact)
 	result, err := verifier.Verify(ctx, kernelcachetypes.VerifyRequest{
 		ImageRef: image,
@@ -116,15 +125,6 @@ func (r *KernelCacheReconciler) verifyArtifact(
 		},
 	})
 	if err != nil {
-		// A cache that a backup or GitOps brings back was never checked, and its image went with the
-		// cache that was deleted. No retry brings it back. The registry is asked now: an answer from
-		// before the deletion would say that it has the image.
-		if r.ImageProbe != nil {
-			lost := r.ImageProbe.Check(ctx, 0, reader, kernelCache.Namespace, config.Registry, image)
-			if errors.Is(lost, registry.ErrImageNotFound) {
-				return failed(reasonImageNotFound, lost.Error())
-			}
-		}
 		return failed(reasonRegistryUnavailable, err.Error())
 	}
 	if _, digest, _ := strings.Cut(image, "@"); result.Digest != digest {

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -38,7 +39,74 @@ import (
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registry"
+	securityfixture "github.com/talt5/localmodelcache/pkg/kernelcache/security/fixture"
 )
+
+func cacheOnANode(image string) *v1alpha1.KernelCache {
+	return &v1alpha1.KernelCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "team"},
+		Spec: v1alpha1.KernelCacheSpec{
+			Artifact:     v1alpha1.KernelCacheArtifact{ImageReference: image, CPUModel: testCPU},
+			NodeGroupRef: &corev1.LocalObjectReference{Name: "gpu"},
+		},
+	}
+}
+
+// clientWithCacheOnANode returns a client for a cluster whose only node has the cache.
+func clientWithCacheOnANode(t *testing.T, cache *v1alpha1.KernelCache, registryHost, artifactSecurity string, objects ...client.Object) client.Client {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{v1alpha1.AddToScheme, corev1.AddToScheme, rbacv1.AddToScheme, batchv1.AddToScheme} {
+		require.NoError(t, add(scheme))
+	}
+	return fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cache).WithObjects(objects...).WithObjects(
+		cache,
+		&v1alpha1.KernelCacheNodeGroup{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}, Spec: v1alpha1.KernelCacheNodeGroupSpec{NodeSelector: map[string]string{"role": "gpu"}}},
+		&corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: map[string]string{"role": "gpu", "kubernetes.io/hostname": "node-a"}},
+			Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
+		},
+		&v1alpha1.KernelCacheNode{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}, Status: v1alpha1.KernelCacheNodeStatus{
+			CPUModels:   []string{testCPU},
+			CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{"team/cache": {State: v1alpha1.KernelCacheNodePreparationStateReady}},
+		}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.LocalModelConfigMapName, Namespace: constants.SystemNamespace}, Data: map[string]string{
+			"kernelcache": `{"enabled":true,"jobNamespace":"jobs","prefetchImage":"example/prefetch:latest","artifactSecurity":` + artifactSecurity + `,"registry":{"insecure":true,"endpoint":"` + registryHost + `"}}`,
+		}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "jobs"}},
+	).Build()
+}
+
+// A backup can bring back a cache before the registry has its image again. The cache is ready with the
+// next check, and does not go by the answer from before.
+func TestRestoredKernelCacheIsReadyOnceItsImageIsBack(t *testing.T) {
+	ca := securityfixture.NewCA(t)
+	host := securityfixture.StartRegistry(t)
+	ref, digest := securityfixture.PushImage(t, host, "team/cache")
+	image := ref.Context().Digest(digest)
+	cache := cacheOnANode(image.String())
+	key, certificate := ca.IssueLeaf(t)
+	securityfixture.SignWithClaims(t, ref, digest, key, certificate, ca.CertPEM, artifactClaims(cache.Spec.Artifact))
+	saved, err := remote.Image(image)
+	require.NoError(t, err)
+	require.NoError(t, remote.Delete(image))
+	k8sClient := clientWithCacheOnANode(t, cache, host, `{"mode":"cert","cert":{"subjectRegexp":"^spiffe://localmodelcache-test/.*$"}}`, trustBundleSecret(ca))
+	reconciler := &KernelCacheReconciler{Client: k8sClient, Reader: k8sClient, Log: logr.Discard(), ImageProbe: &registry.Probe{}}
+
+	for _, want := range []struct {
+		reason string
+		again  time.Duration
+	}{{reasonImageNotFound, verificationRetryDelay}, {reasonCacheReady, imageCheckInterval}} {
+		result, err := reconciler.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cache)})
+		require.NoError(t, err)
+		require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cache), cache))
+		condition := meta.FindStatusCondition(cache.Status.Conditions, kernelCacheReadyConditionType)
+		require.NotNil(t, condition)
+		require.Equal(t, want.reason, condition.Reason, condition.Message)
+		require.Equal(t, want.again, result.RequeueAfter)
+		require.NoError(t, remote.Write(image, saved))
+	}
+}
 
 // A cache whose image somebody deleted from the registry is of no use, since the webhook leaves it
 // out. Its nodes still have the image and say nothing.
@@ -67,33 +135,8 @@ func TestKernelCacheWhoseImageIsGoneSaysSo(t *testing.T) {
 			defer server.Close()
 			host := strings.TrimPrefix(server.URL, "http://")
 
-			scheme := runtime.NewScheme()
-			for _, add := range []func(*runtime.Scheme) error{v1alpha1.AddToScheme, corev1.AddToScheme, rbacv1.AddToScheme, batchv1.AddToScheme} {
-				require.NoError(t, add(scheme))
-			}
-			cache := &v1alpha1.KernelCache{
-				ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: "team"},
-				Spec: v1alpha1.KernelCacheSpec{
-					Artifact:     v1alpha1.KernelCacheArtifact{ImageReference: host + "/cache@sha256:" + strings.Repeat("a", 64), CPUModel: testCPU},
-					NodeGroupRef: &corev1.LocalObjectReference{Name: "gpu"},
-				},
-			}
-			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cache).WithObjects(
-				cache,
-				&v1alpha1.KernelCacheNodeGroup{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}, Spec: v1alpha1.KernelCacheNodeGroupSpec{NodeSelector: map[string]string{"role": "gpu"}}},
-				&corev1.Node{
-					ObjectMeta: metav1.ObjectMeta{Name: "node-a", Labels: map[string]string{"role": "gpu", "kubernetes.io/hostname": "node-a"}},
-					Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
-				},
-				&v1alpha1.KernelCacheNode{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}, Status: v1alpha1.KernelCacheNodeStatus{
-					CPUModels:   []string{testCPU},
-					CacheStatus: map[string]v1alpha1.KernelCacheNodeCacheInfo{"team/cache": {State: v1alpha1.KernelCacheNodePreparationStateReady}},
-				}},
-				&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: constants.LocalModelConfigMapName, Namespace: constants.SystemNamespace}, Data: map[string]string{
-					"kernelcache": `{"enabled":true,"jobNamespace":"jobs","prefetchImage":"example/prefetch:latest","artifactSecurity":{"mode":"none"},"registry":{"insecure":true,"endpoint":"` + host + `"}}`,
-				}},
-				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "jobs"}},
-			).Build()
+			cache := cacheOnANode(host + "/cache@sha256:" + strings.Repeat("a", 64))
+			k8sClient := clientWithCacheOnANode(t, cache, host, `{"mode":"none"}`)
 			reconciler := &KernelCacheReconciler{Client: k8sClient, Reader: k8sClient, Log: logr.Discard(), ImageProbe: &registry.Probe{}}
 
 			if test.reason == reasonImageNotFound {
