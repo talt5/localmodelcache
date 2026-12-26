@@ -36,6 +36,10 @@ func TestQuietLogsErrorsOfNormalOperationAsInformation(t *testing.T) {
 	resource := schema.GroupResource{Group: "local.cache.ai", Resource: "kernelcaches"}
 	terminating := apierrors.NewForbidden(resource, "cache", errors.New("unable to create new content in namespace team because it is being terminated"))
 	terminating.ErrStatus.Details.Causes = append(terminating.ErrStatus.Details.Causes, metav1.StatusCause{Type: corev1.NamespaceTerminatingCause})
+	conflict := apierrors.NewConflict(resource, "cache", errors.New("the object has been modified"))
+	deleted := fmt.Errorf("PersistentVolumeClaim team/m %w", ErrBeingDeleted)
+	quota := apierrors.NewForbidden(resource, "cache", errors.New("exceeded quota"))
+	var none error
 	for name, test := range map[string]struct {
 		err   error
 		level string
@@ -48,6 +52,14 @@ func TestQuietLogsErrorsOfNormalOperationAsInformation(t *testing.T) {
 		"an object that exists":        {err: apierrors.NewAlreadyExists(resource, "cache"), level: "error"},
 		"anything else":                {err: errors.New("connection refused"), level: "error"},
 		"no error":                     {level: "error"},
+		// A reconciler joins the errors of several objects.
+		"only errors of normal operation":                     {err: errors.Join(conflict, terminating, deleted), level: "info"},
+		"another error after one of them":                     {err: errors.Join(deleted, quota), level: "error"},
+		"another error before one of them":                    {err: errors.Join(quota, conflict), level: "error"},
+		"another error in a wrapped join":                     {err: fmt.Errorf("reconcile claims: %w", errors.Join(conflict, quota)), level: "error"},
+		"another error in a join of a join":                   {err: errors.Join(conflict, fmt.Errorf("claims: %w", errors.Join(deleted, quota))), level: "error"},
+		"only errors of normal operation in a join of a join": {err: errors.Join(conflict, fmt.Errorf("claims: %w", errors.Join(deleted, terminating))), level: "info"},
+		"nothing wrapped by mistake":                          {err: fmt.Errorf("claims: %w, %w", none, none), level: "error"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := &bytes.Buffer{}
