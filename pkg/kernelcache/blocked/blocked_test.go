@@ -66,6 +66,10 @@ func TestReason(t *testing.T) {
 	running := func(since time.Duration) *corev1.ContainerState {
 		return &corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(now.Add(-since))}}
 	}
+	deleted := func(pod *corev1.Pod) *corev1.Pod {
+		pod.DeletionTimestamp = &metav1.Time{Time: now}
+		return pod
+	}
 	for name, test := range map[string]struct {
 		pod  *corev1.Pod
 		want string
@@ -78,6 +82,9 @@ func TestReason(t *testing.T) {
 		"a reason of one container runtime":    {pod: podWithCache(waiting("SignatureValidationFailed", ""), nil), want: "the init container kernel-cache-linker does not start: SignatureValidationFailed"},
 		"the linker crashes":                   {pod: podWithCache(waiting("CrashLoopBackOff", "back-off 10s"), nil), want: "CrashLoopBackOff"},
 		"the linker was killed":                {pod: podWithCache(&corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}}, nil), want: "OOMKilled: exit code 137"},
+		"the linker was stopped with its Pod":  {pod: deleted(podWithCache(&corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 143, Reason: "Error"}}, nil))},
+		"a deleted Pod had no image":           {pod: deleted(podWithCache(waiting("ImagePullBackOff", "Back-off pulling image \""+cacheImage+"\": not found"), nil)), want: "ImagePullBackOff"},
+		"the linker of a deleted Pod hung":     {pod: deleted(podWithCache(running(10*time.Minute), nil)), want: "runs for more than 10m0s"},
 		"the linker works":                     {pod: podWithCache(running(time.Minute), nil)},
 		"the linker hangs":                     {pod: podWithCache(running(10*time.Minute), nil), want: "runs for more than 10m0s"},
 		"the runtime starts":                   {pod: podWithCache(done, waiting("ContainerCreating", ""))},
