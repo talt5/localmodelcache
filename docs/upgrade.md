@@ -15,6 +15,10 @@ and wait until this lists nothing, or a deleted `KernelCacheCapture` stays `Term
 kubectl get kernelcachecaptures,kernelcaches -A -o json | jq -r '.items[] | select(.metadata.finalizers) | "\(.kind) \(.metadata.namespace)/\(.metadata.name)"'
 ```
 
+Then install the earlier release with `helm upgrade`, still with `retain`, and set the policy back once its
+controller runs. `helm rollback` brings the old policy back while the controller of this release still runs,
+which adds the finalizers again.
+
 ## From v0.8.0 to v0.8.1
 
 Upgrade the CRD chart first, then `localmodelcache`.
