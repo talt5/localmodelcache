@@ -467,8 +467,9 @@ The `REASON` column says why, and the message of the condition says more:
 ## A `KernelCache` stays `Terminating`, or its image stays in the registry
 
 The controller deletes the image of a `KernelCache` that it captured before the `KernelCache` goes,
-as `kernelcache.registry.imagePolicy: delete` asks. Its events say what happened, and when the whole
-namespace is being deleted, which takes no events, the controller's log:
+as `kernelcache.registry.imagePolicy: delete` asks. The same goes for a `KernelCacheCapture` that has no
+`KernelCache`. Its events say what happened, and when the whole namespace is being deleted, which takes
+no events, the controller's log:
 
 ```sh
 kubectl get events -n <namespace> --field-selector involvedObject.name=<cache>
