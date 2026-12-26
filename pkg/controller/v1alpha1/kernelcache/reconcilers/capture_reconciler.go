@@ -141,9 +141,6 @@ func (r *KernelCacheCaptureReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if !kernelCacheConfig.Enabled {
-		return result, nil
-	}
 	// A Deployment and a LeaderWorkerSet can have the same name.
 	sourcesPresent := map[string]bool{}
 	for i := range captures.Items {
@@ -153,13 +150,18 @@ func (r *KernelCacheCaptureReconciler) Reconcile(ctx context.Context, req ctrl.R
 		// The captures of a workload that is gone or going go with it.
 		kind := captures.Items[i].Spec.SourceRef.Kind
 		present, known := sourcesPresent[kind]
-		if !known {
+		if !known && kernelCacheConfig.Enabled {
 			if present, err = r.sourcePresent(ctx, &captures.Items[i]); err != nil {
 				return ctrl.Result{}, err
 			}
 			sourcesPresent[kind] = present
 		}
 		if !present {
+			// Nothing else happens to the capture, but its finalizer still follows the image policy:
+			// whoever goes back to an earlier release retains the images, and waits until it is gone.
+			if err := r.reconcileImageFinalizer(ctx, &captures.Items[i], kernelCacheConfig); err != nil {
+				return ctrl.Result{}, err
+			}
 			continue
 		}
 		current, err := r.reconcileRuntimeResult(ctx, &captures.Items[i])

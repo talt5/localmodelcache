@@ -17,6 +17,7 @@ limitations under the License.
 package reconcilers
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -79,7 +80,9 @@ func TestOnlyACaptureThatHoldsItsImageHasTheImageFinalizer(t *testing.T) {
 	for name, test := range map[string]struct {
 		change func(*v1alpha1.KernelCacheCapture)
 		policy string
-		want   []string
+		// off turns the kernel cache off, and orphaned leaves out the Deployment.
+		off, orphaned bool
+		want          []string
 	}{
 		"complete without a KernelCache": {want: held},
 		"with a KernelCache": {change: func(capture *v1alpha1.KernelCacheCapture) {
@@ -87,6 +90,11 @@ func TestOnlyACaptureThatHoldsItsImageHasTheImageFinalizer(t *testing.T) {
 		}},
 		"made by hand":              {change: func(capture *v1alpha1.KernelCacheCapture) { capture.Labels = nil }},
 		"the policy retains images": {policy: "retain"},
+		// Nothing else happens to these captures, and they would keep the finalizer for good.
+		"the kernel cache is turned off":                                 {off: true, want: held},
+		"the kernel cache is turned off and the policy retains images":   {off: true, policy: "retain"},
+		"its Deployment was deleted alone":                               {orphaned: true, want: held},
+		"its Deployment was deleted alone and the policy retains images": {orphaned: true, policy: "retain"},
 	} {
 		for _, before := range [][]string{nil, held} {
 			t.Run(name+" "+strings.Join(before, ""), func(t *testing.T) {
@@ -94,12 +102,32 @@ func TestOnlyACaptureThatHoldsItsImageHasTheImageFinalizer(t *testing.T) {
 				if test.change != nil {
 					test.change(capture)
 				}
-				h := newImageHarness(t, 0, `{"endpoint":"registry.example","imagePolicy":"`+test.policy+`"}`, capture,
-					&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "model", Namespace: "team"}})
+				objects := []client.Object{capture}
+				if !test.orphaned {
+					objects = append(objects, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "model", Namespace: "team"}})
+				}
+				h := newImageHarness(t, 0, "", objects...)
+				h.configure(fmt.Sprintf(`{"enabled":%t,"artifactSecurity":{"mode":"none"},"registry":{"endpoint":"registry.example","imagePolicy":%q}}`, !test.off, test.policy))
 				h.reconcileCaptures()
 				require.Equal(t, test.want, h.captures()["capture"])
 			})
 		}
+	}
+}
+
+// While the kernel cache is turned off, the controller does nothing else to a capture, such as signing it.
+func TestCapturesWaitWhileTheKernelCacheIsTurnedOff(t *testing.T) {
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "model", Namespace: "team"}}
+	capture := completedUnsignedCapture("capture", deployment)
+	config := certModeConfig("registry.example")
+	k8sClient := artifactSecurityClient(t, deployment, capture, config)
+	for _, enabled := range []bool{false, true} {
+		config.Data["kernelcache"] = fmt.Sprintf(`{"enabled":%t,"artifactSecurity":{"mode":"none"}}`, enabled)
+		require.NoError(t, k8sClient.Update(t.Context(), config))
+		_, err := (&KernelCacheCaptureReconciler{Client: k8sClient}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(deployment)})
+		require.NoError(t, err)
+		require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(capture), capture))
+		require.Equal(t, enabled, capture.Status.Signing != nil)
 	}
 }
 
