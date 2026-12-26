@@ -129,7 +129,7 @@ func TestReconcileChecksTheSignatureOfAKernelCache(t *testing.T) {
 		{
 			name: "the registry no longer has the image", image: registry + "/kc/cache@sha256:" + strings.Repeat("a", 64),
 			secrets: []client.Object{trustBundleSecret(ca)},
-			reason:  "ImageNotFound", message: "Delete the KernelCache, and the next Pod captures again", retry: failedVerificationRetryDelay,
+			reason:  "ImageNotFound", message: "Delete the KernelCache, and the next Pod captures again", retry: verificationRetryDelay,
 		},
 		{
 			name: "no CA to check with", image: signed,

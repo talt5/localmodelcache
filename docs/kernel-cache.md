@@ -625,8 +625,8 @@ loads on the GPU or CPU model that it names.
   again.
 - The signature of an image captured before v0.7 does not say what the image is for. A `KernelCache`
   that you create for one reports `TargetMismatch`: capture it again.
-- When the registry does not answer or the signing Secret is missing, the controller signs and checks
-  again every minute.
+- When the registry does not answer or does not have the image yet, or the signing Secret is missing,
+  the controller signs and checks again every minute.
 
 ## Limits and cleanup
 

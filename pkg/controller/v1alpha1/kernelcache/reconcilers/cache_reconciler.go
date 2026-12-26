@@ -75,8 +75,8 @@ const (
 	reasonPreparationFailed       = "PreparationFailed"
 	reasonImageNotFound           = kernelcacheutil.KernelCacheReasonImageNotFound
 	// verificationRetryDelay is how soon a cache is checked again when the check could not be made,
-	// usually because the registry is down. The rate limiter would back off to about 16 minutes,
-	// and the cache would stay unusable that long after the registry is back.
+	// usually because the registry is down or does not have the image yet. The rate limiter would back
+	// off to about 16 minutes, and the cache would stay unusable that long after the image is there.
 	verificationRetryDelay = time.Minute
 	// failedVerificationRetryDelay is how soon a cache is checked again whose signature is missing
 	// or not trusted: somebody may have signed it since, or changed the trust bundle.
