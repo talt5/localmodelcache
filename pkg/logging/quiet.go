@@ -37,8 +37,13 @@ func Quiet(logger logr.Logger) logr.Logger {
 }
 
 // expected reports whether an error is part of normal operation: somebody else changed an object since it
-// was read, or an object or its namespace is being deleted.
+// was read, or an object or its namespace is being deleted. Of joined errors, all have to be.
 func expected(err error) bool {
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		parts := joined.Unwrap()
+		return len(parts) > 0 && !slices.ContainsFunc(parts, func(part error) bool { return !expected(part) })
+	}
 	return apierrors.IsConflict(err) || apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause) || errors.Is(err, ErrBeingDeleted)
 }
 
