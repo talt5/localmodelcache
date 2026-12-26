@@ -202,7 +202,8 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 		if problem := leaderReadinessProblem(resolved); problem != nil {
 			warnings = append(warnings, "kernel cache capture skipped: "+problem.Error())
 		} else if err := m.prepareCapture(ctx, pod, kernelCacheConfig, gpus, append(caches.mounted, caches.waiting...), asAdmitted); err != nil {
-			logger.Error(err, "Kernel cache capture skipped", "pod", pod.GenerateName, "namespace", req.Namespace)
+			// Mostly a setting of the Pod, which the warning tells its owner.
+			logger.Info("Kernel cache capture skipped", "pod", pod.GenerateName, "namespace", req.Namespace, "reason", err.Error())
 			warnings = append(warnings, "kernel cache capture skipped: "+err.Error())
 		}
 	}

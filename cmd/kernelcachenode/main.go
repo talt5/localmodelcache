@@ -36,6 +36,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/constants"
 	kernelcachenodecontroller "github.com/talt5/localmodelcache/pkg/controller/v1alpha1/kernelcachenode"
+	"github.com/talt5/localmodelcache/pkg/logging"
 	lmcscheme "github.com/talt5/localmodelcache/pkg/scheme"
 )
 
@@ -45,7 +46,7 @@ func main() {
 	var zapOpts zap.Options
 	zapOpts.BindFlags(flag.CommandLine)
 	flag.Parse()
-	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
+	ctrl.SetLogger(logging.Quiet(zap.New(zap.UseFlagOptions(&zapOpts))))
 
 	if os.Getenv("NODE_NAME") == "" {
 		setupLog.Error(nil, "NODE_NAME environment variable must be set")

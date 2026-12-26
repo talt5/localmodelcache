@@ -38,6 +38,7 @@ import (
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
 	"github.com/talt5/localmodelcache/pkg/localmodelcache"
+	"github.com/talt5/localmodelcache/pkg/logging"
 )
 
 // cacheVolumes creates, repairs and deletes the PersistentVolumes and PersistentVolumeClaims of
@@ -129,7 +130,7 @@ func (v *cacheVolumes) ensure(ctx context.Context, name string, pvSpec *corev1.P
 	case err != nil:
 		return err
 	case !claim.DeletionTimestamp.IsZero():
-		return fmt.Errorf("PersistentVolumeClaim %s is being deleted", claimKey)
+		return fmt.Errorf("PersistentVolumeClaim %s %w", claimKey, logging.ErrBeingDeleted)
 	case claim.Spec.VolumeName != name:
 		return fmt.Errorf("PersistentVolumeClaim %s is bound to volume %q instead of %q", claimKey, claim.Spec.VolumeName, name)
 	}
@@ -214,7 +215,7 @@ func (v *cacheVolumes) ensureVolume(ctx context.Context, name string, spec *core
 	}
 
 	if !volume.DeletionTimestamp.IsZero() {
-		return nil, fmt.Errorf("PersistentVolume %s is being deleted", name)
+		return nil, fmt.Errorf("PersistentVolume %s %w", name, logging.ErrBeingDeleted)
 	}
 	if got, want := localmodelcache.NodePath(volume.Spec.PersistentVolumeSource), localmodelcache.NodePath(spec.PersistentVolumeSource); got != want {
 		return nil, fmt.Errorf("PersistentVolume %s exposes %q instead of %q: delete it, or delete and recreate the cache %s",
