@@ -440,7 +440,7 @@ time per output token were then at most 6% slower, also with the Pod at a limit 
 | `Failed` with `NoKernels`: files in the cache path, and no compiled kernels among them | The next Pod of the revision captures again. See [The capture finds nothing](troubleshooting.md#the-capture-finds-nothing). |
 | `Failed` with `CacheTooLarge`: more than `kernelcache.captureSizeLimit` to pack | The next Pods do not capture again. Move what is not kernels out of the cache path, or raise the limit, then delete the `KernelCacheCapture`. |
 | `Failed` with `CaptureRefused`: Kubernetes refused the capture container | The next Pods do not capture again, since they would be refused alike. |
-| `Failed` with `ProducerEvicted`: the node evicted the Pod while it captured, such as for its `ephemeral-storage` limit | The next Pods do not capture again, since they could be evicted alike. Raise the limit, then delete the `KernelCacheCapture`. |
+| `Failed` with `ProducerEvicted`: the node evicted the Pod while it captured, such as for its `ephemeral-storage` limit | The next Pods do not capture again, since they could be evicted alike. A `KernelCacheCaptureFailed` event on the Pod says why. Raise the limit, then delete the `KernelCacheCapture`. |
 
 Each Pod captures once: the next Pod is another replica that has not captured, or a new one.
 

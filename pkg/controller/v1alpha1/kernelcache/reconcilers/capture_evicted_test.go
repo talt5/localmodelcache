@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -69,14 +70,14 @@ func TestCaptureThatEvictsItsPodIsNotTriedAgain(t *testing.T) {
 		"the capture container ends before the Pod": {end: func(t *testing.T, harness *captureHarness) {
 			harness.endCapture(t, "first", killed(metav1.NewTime(evictedAt.Add(2*time.Second))))
 			harness.reconcile(t, "first")
-			reconcileT4Capture(t, harness)
+			reconcileT4Capture(t, harness, nil)
 			require.Equal(t, kernelCacheCaptureReasonFailed, failedCaptureReason(harness.capture(t, t4CaptureName)))
 			evict(t, harness)
 		}, want: kernelcacheutil.KernelCacheCaptureReasonProducerEvicted},
 		"evicted long after its capture failed": {end: func(t *testing.T, harness *captureHarness) {
 			harness.endCapture(t, "first", killed(metav1.NewTime(evictedAt.Add(-time.Minute))))
 			harness.reconcile(t, "first")
-			reconcileT4Capture(t, harness)
+			reconcileT4Capture(t, harness, nil)
 			evict(t, harness)
 		}, want: kernelCacheCaptureReasonFailed},
 		"the runtime ends well when it is told to stop": {end: func(t *testing.T, harness *captureHarness) {
@@ -109,13 +110,18 @@ func TestCaptureThatEvictsItsPodIsNotTriedAgain(t *testing.T) {
 			require.Equal(t, v1alpha1.KernelCacheCapturePhaseCapturing, harness.capture(t, t4CaptureName).Status.Phase)
 
 			test.end(t, harness)
-			capture := reconcileT4Capture(t, harness)
+			recorder := events.NewFakeRecorder(4)
+			capture := reconcileT4Capture(t, harness, recorder)
 			require.Equal(t, test.want, failedCaptureReason(capture))
 			final := test.want == kernelcacheutil.KernelCacheCaptureReasonProducerEvicted
 			if final {
 				require.Contains(t, capture.Status.Conditions[0].Message, "exceeds the total limit of containers 10Gi")
-				require.Equal(t, capture.Status, reconcileT4Capture(t, harness).Status, "it stays")
+				require.Equal(t, capture.Status, reconcileT4Capture(t, harness, recorder).Status, "it stays")
+				event := requireRecordedEvent(t, recorder.Events)
+				require.Contains(t, event, "Warning KernelCacheCaptureFailed KernelCacheCapture "+t4CaptureName+" failed, and no other Pod captures")
+				require.Contains(t, event, "exceeds the total limit of containers 10Gi")
 			}
+			require.Empty(t, recorder.Events, "one event for an eviction, and none otherwise")
 
 			harness.reconcilePod(t, "second", readyStatus(t4))
 			container, _ := harness.captureContainer(t, "second")
@@ -124,9 +130,9 @@ func TestCaptureThatEvictsItsPodIsNotTriedAgain(t *testing.T) {
 	}
 }
 
-func reconcileT4Capture(t *testing.T, harness *captureHarness) *v1alpha1.KernelCacheCapture {
+func reconcileT4Capture(t *testing.T, harness *captureHarness, recorder events.EventRecorder) *v1alpha1.KernelCacheCapture {
 	t.Helper()
-	reconciler := &KernelCacheCaptureReconciler{Client: harness.Client, Reader: harness.Client}
+	reconciler := &KernelCacheCaptureReconciler{Client: harness.Client, Reader: harness.Client, Recorder: recorder}
 	_, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "team", Name: "model"}})
 	require.NoError(t, err)
 	return harness.capture(t, t4CaptureName)
