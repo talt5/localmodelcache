@@ -215,9 +215,9 @@ func (r *KernelCacheCaptureControllerReconciler) reconcileCapturePod(
 // mayCapture reports whether the Pod may capture: it has not captured yet, and the capture has no
 // result yet, or its last session failed or found nothing new in another Pod, or its cache is
 // outdated. A Pod captures once, so that the Pods of a revision whose captures fail or find
-// nothing do not take turns.
+// nothing do not take turns. No Pod captures into a capture that is being deleted.
 func mayCapture(capture *v1alpha1.KernelCacheCapture, pod *corev1.Pod, outdated bool) bool {
-	if hasCaptureContainer(pod) {
+	if hasCaptureContainer(pod) || !capture.DeletionTimestamp.IsZero() {
 		return false
 	}
 	if !isTerminalCapture(capture) || outdated {
@@ -230,9 +230,12 @@ func mayCapture(capture *v1alpha1.KernelCacheCapture, pod *corev1.Pod, outdated 
 // then captures it again, or nothing. Either its KernelCache was deleted, or the Pod's plan
 // captures a cache of another identity, such as after an upgrade that counts more of a runtime's
 // settings: the Pods of the revision look for that identity, and no cache has it. It reports wait
-// while the KernelCache is being deleted, since that deletes its image, which capturing again may
-// push anew.
+// while the KernelCache or the capture itself is being deleted, since that deletes its image, which
+// capturing again may push anew.
 func (r *KernelCacheCaptureControllerReconciler) outdatedCapture(ctx context.Context, capture *v1alpha1.KernelCacheCapture, pod *corev1.Pod, plan captureconfig.Plan) (string, bool, error) {
+	if !capture.DeletionTimestamp.IsZero() {
+		return "", true, nil
+	}
 	artifact := capture.Status.Artifact
 	if capture.Labels[constants.KernelCacheCaptureGeneratedLabelKey] != "true" ||
 		capture.Status.Phase != v1alpha1.KernelCacheCapturePhaseComplete || artifact == nil || len(plan.CachePaths) == 0 {
@@ -429,6 +432,10 @@ func (r *KernelCacheCaptureControllerReconciler) ensureCaptureForPod(ctx context
 		return "", nil
 	}
 	usable := func(capture *v1alpha1.KernelCacheCapture) (string, error) {
+		if !capture.DeletionTimestamp.IsZero() {
+			// It goes with an earlier workload of the same name. The Pod waits, and gets its own.
+			return name, nil
+		}
 		if fits, err := r.existingCaptureFits(ctx, capture, pod.Namespace, resolved, &ownerRef); err != nil || !fits {
 			return "", err
 		}
