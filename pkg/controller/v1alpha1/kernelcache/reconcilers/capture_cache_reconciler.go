@@ -167,7 +167,8 @@ func (r *KernelCacheReconciler) findCompletedCapture(ctx context.Context, key ty
 			continue
 		}
 		ref := capture.Status.KernelCacheRef
-		if ref == nil && capturedKernelCacheName(capture) == key.Name {
+		// The image of a capture that goes without a KernelCache goes with it.
+		if ref == nil && capture.DeletionTimestamp.IsZero() && capturedKernelCacheName(capture) == key.Name {
 			return capture, nil
 		}
 		if ref != nil && ref.Name == key.Name {

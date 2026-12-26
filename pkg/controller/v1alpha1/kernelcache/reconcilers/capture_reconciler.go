@@ -36,6 +36,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -113,27 +114,39 @@ var errCaptureProducerGone = errors.New("capture producer Pod is no longer avail
 // name, of either kind.
 type KernelCacheCaptureReconciler struct {
 	client.Client
-	Reader client.Reader
+	Reader   client.Reader
+	Recorder events.EventRecorder
 }
 
 func (r *KernelCacheCaptureReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	kernelCacheConfig, err := kernelcacheconfig.Load(ctx, r.Client)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !kernelCacheConfig.Enabled {
-		return ctrl.Result{}, nil
-	}
-
 	captures := &v1alpha1.KernelCacheCaptureList{}
 	if err := r.List(ctx, captures, client.InNamespace(req.Namespace)); err != nil {
 		return ctrl.Result{}, err
 	}
 	result := ctrl.Result{}
+	// Captures go while the kernel cache is turned off, too, and without their workload.
+	for i := range captures.Items {
+		if captures.Items[i].Spec.SourceRef.Name != req.Name || captures.Items[i].DeletionTimestamp.IsZero() {
+			continue
+		}
+		finalized, err := r.finalizeCapture(ctx, &captures.Items[i])
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		result.RequeueAfter = soonest(result.RequeueAfter, finalized.RequeueAfter)
+	}
+
+	kernelCacheConfig, err := kernelcacheconfig.Load(ctx, r.Client)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !kernelCacheConfig.Enabled {
+		return result, nil
+	}
 	// A Deployment and a LeaderWorkerSet can have the same name.
 	sourcesPresent := map[string]bool{}
 	for i := range captures.Items {
-		if captures.Items[i].Spec.SourceRef.Name != req.Name {
+		if captures.Items[i].Spec.SourceRef.Name != req.Name || !captures.Items[i].DeletionTimestamp.IsZero() {
 			continue
 		}
 		// The captures of a workload that is gone or going go with it.
@@ -169,12 +182,15 @@ func (r *KernelCacheCaptureReconciler) Reconcile(ctx context.Context, req ctrl.R
 			}
 			continue
 		}
+		if err := r.reconcileImageFinalizer(ctx, current, kernelCacheConfig); err != nil {
+			return ctrl.Result{}, err
+		}
 		signAgain, err := r.reconcileArtifactSigning(ctx, current, kernelCacheConfig)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		if signAgain {
-			result.RequeueAfter = signingRetryDelay
+			result.RequeueAfter = soonest(result.RequeueAfter, signingRetryDelay)
 		}
 	}
 	return result, nil
@@ -445,6 +461,7 @@ func (r *KernelCacheCaptureReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		For(&appsv1.Deployment{}, builder.WithPredicates(kernelCacheDeploymentPredicate())).
 		Watches(&v1alpha1.KernelCacheCapture{}, handler.EnqueueRequestsFromMapFunc(r.captureSourceRequests)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.capturePodSourceRequests), builder.WithPredicates(capturePodPredicate())).
+		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.allCaptureSources), builder.WithPredicates(predicate.NewPredicateFuncs(isLocalModelConfigMap))).
 		Complete(r)
 }
 

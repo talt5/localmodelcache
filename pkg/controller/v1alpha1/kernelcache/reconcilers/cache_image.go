@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/google/go-containerregistry/pkg/name"
 	ociremote "github.com/sigstore/cosign/v3/pkg/oci/remote"
 	corev1 "k8s.io/api/core/v1"
@@ -29,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -46,8 +48,8 @@ var (
 )
 
 const (
-	// imageDeletionDeadline is how long after its deletion a KernelCache waits for a registry
-	// that cannot be reached, or that fails, to delete its image.
+	// imageDeletionDeadline is how long after its deletion a KernelCache or a capture waits for a
+	// registry that cannot be reached, or that fails, to delete its image.
 	imageDeletionDeadline = 10 * time.Minute
 	// imageDeletionRetryDelay is how soon a failed image deletion is tried again.
 	imageDeletionRetryDelay = 30 * time.Second
@@ -96,36 +98,56 @@ func (r *KernelCacheReconciler) reconcileImageFinalizer(ctx context.Context, ker
 }
 
 // finalizeKernelCache deletes the image and signature of a captured KernelCache that is being
-// deleted, then lets the KernelCache go. It keeps an image that something else uses. It
-// retries a registry that cannot be reached, or that fails, until imageDeletionDeadline after
-// the deletion, and gives up at once on a refusal; then a Warning event names the image to
-// delete by hand.
+// deleted, then lets the KernelCache go.
 func (r *KernelCacheReconciler) finalizeKernelCache(ctx context.Context, kernelCache *v1alpha1.KernelCache) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(kernelCache, constants.KernelCacheImageFinalizer) {
 		return ctrl.Result{}, nil
 	}
-	image := kernelCache.Spec.Artifact.ImageReference
-	err := r.deleteKernelCacheImage(ctx, kernelCache)
-	if err == nil {
-		return ctrl.Result{}, r.releaseKernelCache(ctx, kernelCache)
+	return r.images().finalize(ctx, kernelCache, "KernelCache", kernelCache.Spec.Artifact.ImageReference)
+}
+
+func (r *KernelCacheReconciler) images() *imageDeleter {
+	reader := r.Reader
+	if reader == nil {
+		reader = r.Client
 	}
-	if left := imageDeletionDeadline - time.Since(kernelCache.DeletionTimestamp.Time); left > 0 && !registry.IsPermanentDeleteError(err) {
-		r.Log.Info("Cannot delete the image of a deleted KernelCache yet", "kernelCache", client.ObjectKeyFromObject(kernelCache),
+	return &imageDeleter{Client: r.Client, reader: reader, recorder: r.Recorder, log: r.Log}
+}
+
+// imageDeleter deletes the images that the controller pushed from the registry, with the object that
+// stands for them: a KernelCache, or a capture that never got one.
+type imageDeleter struct {
+	client.Client
+	reader   client.Reader
+	recorder events.EventRecorder
+	log      logr.Logger
+}
+
+// finalize deletes the image and signature of an object that is being deleted, then lets the object
+// go. It keeps an image that something else uses. It retries a registry that cannot be reached, or
+// that fails, until imageDeletionDeadline after the deletion, and gives up at once on a refusal; then
+// a Warning event names the image to delete by hand.
+func (r *imageDeleter) finalize(ctx context.Context, owner client.Object, kind, image string) (ctrl.Result, error) {
+	err := r.deleteImage(ctx, owner, image)
+	if err == nil {
+		return ctrl.Result{}, r.release(ctx, owner)
+	}
+	if left := imageDeletionDeadline - time.Since(owner.GetDeletionTimestamp().Time); left > 0 && !registry.IsPermanentDeleteError(err) {
+		r.log.Info("Cannot delete the image of a deleted "+kind+" yet", "object", client.ObjectKeyFromObject(owner),
 			"image", image, "error", err.Error())
 		return ctrl.Result{RequeueAfter: min(imageDeletionRetryDelay, left)}, nil
 	}
 	// A namespace that is being deleted takes no new events.
-	r.Log.Error(err, "Did not delete the image of a deleted KernelCache and its signature from the registry; delete them by hand",
-		"kernelCache", client.ObjectKeyFromObject(kernelCache), "image", image)
-	r.recordEvent(kernelCache, corev1.EventTypeWarning, reasonImageDeletionFailed,
+	r.log.Error(err, "Did not delete the image of a deleted "+kind+" and its signature from the registry; delete them by hand",
+		"object", client.ObjectKeyFromObject(owner), "image", image)
+	r.recordEvent(owner, corev1.EventTypeWarning, reasonImageDeletionFailed,
 		"Did not delete image %s and its signature from the registry; delete them by hand: %v", image, err)
-	return ctrl.Result{}, r.releaseKernelCache(ctx, kernelCache)
+	return ctrl.Result{}, r.release(ctx, owner)
 }
 
-// deleteKernelCacheImage deletes the image of a KernelCache, unless the policy retains it or
+// deleteImage deletes the image of an object that is being deleted, unless the policy retains it or
 // something else uses it, and records which.
-func (r *KernelCacheReconciler) deleteKernelCacheImage(ctx context.Context, kernelCache *v1alpha1.KernelCache) error {
-	image := kernelCache.Spec.Artifact.ImageReference
+func (r *imageDeleter) deleteImage(ctx context.Context, owner client.Object, image string) error {
 	config, err := kernelcacheconfig.Load(ctx, r.Client)
 	if err != nil {
 		return err
@@ -133,29 +155,25 @@ func (r *KernelCacheReconciler) deleteKernelCacheImage(ctx context.Context, kern
 	if config.Registry.ImagePolicy != kernelcacheconfig.KernelCacheRegistryImagePolicyDelete {
 		return nil
 	}
-	user, err := r.otherImageUser(ctx, kernelCache)
+	user, err := r.otherImageUser(ctx, image)
 	if err != nil {
 		return err
 	}
 	if user != "" {
-		r.recordEvent(kernelCache, corev1.EventTypeNormal, reasonImageRetained,
+		r.recordEvent(owner, corev1.EventTypeNormal, reasonImageRetained,
 			"Kept image %s in the registry, since %s uses it too", image, user)
 		return nil
 	}
-	reader := r.Reader
-	if reader == nil {
-		reader = r.Client
-	}
-	inImageStream, err := r.deleteImageStreamTags(ctx, reader, image, config.Registry)
+	inImageStream, err := r.deleteImageStreamTags(ctx, r.reader, image, config.Registry)
 	if err != nil {
 		return err
 	}
 	if !inImageStream {
-		if err := registry.DeleteControllerImage(ctx, reader, kernelCache.Namespace, config.Registry, image); err != nil {
+		if err := registry.DeleteControllerImage(ctx, r.reader, owner.GetNamespace(), config.Registry, image); err != nil {
 			return err
 		}
 	}
-	r.recordEvent(kernelCache, corev1.EventTypeNormal, reasonImageDeleted, "Deleted image %s and its signature from the registry", image)
+	r.recordEvent(owner, corev1.EventTypeNormal, reasonImageDeleted, "Deleted image %s and its signature from the registry", image)
 	return nil
 }
 
@@ -163,7 +181,7 @@ func (r *KernelCacheReconciler) deleteKernelCacheImage(ctx context.Context, kern
 // signature, since the registry of OpenShift deletes no image by digest. The image pruner of
 // the cluster then frees them. It reports false when the image is not in an image stream of this
 // cluster that the configured registry serves.
-func (r *KernelCacheReconciler) deleteImageStreamTags(ctx context.Context, reader client.Reader, imageRef string, config kernelcacheconfig.KernelCacheRegistryConfig) (bool, error) {
+func (r *imageDeleter) deleteImageStreamTags(ctx context.Context, reader client.Reader, imageRef string, config kernelcacheconfig.KernelCacheRegistryConfig) (bool, error) {
 	nameOptions := []name.Option{}
 	if config.Insecure {
 		nameOptions = append(nameOptions, name.Insecure)
@@ -238,11 +256,10 @@ func imageStreamError(err error) error {
 	return err
 }
 
-// otherImageUser returns what else uses the image of a KernelCache that is being deleted, or "": a
-// KernelCache that is not being deleted, or a capture that pushed the same image and gets its
-// KernelCache once it is complete and signed.
-func (r *KernelCacheReconciler) otherImageUser(ctx context.Context, kernelCache *v1alpha1.KernelCache) (string, error) {
-	image := kernelCache.Spec.Artifact.ImageReference
+// otherImageUser returns what else uses the image of an object that is being deleted, or "": a
+// KernelCache or a capture that is not being deleted. The capture pushed the same image and gets its
+// KernelCache once it is complete and signed, or deletes the image when it goes without one.
+func (r *imageDeleter) otherImageUser(ctx context.Context, image string) (string, error) {
 	caches := &v1alpha1.KernelCacheList{}
 	if err := r.List(ctx, caches); err != nil {
 		return "", err
@@ -259,7 +276,7 @@ func (r *KernelCacheReconciler) otherImageUser(ctx context.Context, kernelCache 
 	}
 	for i := range captures.Items {
 		capture := &captures.Items[i]
-		if capture.Status.KernelCacheRef == nil && capture.Status.Phase != v1alpha1.KernelCacheCapturePhaseFailed &&
+		if capture.DeletionTimestamp.IsZero() && capture.Status.KernelCacheRef == nil && capture.Status.Phase != v1alpha1.KernelCacheCapturePhaseFailed &&
 			sameImage(capture.Status.RuntimeResult[runtimeResultImageReferenceKey], image) {
 			return "KernelCacheCapture " + capture.Namespace + "/" + capture.Name, nil
 		}
@@ -277,16 +294,16 @@ func sameImage(a, b string) bool {
 	return digestA.Context().Name() == digestB.Context().Name() && digestA.DigestStr() == digestB.DigestStr()
 }
 
-// releaseKernelCache removes the image finalizer, so that the KernelCache goes.
-func (r *KernelCacheReconciler) releaseKernelCache(ctx context.Context, kernelCache *v1alpha1.KernelCache) error {
-	base := kernelCache.DeepCopy()
-	controllerutil.RemoveFinalizer(kernelCache, constants.KernelCacheImageFinalizer)
-	return client.IgnoreNotFound(r.Patch(ctx, kernelCache, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})))
+// release removes the image finalizer, so that the object goes.
+func (r *imageDeleter) release(ctx context.Context, owner client.Object) error {
+	base := owner.DeepCopyObject().(client.Object)
+	controllerutil.RemoveFinalizer(owner, constants.KernelCacheImageFinalizer)
+	return client.IgnoreNotFound(r.Patch(ctx, owner, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})))
 }
 
-func (r *KernelCacheReconciler) recordEvent(kernelCache *v1alpha1.KernelCache, eventType, reason, note string, args ...any) {
-	if r.Recorder == nil {
+func (r *imageDeleter) recordEvent(owner client.Object, eventType, reason, note string, args ...any) {
+	if r.recorder == nil {
 		return
 	}
-	r.Recorder.Eventf(kernelCache, nil, eventType, reason, actionDeleteImage, "%s", utils.EventNote(fmt.Sprintf(note, args...)))
+	r.recorder.Eventf(owner, nil, eventType, reason, actionDeleteImage, "%s", utils.EventNote(fmt.Sprintf(note, args...)))
 }

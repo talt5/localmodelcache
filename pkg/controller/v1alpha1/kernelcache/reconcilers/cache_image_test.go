@@ -34,7 +34,9 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -91,6 +93,8 @@ func newImageHarness(t *testing.T, refuse int, registryConfig string, objects ..
 	scheme := runtime.NewScheme()
 	require.NoError(t, v1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, rbacv1.AddToScheme(scheme))
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: constants.LocalModelConfigMapName, Namespace: constants.SystemNamespace},
 		Data: map[string]string{
@@ -587,7 +591,7 @@ func TestImageEventNotesFitAnEvent(t *testing.T) {
 	recorder := events.NewFakeRecorder(1)
 	reconciler := &KernelCacheReconciler{Recorder: recorder}
 
-	reconciler.recordEvent(capturedCache("captured", someImage("registry.example")), corev1.EventTypeWarning, reasonImageDeletionFailed,
+	reconciler.images().recordEvent(capturedCache("captured", someImage("registry.example")), corev1.EventTypeWarning, reasonImageDeletionFailed,
 		"Did not delete image: %v", errors.New(strings.Repeat("é", 2000)))
 
 	event := requireRecordedEvent(t, recorder.Events)

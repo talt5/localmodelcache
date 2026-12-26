@@ -1,5 +1,20 @@
 # Upgrade
 
+## From v0.8.1 to v0.8.2
+
+**A capture without a `KernelCache` now deletes its image.** Its image stayed in the registry when the
+workload or the namespace was deleted. The controller now adds the finalizer
+`local.cache.ai/kernelcache-image-finalizer` to such a `KernelCacheCapture`, as it does to a
+`KernelCache`, also to those from before the upgrade. Images whose capture is already gone stay: delete
+them by hand.
+
+Before you go back to an earlier release, set `localmodelcache.kernelcache.registry.imagePolicy: retain`
+and wait until this lists nothing, or a deleted `KernelCacheCapture` stays `Terminating`:
+
+```sh
+kubectl get kernelcachecaptures,kernelcaches -A -o json | jq -r '.items[] | select(.metadata.finalizers) | "\(.kind) \(.metadata.namespace)/\(.metadata.name)"'
+```
+
 ## From v0.8.0 to v0.8.1
 
 Upgrade the CRD chart first, then `localmodelcache`.
