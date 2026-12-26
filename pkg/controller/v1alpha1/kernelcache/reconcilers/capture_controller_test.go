@@ -649,6 +649,40 @@ func TestCaptureControllerCapturesAnOutdatedCacheAgain(t *testing.T) {
 	}
 }
 
+// A Deployment that is deleted and created again has Pods of the same revision, whose capture has the
+// name of the one that goes with the old Deployment. That one deletes its image first. The Pod waits
+// for it, and then captures into one of its own.
+func TestCaptureControllerWaitsForTheCaptureOfADeletedDeployment(t *testing.T) {
+	const name = "model-kcc-669889f77f-tesla-t4"
+	for _, phase := range []v1alpha1.KernelCacheCapturePhase{
+		v1alpha1.KernelCacheCapturePhaseComplete, v1alpha1.KernelCacheCapturePhaseFailed, v1alpha1.KernelCacheCapturePhasePending,
+	} {
+		t.Run(string(phase), func(t *testing.T) {
+			old := completeCapture(name, someImage("registry.example"), constants.KernelCacheImageFinalizer)
+			old.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "model-669889f77f", UID: "deleted-uid", Controller: ptr.To(true)}}
+			old.Status.Phase = phase
+			old.Status.ActiveSession = nil
+			harness := newCaptureHarness(t, old)
+			require.NoError(t, harness.Delete(t.Context(), old))
+
+			result := harness.reconcilePod(t, "pod", readyStatus(gpumodel.Decision{GPUModel: teslaT4, Identified: true}))
+			require.Equal(t, captureCheckInterval, result.RequeueAfter)
+			require.Empty(t, harness.target(t, "pod"))
+			current := harness.capture(t, name)
+			require.Equal(t, types.UID("deleted-uid"), current.OwnerReferences[0].UID, "the capture still goes with its old owner")
+			require.Equal(t, phase, current.Status.Phase)
+
+			current.Finalizers = nil
+			require.NoError(t, harness.Update(t.Context(), current))
+			harness.reconcile(t, "pod")
+			current = harness.capture(t, name)
+			require.Equal(t, types.UID("replicaset-uid"), current.OwnerReferences[0].UID)
+			require.Equal(t, "pod", current.Status.ActiveSession.PodName)
+			require.Equal(t, current.Spec.TargetImage, harness.target(t, "pod"))
+		})
+	}
+}
+
 // The owner of a Pod learns from an event what its capture holds, or why there is none.
 func TestCaptureControllerRecordsAnEventForEachResult(t *testing.T) {
 	image := "registry.example/team/cache@sha256:" + strings.Repeat("a", 64)

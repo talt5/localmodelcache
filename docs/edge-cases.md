@@ -191,6 +191,7 @@ A `LocalModelNamespaceCache` with `pvcRef` reports in its `Ready` condition. The
 | The cache path holds links or sockets, or a log that the runtime keeps writing to | The capture leaves them out and packs the rest. |
 | `HF_HOME` is under the cache path | The capture leaves out the downloaded models. |
 | The Deployment or LeaderWorkerSet is deleted | Its kernel caches stay, for the next workload with the same runtime and model. |
+| It is deleted and created again, and its capture has no `KernelCache` yet | The old capture goes, once the registry deleted its image. Then the first new Pod that is ready captures again. |
 | A `KernelCache` names a captured image with another `gpuModel`, `cpuModel` or compatibility footprint | It fails its check with `TargetMismatch`, and Pods start without it. |
 | `kernelcache.runtimeCaches` has an entry that cannot work, in a ConfigMap that Helm did not write | The entry has no effect, and a `KernelCacheWarning` event on each workload says why. The other caches keep working. Helm refuses such an entry. |
 | The runtime loads a cache and compiles again anyway | The Pod keeps the cache and runs. A `KernelCacheIgnored` event and the cache's `status.ignoredBy` report it. |

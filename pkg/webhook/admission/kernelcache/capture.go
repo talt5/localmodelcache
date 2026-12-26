@@ -229,7 +229,7 @@ func captureFinished(capture *v1alpha1.KernelCacheCapture) bool {
 }
 
 // captureNeeded reports whether the Pod can land on a GPU or CPU model that has neither a cache nor
-// a finished capture, or whose capture's KernelCache was deleted or is being deleted, and returns
+// a finished capture, or whose capture or its KernelCache was deleted or is being deleted, and returns
 // that model's capture if it exists already. finished are the other captures of the models that the
 // Pod loads no cache for, which are complete or failed for good. Their caches may not fit the Pod,
 // such as after an upgrade that counts more of a runtime's settings: the Pod captures them again
@@ -266,6 +266,11 @@ func captureNeeded(
 				return nil, true, nil, nil
 			}
 			return nil, false, nil, err
+		}
+		if !capture.DeletionTimestamp.IsZero() {
+			// It goes with an earlier workload of the same name once its image is deleted. The
+			// controller then makes another one for the Pod.
+			return nil, true, nil, nil
 		}
 		if !captureFinished(capture) {
 			return capture, true, nil, nil

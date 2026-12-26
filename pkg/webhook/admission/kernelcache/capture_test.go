@@ -405,8 +405,8 @@ func TestTerminalCaptureSkipsCaptureWithReadyWorkloadCache(t *testing.T) {
 }
 
 // A complete capture is captured again when its cache does not fit the Pod anymore, such as after
-// an upgrade that counts more of a runtime's settings, or when its KernelCache was deleted or is
-// being deleted. A cache that fits only is not ready yet, and the Pod is left alone.
+// an upgrade that counts more of a runtime's settings, or when its KernelCache or the capture itself
+// was deleted or is being deleted. A cache that fits only is not ready yet, and the Pod is left alone.
 func TestCompleteCaptureIsPreparedAgainWhenItsCacheIsOutdated(t *testing.T) {
 	newFixture := func() *podMutatorFixture {
 		fixture := newPodMutatorFixture()
@@ -437,6 +437,7 @@ func TestCompleteCaptureIsPreparedAgainWhenItsCacheIsOutdated(t *testing.T) {
 		ref         *v1alpha1.NamespacedName
 		kernelCache client.Object
 		manual      bool
+		deleting    bool
 		want        bool
 	}{
 		"the cache fits":                   {identity: requested, ref: ref, kernelCache: kernelCache(false)},
@@ -445,6 +446,9 @@ func TestCompleteCaptureIsPreparedAgainWhenItsCacheIsOutdated(t *testing.T) {
 		"the cache does not fit":           {identity: *before, ref: ref, kernelCache: kernelCache(false), want: true},
 		"its KernelCache was deleted":      {identity: requested, ref: ref, want: true},
 		"its KernelCache is being deleted": {identity: requested, ref: ref, kernelCache: kernelCache(true), want: true},
+		// Its Deployment was deleted and created again, and the image of the capture goes first.
+		"the capture is being deleted":             {identity: requested, deleting: true, want: true},
+		"a capture that you made is being deleted": {identity: requested, manual: true, deleting: true, want: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			capture := &v1alpha1.KernelCacheCapture{
@@ -463,6 +467,10 @@ func TestCompleteCaptureIsPreparedAgainWhenItsCacheIsOutdated(t *testing.T) {
 			}
 			if test.manual {
 				capture.Labels = nil
+			}
+			if test.deleting {
+				capture.Finalizers = []string{constants.KernelCacheImageFinalizer}
+				capture.DeletionTimestamp = ptr.To(metav1.Now())
 			}
 			objects := []client.Object{capture}
 			if test.kernelCache != nil {
