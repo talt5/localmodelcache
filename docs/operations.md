@@ -195,14 +195,15 @@ left, or the node agent downloads it again.
 
 ## Uninstall
 
-1. Stop the workloads that mount caches.
-2. With the controller still running, delete the caches, kernel caches and node groups, so that the
-   controller removes their claims, volumes and finalizers, and the node agents delete the files:
+1. Stop the workloads that mount caches or opt into the kernel cache.
+2. With the controller still running, delete the caches, kernel caches, their captures and the node
+   groups, so that the controller removes their claims, volumes, images and finalizers, and the node
+   agents delete the files:
 
    ```sh
    kubectl delete localmodelnamespacecaches --all -A
    kubectl delete localmodelcaches --all
-   kubectl delete kernelcaches --all -A
+   kubectl delete kernelcaches,kernelcachecaptures --all -A
    kubectl delete localmodelnodegroups,kernelcachenodegroups --all
    ```
 
