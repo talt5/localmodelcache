@@ -48,13 +48,16 @@ const (
 // image, or the image of a cache, which the kubelet pulls before the first container that mounts it
 // starts. The runtime mounts the caches as well, and the kubelet looks for their images again each
 // time that it restarts the runtime.
+//
+// The kubelet stops the linker of a Pod that is being deleted, so its exit code says nothing then. An
+// image that it waits for is missing for the next Pod as well.
 func Reason(pod *corev1.Pod, now time.Time) string {
 	if linker := linkerStatus(pod); linker != nil {
 		state := linker.State
 		switch {
 		case waits(state):
 			return describe("the init container "+linker.Name, state.Waiting.Reason, state.Waiting.Message)
-		case state.Terminated != nil && state.Terminated.ExitCode != 0:
+		case state.Terminated != nil && state.Terminated.ExitCode != 0 && pod.DeletionTimestamp == nil:
 			return describe("the init container "+linker.Name, state.Terminated.Reason, fmt.Sprintf("exit code %d", state.Terminated.ExitCode))
 		case state.Running != nil && now.Sub(state.Running.StartedAt.Time) >= linkerTimeout:
 			return fmt.Sprintf("the init container %s runs for more than %s", linker.Name, linkerTimeout)

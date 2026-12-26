@@ -229,6 +229,12 @@ func TestPodsThatAreNotReplaced(t *testing.T) {
 			require.NoError(t, h.client.Update(t.Context(), h.pod))
 			require.NoError(t, h.client.Delete(t.Context(), h.pod))
 		}, held: true},
+		"a Pod whose linker the kubelet stopped to delete it": {change: func(t *testing.T, h *blockedHarness) {
+			h.pod.Finalizers = []string{"example/keep"}
+			require.NoError(t, h.client.Update(t.Context(), h.pod))
+			require.NoError(t, h.client.Delete(t.Context(), h.pod))
+			h.linker(corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 143}})
+		}},
 		"a Pod that failed": {change: func(t *testing.T, h *blockedHarness) {
 			h.pod.Status.Phase = corev1.PodFailed
 			require.NoError(t, h.client.Status().Update(t.Context(), h.pod))
