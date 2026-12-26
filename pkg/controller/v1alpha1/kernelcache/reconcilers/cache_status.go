@@ -18,6 +18,7 @@ package reconcilers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -115,6 +116,15 @@ func (r *KernelCacheReconciler) verifyArtifact(
 		},
 	})
 	if err != nil {
+		// A cache that a backup or GitOps brings back was never checked, and its image went with the
+		// cache that was deleted. No retry brings it back. The registry is asked now: an answer from
+		// before the deletion would say that it has the image.
+		if r.ImageProbe != nil {
+			lost := r.ImageProbe.Check(ctx, 0, reader, kernelCache.Namespace, config.Registry, image)
+			if errors.Is(lost, registry.ErrImageNotFound) {
+				return failed(reasonImageNotFound, lost.Error())
+			}
+		}
 		return failed(reasonRegistryUnavailable, err.Error())
 	}
 	if _, digest, _ := strings.Cut(image, "@"); result.Digest != digest {

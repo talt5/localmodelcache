@@ -18,9 +18,11 @@ package reconcilers
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -33,6 +35,8 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	kernelcacheregistry "github.com/talt5/localmodelcache/pkg/kernelcache/registry"
 	securityfixture "github.com/talt5/localmodelcache/pkg/kernelcache/security/fixture"
 )
 
@@ -90,6 +94,9 @@ func TestReconcileChecksTheSignatureOfAKernelCache(t *testing.T) {
 	signed := ref.Context().Digest(digest).String()
 	unsignedRef, unsignedDigest := securityfixture.PushImage(t, registry, "kc/unsigned")
 	unsigned := unsignedRef.Context().Digest(unsignedDigest).String()
+	config := certModeConfig(registry)
+	// The probe asks a registry without TLS only when it is configured as insecure.
+	config.Data["kernelcache"] = strings.Replace(config.Data["kernelcache"], `"registry":{`, `"registry":{"insecure":true,`, 1)
 	olderRef, olderDigest := securityfixture.PushImage(t, registry, "kc/older")
 	securityfixture.Sign(t, olderRef, olderDigest, leafKey, leafPEM, ca.CertPEM)
 	older := olderRef.Context().Digest(olderDigest).String()
@@ -120,15 +127,20 @@ func TestReconcileChecksTheSignatureOfAKernelCache(t *testing.T) {
 			reason: "RegistryUnavailable", message: "connection refused", retry: verificationRetryDelay,
 		},
 		{
+			name: "the registry no longer has the image", image: registry + "/kc/cache@sha256:" + strings.Repeat("a", 64),
+			secrets: []client.Object{trustBundleSecret(ca)},
+			reason:  "ImageNotFound", message: "Delete the KernelCache, and the next Pod captures again", retry: failedVerificationRetryDelay,
+		},
+		{
 			name: "no CA to check with", image: signed,
 			reason: "VerifierUnavailable", message: "kernelcache-root-ca", retry: verificationRetryDelay,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cache := kernelCacheOf(tc.image)
-			k8sClient := artifactSecurityClient(t, append(tc.secrets, cache, certModeConfig(registry))...)
+			k8sClient := artifactSecurityClient(t, append(tc.secrets, cache, config.DeepCopy())...)
 
-			result, err := (&KernelCacheReconciler{Client: k8sClient}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cache)})
+			result, err := (&KernelCacheReconciler{Client: k8sClient, ImageProbe: &kernelcacheregistry.Probe{}}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cache)})
 			require.NoError(t, err)
 			require.Equal(t, tc.retry, result.RequeueAfter)
 
@@ -147,6 +159,29 @@ func TestReconcileChecksTheSignatureOfAKernelCache(t *testing.T) {
 			require.Contains(t, ready.Message, tc.message)
 		})
 	}
+}
+
+// The webhook asks the registry for the image when a Pod starts. The image can be deleted right after.
+func TestRestoredKernelCacheOfAnImageThatWasJustThereIsLost(t *testing.T) {
+	ca := securityfixture.NewCA(t)
+	registry := securityfixture.StartRegistry(t)
+	ref, digest := securityfixture.PushImage(t, registry, "kc/cache")
+	image := ref.Context().Digest(digest)
+	cache := kernelCacheOf(image.String())
+	config := certModeConfig(registry)
+	config.Data["kernelcache"] = strings.Replace(config.Data["kernelcache"], `"registry":{`, `"registry":{"insecure":true,`, 1)
+	k8sClient := artifactSecurityClient(t, cache, config, trustBundleSecret(ca))
+	settings, err := kernelcacheconfig.Load(t.Context(), k8sClient)
+	require.NoError(t, err)
+	probe := &kernelcacheregistry.Probe{}
+	require.NoError(t, probe.Check(t.Context(), time.Minute, k8sClient, cache.Namespace, settings.Registry, image.String()))
+	require.NoError(t, remote.Delete(image))
+
+	_, err = (&KernelCacheReconciler{Client: k8sClient, ImageProbe: probe}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cache)})
+	require.NoError(t, err)
+
+	require.NoError(t, k8sClient.Get(t.Context(), client.ObjectKeyFromObject(cache), cache))
+	require.Equal(t, "ImageNotFound", cache.Status.Verification.Reason, cache.Status.Verification.Message)
 }
 
 // The controller signs what a captured image is for. A KernelCache that names the image passes its

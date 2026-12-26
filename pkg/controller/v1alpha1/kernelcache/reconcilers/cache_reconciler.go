@@ -33,6 +33,7 @@ import (
 
 	"github.com/talt5/localmodelcache/pkg/apis/cache/v1alpha1"
 	"github.com/talt5/localmodelcache/pkg/constants"
+	kernelcacheutil "github.com/talt5/localmodelcache/pkg/kernelcache"
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/nodegroup"
 	"github.com/talt5/localmodelcache/pkg/kernelcache/registry"
@@ -72,7 +73,7 @@ const (
 	reasonPreparing               = "Preparing"
 	reasonCacheReady              = "CacheReady"
 	reasonPreparationFailed       = "PreparationFailed"
-	reasonImageNotFound           = "ImageNotFound"
+	reasonImageNotFound           = kernelcacheutil.KernelCacheReasonImageNotFound
 	// verificationRetryDelay is how soon a cache is checked again when the check could not be made,
 	// usually because the registry is down. The rate limiter would back off to about 16 minutes,
 	// and the cache would stay unusable that long after the registry is back.
@@ -86,6 +87,8 @@ const (
 	// imageAnswerMaxAge is how long the answer is reused, and how often the registry is asked for a
 	// missing image.
 	imageAnswerMaxAge = 10 * time.Minute
+	// lostImageAdvice ends the message of a cache whose image is gone from the registry.
+	lostImageAdvice = "; Pods start without this cache. Delete the KernelCache, and the next Pod captures again"
 )
 
 // storageErrorRetry brings back a KernelCache with the reason StorageError. Most of its causes are
@@ -145,7 +148,11 @@ func (r *KernelCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	if !verificationPassed(verification) {
 		r.Log.Info("The KernelCache artifact is not verified", "kernelCache", client.ObjectKeyFromObject(kernelCache), "reason", verification.Reason, "message", verification.Message)
-		if err := r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, 0, verification.Reason, verification.Message, mountType); err != nil {
+		message := verification.Message
+		if verification.Reason == reasonImageNotFound {
+			message += lostImageAdvice
+		}
+		if err := r.updateStatus(ctx, kernelCache, v1alpha1.KernelCacheStateError, 0, verification.Reason, message, mountType); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: verificationRetryAfter(verification)}, nil
@@ -241,7 +248,7 @@ func (r *KernelCacheReconciler) checkImage(ctx context.Context, kernelCache *v1a
 	aggregate.State = v1alpha1.KernelCacheStateError
 	aggregate.NodesReady = 0
 	aggregate.Reason = reasonImageNotFound
-	aggregate.Message = err.Error() + "; Pods start without this cache. Delete the KernelCache, and the next Pod captures again"
+	aggregate.Message = err.Error() + lostImageAdvice
 	return imageAnswerMaxAge
 }
 

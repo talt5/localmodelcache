@@ -157,6 +157,27 @@ func TestACacheWhoseImageIsGoneIsLeftOut(t *testing.T) {
 	cluster.admitWithWarnings(t) // must not wait for a controller that is busy, or not the leader
 }
 
+// A deleted cache that a backup or GitOps creates again fails its check, since its image went with it. Its
+// signature is not the problem.
+func TestARestoredCacheWhoseImageIsGoneSaysSo(t *testing.T) {
+	cluster := newGPUCluster(t)
+	cluster.mutator = cluster.podMutatorFixture.mutator(t, `{"enabled": true, "artifactSecurity": {"mode": "cert"}, "mcvImage": "example/mcv:test", "registry": {"endpoint": "registry.example"}}`)
+	t4 := cluster.cache(t, "t4", teslaT4)
+	t4.Status.Verification = &v1alpha1.KernelCacheVerificationStatus{
+		Mode: "cert", State: v1alpha1.KernelCacheArtifactSecurityStateFailed,
+		Reason: "ImageNotFound", Message: "the registry does not have the image example/t4" + testDigest,
+	}
+	require.NoError(t, cluster.mutator.Client.Update(t.Context(), &t4))
+	cluster.addNode(t, "node-a", "nvidia.com/gpu", []string{teslaT4})
+
+	pod, warnings := cluster.admitWithWarnings(t)
+	require.Empty(t, mountedCaches(pod))
+	require.Contains(t, warnings, "KernelCache team/t4 fits the Pod, but the registry does not have the image")
+	require.Contains(t, warnings, "; delete KernelCache team/t4. Pods start without a kernel cache until a Pod has captured a new one")
+	require.NotContains(t, warnings, "signature")
+	require.True(t, hasCapturePlan(pod), "another cache can replace the lost one")
+}
+
 // During a rollout the next Pods can start before a node has the cache that the first one captured. Their
 // owner must not take the new cache for the one to delete.
 func TestAMissingImageNamesTheCacheThatReplacesIt(t *testing.T) {

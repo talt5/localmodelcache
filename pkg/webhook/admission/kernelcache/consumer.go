@@ -203,6 +203,7 @@ func (m *PodMutator) findKernelCaches(
 		candidate.problem = verificationProblem(candidate.cache, cfg)
 		if candidate.problem != nil {
 			candidate.captureAgain = verificationFailed(candidate.cache)
+			candidate.lostImage = imageLost(candidate.cache)
 			continue
 		}
 		if candidate.problem = nodeProblem(candidate.cache, nodes.Items, gpus.nodes, time.Now()); candidate.problem != nil {
