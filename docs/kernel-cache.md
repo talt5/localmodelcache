@@ -634,8 +634,10 @@ A Pod that cannot use or capture a cache starts without it, with an admission wa
 include:
 
 - a volume of its own at a parent of the cache path, such as `/var/cache`, unless it is an `emptyDir`
-  that holds a [cache in `HOME`](#a-cache-in-home), or a volume other than an `emptyDir` at the cache
-  path itself, such as a PersistentVolumeClaim;
+  that holds a [cache in `HOME`](#a-cache-in-home);
+- a volume other than an `emptyDir` at the cache path itself, such as a PersistentVolumeClaim: the Pod
+  loads no cache, so that the linker does not replace the files of other Pods there. It still captures
+  one, which Pods of the namespace with the same runtime and model load where they have no such volume;
 - an invalid `local.cache.ai/kernelcache-supported` or `local.cache.ai/kernelcache-sidecar-injection`
   value;
 - an image without a version tag or digest, for capture;
@@ -706,7 +708,8 @@ model starts fast. To remove one, delete its `KernelCache`. The controller then 
 from the registry. On OpenShift it deletes their tags from the image stream instead, and the
 cluster's image pruner frees the space. It keeps the image of a `KernelCache` that you created
 yourself, an image that another `KernelCache` or an unfinished capture uses, and an image outside
-`registry.endpoint`. Set `registry.imagePolicy: retain` to keep every image.
+`registry.endpoint`. When a `KernelCache` that you created shares its image with a captured one and is
+deleted last, the image stays too. Set `registry.imagePolicy: retain` to keep every image.
 
 The registry must let the controller delete. Distribution (`registry:2`) does so only with
 `REGISTRY_STORAGE_DELETE_ENABLED=true`, and with `auth.type: none` the registry must allow it without
