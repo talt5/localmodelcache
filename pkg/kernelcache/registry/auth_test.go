@@ -178,6 +178,34 @@ func TestProbeWithThePullSecret(t *testing.T) {
 	}
 }
 
+// A registry that keeps its repositories in folders, such as Artifactory with one address for all.
+func TestEndpointWithAPath(t *testing.T) {
+	config, _ := loginRegistry(t)
+	config.Endpoint += "/team"
+	for repository, within := range map[string]bool{"team/cache": true, "team/ns/cache": true, "team": false, "team-b/cache": false, "other/team/cache": false} {
+		_, err := imageWithinEndpoint(config, config.Host()+"/"+repository+testDigest)
+		if within {
+			require.NoError(t, err, repository)
+		} else {
+			require.ErrorContains(t, err, "outside configured endpoint", repository)
+		}
+	}
+}
+
+// The controller deletes an image in the folder of the endpoint, and none next to it.
+func TestDeleteControllerImageInAFolder(t *testing.T) {
+	config, image := loginRegistry(t)
+	objects := registryObjects(t, config, "secret")
+	reader := fake.NewClientBuilder().WithObjects(objects...).Build()
+	config.Endpoint += "/other"
+	err := DeleteControllerImage(t.Context(), reader, "team", config, image.String())
+	require.ErrorContains(t, err, "outside configured endpoint")
+	require.True(t, IsPermanentDeleteError(err))
+	config.Endpoint = config.Host() + "/team"
+	require.NoError(t, DeleteControllerImage(t.Context(), reader, "team", config, image.String()))
+	require.ErrorIs(t, (&Probe{}).Check(t.Context(), 0, reader, "team", config, image.String()), ErrImageNotFound)
+}
+
 // The login goes to no other registry than the configured one.
 func TestNewControllerAuthenticatorKeepsThePullSecretToTheEndpoint(t *testing.T) {
 	config, _ := loginRegistry(t)

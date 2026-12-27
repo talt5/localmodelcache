@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
@@ -45,9 +44,6 @@ func ApplyCaptureRegistry(pod *corev1.PodSpec, container *corev1.Container, cfg 
 	switch cfg.Auth.Type {
 	case "", kernelcacheconfig.KernelCacheRegistryAuthTypeNone:
 	case kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken, kernelcacheconfig.KernelCacheRegistryAuthTypePullSecret:
-		if cfg.Endpoint == "" || strings.ContainsAny(cfg.Endpoint, "/ \t\n") {
-			return errors.New("registry.endpoint must be a registry host with optional port")
-		}
 		if secretName == "" {
 			return errors.New("capture registry access Secret name is required")
 		}
@@ -56,9 +52,9 @@ func ApplyCaptureRegistry(pod *corev1.PodSpec, container *corev1.Container, cfg 
 			Items: []corev1.KeyToPath{{Key: registryauth.AccessKey, Path: registryauth.AccessKey}},
 		}})
 		env = append(env, corev1.EnvVar{Name: "MCV_REGISTRY_ACCESS_FILE", Value: registryPath + "/" + registryauth.AccessKey})
-		// The webhook passes the operator-configured endpoint from the kernelcache
+		// The webhook passes the host of the operator-configured endpoint from the kernelcache
 		// section of the localmodelcache-config ConfigMap as the allowlist.
-		env = append(env, corev1.EnvVar{Name: "MCV_REGISTRY_ALLOWED_ENDPOINT", Value: cfg.Endpoint})
+		env = append(env, corev1.EnvVar{Name: "MCV_REGISTRY_ALLOWED_ENDPOINT", Value: cfg.Host()})
 	default:
 		return fmt.Errorf("unsupported registry.auth.type %q", cfg.Auth.Type)
 	}

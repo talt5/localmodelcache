@@ -111,12 +111,15 @@ func imageWithinEndpoint(config kernelcacheconfig.KernelCacheRegistryConfig, ima
 	if err != nil {
 		return nil, fmt.Errorf("parse registry image reference %q: %w", imageRef, err)
 	}
-	configured, err := name.NewRegistry(config.Endpoint, name.StrictValidation)
+	configured, err := name.NewRegistry(config.Host(), name.StrictValidation)
 	if err != nil {
 		return nil, fmt.Errorf("parse configured registry endpoint %q: %w", config.Endpoint, err)
 	}
 	if !strings.EqualFold(ref.Context().RegistryStr(), configured.RegistryStr()) {
 		return nil, fmt.Errorf("registry image %q is outside configured endpoint %q", ref.Context().RegistryStr(), configured.RegistryStr())
+	}
+	if _, folder, _ := strings.Cut(config.Endpoint, "/"); folder != "" && !strings.HasPrefix(ref.Context().RepositoryStr(), folder+"/") {
+		return nil, fmt.Errorf("registry image %q is outside configured endpoint %q", ref.Context().Name(), config.Endpoint)
 	}
 	return ref, nil
 }

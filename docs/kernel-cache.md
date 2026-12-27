@@ -87,7 +87,9 @@ localmodelcache:
         pullSecretName: kernel-cache-registry
 ```
 
-The images go to `<endpoint>/<namespace>/kernel-cache-<workload>`. The registry must use TLS, also for a test.
+The endpoint is the address that you would give `docker push`, without the image. It can have a path, as when
+Artifactory serves its repositories under one host: `artifactory.example/docker-local`. The images go to
+`<endpoint>/<namespace>/kernel-cache-<workload>`. The registry must use TLS, also for a test.
 
 Create the pull secret in three places:
 

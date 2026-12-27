@@ -23,6 +23,7 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -110,7 +111,8 @@ type KernelCacheConfig struct {
 // KernelCacheRegistryConfig defines the registry endpoint, trust bundle, and
 // authentication used by KernelCache capture and prefetch operations.
 type KernelCacheRegistryConfig struct {
-	// Endpoint is the OCI registry host and optional port.
+	// Endpoint is the OCI registry host and optional port. A registry that keeps its repositories in
+	// folders can have the path of one after it, but not with serviceAccountToken.
 	Endpoint string `json:"endpoint,omitempty"`
 	// Insecure allows MCV to use plain HTTP for registry operations. The default is false.
 	Insecure bool `json:"insecure,omitempty"`
@@ -167,6 +169,12 @@ type KernelCacheConfigMapKeyRef struct {
 	Key string `json:"key"`
 }
 
+// Host returns the host and optional port of the endpoint, without its path.
+func (c *KernelCacheRegistryConfig) Host() string {
+	host, _, _ := strings.Cut(c.Endpoint, "/")
+	return host
+}
+
 // Validate checks registry authentication settings without provisioning any
 // credentials. Credential lifecycle handling is performed by consumers.
 func (c *KernelCacheRegistryConfig) Validate() error {
@@ -202,8 +210,10 @@ func (c *KernelCacheRegistryConfig) Validate() error {
 			return errors.New("registry.auth.tokenTTLSeconds must be between 600 and 3600")
 		}
 	case KernelCacheRegistryAuthTypePullSecret:
-		if c.Endpoint == "" || strings.ContainsAny(c.Endpoint, "/ \t\n") {
-			return errors.New("registry.endpoint must be a registry host with optional port")
+		// A name without a dot or port, before a path, is a folder of Docker Hub to every client.
+		folder, err := name.NewRepository(c.Endpoint+"/namespace/image", name.StrictValidation)
+		if err != nil || folder.RegistryStr() != c.Host() || strings.Contains(c.Endpoint, "//") {
+			return fmt.Errorf("registry.endpoint must be a registry host with optional port and path, such as registry.example/docker, got %q", c.Endpoint)
 		}
 		if c.Auth.PullSecretName == "" {
 			return errors.New("registry.auth.pullSecretName is required for registry.auth.type pullSecret")
@@ -397,6 +407,7 @@ func NewKernelCacheConfig(configMap *corev1.ConfigMap) (*KernelCacheConfig, erro
 		kernelCacheConfig.Registry.Auth.TokenTTLSeconds == 0 {
 		kernelCacheConfig.Registry.Auth.TokenTTLSeconds = DefaultKernelCacheRegistryTokenTTLSeconds
 	}
+	kernelCacheConfig.Registry.Endpoint = strings.TrimSuffix(kernelCacheConfig.Registry.Endpoint, "/")
 	if kernelCacheConfig.Registry.ImagePolicy == "" {
 		kernelCacheConfig.Registry.ImagePolicy = KernelCacheRegistryImagePolicyDelete
 	}

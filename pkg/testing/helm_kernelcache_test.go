@@ -168,7 +168,7 @@ func TestChartKernelCacheRegistryPullSecret(t *testing.T) {
 		t.Skip("helm is not installed")
 	}
 	auth := "localmodelcache.kernelcache.registry.auth."
-	sets := []string{"localmodelcache.kernelcache.enabled=true", "localmodelcache.kernelcache.registry.endpoint=registry.example", auth + "type=pullSecret"}
+	sets := []string{"localmodelcache.kernelcache.enabled=true", "localmodelcache.kernelcache.registry.endpoint=registry.example/docker-local", auth + "type=pullSecret"}
 	for name, test := range map[string]struct {
 		sets []string
 		err  string
@@ -185,7 +185,7 @@ func TestChartKernelCacheRegistryPullSecret(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, "registry.example", config.Registry.Endpoint)
+			require.Equal(t, "registry.example/docker-local", config.Registry.Endpoint)
 			require.Equal(t, kernelcacheconfig.KernelCacheRegistryAuth{Type: "pullSecret", PullSecretName: "artifactory", TokenTTLSeconds: 600}, config.Registry.Auth)
 		})
 	}

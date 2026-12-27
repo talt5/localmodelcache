@@ -102,12 +102,12 @@ func (c *Credentials) IssueForCapture(ctx context.Context, pod *corev1.Pod, capt
 		// minute or so: renew while half of its life is left.
 		var existing RegistryCredential
 		if json.Unmarshal(current.Data[AccessKey], &existing) == nil &&
-			existing.Token != "" && existing.Registry == cfg.Endpoint && existing.ExpiresAt.After(time.Now().Add(accessTTL(cfg)/2)) {
+			existing.Token != "" && existing.Registry == cfg.Host() && existing.ExpiresAt.After(time.Now().Add(accessTTL(cfg)/2)) {
 			updated = current
 			return nil
 		}
 		credential, err := provider.GetCredential(ctx, CredentialRequest{
-			Registry:           cfg.Endpoint,
+			Registry:           cfg.Host(),
 			ServiceAccountName: PusherServiceAccountName(captureName),
 			Pod:                live,
 			Secret:             corev1.ObjectReference{APIVersion: "v1", Kind: "Secret", Namespace: current.Namespace, Name: current.Name, UID: current.UID},

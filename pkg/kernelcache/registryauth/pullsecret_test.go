@@ -189,6 +189,19 @@ func TestIssueForCaptureFromAPullSecret(t *testing.T) {
 		require.NotEqual(t, "serviceaccounts", action.GetResource().Resource, "no token is requested")
 	}
 
+	// The capture program compares the host only, and the login can be for the folder.
+	inFolder := podWithPullSecrets("folder")
+	inFolder.Name, inFolder.UID, inFolder.Annotations = "folder", types.UID("folder-uid"), map[string]string{AccessSecretAnnotation: AccessNamePrefix + "folder"}
+	_, err = clientset.CoreV1().Pods("team").Create(t.Context(), inFolder, metav1.CreateOptions{})
+	require.NoError(t, err)
+	require.NoError(t, reader.Create(t.Context(), pullSecret("team", "folder", "registry.example/docker-local")))
+	config := pullSecretConfig()
+	config.Endpoint = "registry.example/docker-local"
+	issued, err = credentials.IssueForCapture(t.Context(), inFolder, "capture", config)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(issued.Data[AccessKey], &access))
+	require.Equal(t, []string{"registry.example", "folder"}, []string{access.Registry, access.Username})
+
 	other := podWithPullSecrets()
 	other.Name, other.UID, other.Annotations = "other", types.UID("other-uid"), map[string]string{AccessSecretAnnotation: AccessNamePrefix + "other"}
 	_, err = clientset.CoreV1().Pods("team").Create(t.Context(), other, metav1.CreateOptions{})

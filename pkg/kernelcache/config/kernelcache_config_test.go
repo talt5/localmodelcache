@@ -314,6 +314,7 @@ func TestKernelCacheRegistryConfigRejectsInvalidServiceAccountTokenSettings(t *t
 }
 
 func TestKernelCacheRegistryConfigForPullSecrets(t *testing.T) {
+	const invalidEndpoint = "registry.endpoint must be a registry host with optional port and path, such as registry.example/docker, got "
 	valid := KernelCacheRegistryConfig{
 		Endpoint: "registry.example:5000",
 		Auth:     KernelCacheRegistryAuth{Type: KernelCacheRegistryAuthTypePullSecret, PullSecretName: "kernel-cache"},
@@ -323,7 +324,14 @@ func TestKernelCacheRegistryConfigForPullSecrets(t *testing.T) {
 		err    string
 	}{
 		"valid":           {change: func(*KernelCacheRegistryConfig) {}},
-		"no endpoint":     {change: func(c *KernelCacheRegistryConfig) { c.Endpoint = "" }, err: "registry.endpoint must be a registry host with optional port"},
+		"no port":         {change: func(c *KernelCacheRegistryConfig) { c.Endpoint = "registry.example" }},
+		"a path":          {change: func(c *KernelCacheRegistryConfig) { c.Endpoint = "registry.example/docker-local" }},
+		"a longer path":   {change: func(c *KernelCacheRegistryConfig) { c.Endpoint = "registry.example:5000/docker/local" }},
+		"no endpoint":     {change: func(c *KernelCacheRegistryConfig) { c.Endpoint = "" }, err: invalidEndpoint + `""`},
+		"a scheme":        {change: func(c *KernelCacheRegistryConfig) { c.Endpoint = "https://registry.example" }, err: invalidEndpoint + `"https://registry.example"`},
+		"no host":         {change: func(c *KernelCacheRegistryConfig) { c.Endpoint = "docker-local/images" }, err: invalidEndpoint + `"docker-local/images"`},
+		"capitals":        {change: func(c *KernelCacheRegistryConfig) { c.Endpoint = "registry.example/Docker" }, err: invalidEndpoint + `"registry.example/Docker"`},
+		"a space":         {change: func(c *KernelCacheRegistryConfig) { c.Endpoint = "registry.example " }, err: invalidEndpoint + `"registry.example "`},
 		"no Secret":       {change: func(c *KernelCacheRegistryConfig) { c.Auth.PullSecretName = "" }, err: "registry.auth.pullSecretName is required for registry.auth.type pullSecret"},
 		"over plain HTTP": {change: func(c *KernelCacheRegistryConfig) { c.Insecure = true }, err: "registry.insecure cannot be used with registry.auth.type pullSecret"},
 	} {
@@ -338,6 +346,16 @@ func TestKernelCacheRegistryConfigForPullSecrets(t *testing.T) {
 			g.Expect(config.Validate()).To(gomega.MatchError(test.err))
 		})
 	}
+}
+
+// A slash at the end would make empty path elements in the names of the images.
+func TestNewKernelCacheConfigDropsTheSlashAfterTheEndpoint(t *testing.T) {
+	g := gomega.NewWithT(t)
+	config, err := NewKernelCacheConfig(&corev1.ConfigMap{Data: map[string]string{
+		KernelCacheConfigKeyName: `{"registry":{"endpoint":"registry.example/docker-local/","auth":{"type":"pullSecret","pullSecretName":"kernel-cache"}}}`,
+	}})
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(config.Registry.Endpoint).To(gomega.Equal("registry.example/docker-local"))
 }
 
 func TestKernelCacheRegistryConfigAcceptsTokenTTLBoundaries(t *testing.T) {
