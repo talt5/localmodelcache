@@ -23,6 +23,7 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -59,6 +60,9 @@ const (
 	// KernelCacheRegistryAuthTypeServiceAccountToken uses the Kubernetes
 	// TokenRequest API to issue short-lived registry credentials.
 	KernelCacheRegistryAuthTypeServiceAccountToken = "serviceAccountToken"
+	// KernelCacheRegistryAuthTypePullSecret takes the login from Kubernetes pull secrets: a capture
+	// from those of its Pod, and the controller and the prefetch Jobs from PullSecretName.
+	KernelCacheRegistryAuthTypePullSecret = "pullSecret"
 	// KernelCacheRegistryImagePolicyDelete deletes the image and signature of a captured
 	// KernelCache from the registry when the KernelCache is deleted. It is the default.
 	KernelCacheRegistryImagePolicyDelete = "delete"
@@ -107,7 +111,8 @@ type KernelCacheConfig struct {
 // KernelCacheRegistryConfig defines the registry endpoint, trust bundle, and
 // authentication used by KernelCache capture and prefetch operations.
 type KernelCacheRegistryConfig struct {
-	// Endpoint is the OCI registry host and optional port.
+	// Endpoint is the OCI registry host and optional port. A registry that keeps its repositories in
+	// folders can have the path of one after it, but not with serviceAccountToken.
 	Endpoint string `json:"endpoint,omitempty"`
 	// Insecure allows MCV to use plain HTTP for registry operations. The default is false.
 	Insecure bool `json:"insecure,omitempty"`
@@ -123,9 +128,13 @@ type KernelCacheRegistryConfig struct {
 
 // KernelCacheRegistryAuth defines how KernelCache obtains registry credentials.
 type KernelCacheRegistryAuth struct {
-	// Type selects none or serviceAccountToken authentication. The zero value
+	// Type selects none, serviceAccountToken or pullSecret authentication. The zero value
 	// is treated as none.
 	Type string `json:"type,omitempty"`
+	// PullSecretName names the kubernetes.io/dockerconfigjson Secret with the login of the
+	// controller, in its own namespace, and with that of the prefetch Jobs, in the job namespace.
+	// It is required for pullSecret.
+	PullSecretName string `json:"pullSecretName,omitempty"`
 	// TokenTTLSeconds is the lifetime of a token issued through TokenRequest.
 	// The default is 600 seconds when serviceAccountToken is selected.
 	TokenTTLSeconds int64 `json:"tokenTTLSeconds,omitempty"`
@@ -135,6 +144,12 @@ type KernelCacheRegistryAuth struct {
 	// PullRoleRef identifies the Role or ClusterRole bound to the prefetch
 	// ServiceAccount used to pull cache images.
 	PullRoleRef *KernelCacheRegistryRoleRef `json:"pullRoleRef,omitempty"`
+}
+
+// GivesAccess reports whether the controller gives a capture container its login to the registry, in
+// a Secret of the Pod.
+func (a KernelCacheRegistryAuth) GivesAccess() bool {
+	return a.Type == KernelCacheRegistryAuthTypeServiceAccountToken || a.Type == KernelCacheRegistryAuthTypePullSecret
 }
 
 // KernelCacheRegistryRoleRef identifies the Kubernetes Role or ClusterRole
@@ -154,6 +169,12 @@ type KernelCacheConfigMapKeyRef struct {
 	Key string `json:"key"`
 }
 
+// Host returns the host and optional port of the endpoint, without its path.
+func (c *KernelCacheRegistryConfig) Host() string {
+	host, _, _ := strings.Cut(c.Endpoint, "/")
+	return host
+}
+
 // Validate checks registry authentication settings without provisioning any
 // credentials. Credential lifecycle handling is performed by consumers.
 func (c *KernelCacheRegistryConfig) Validate() error {
@@ -168,8 +189,8 @@ func (c *KernelCacheRegistryConfig) Validate() error {
 	if c.Insecure && c.CAConfigMapRef != nil {
 		return errors.New("registry.insecure cannot be used with registry.caConfigMapRef")
 	}
-	if c.Insecure && c.Auth.Type == KernelCacheRegistryAuthTypeServiceAccountToken {
-		return errors.New("registry.insecure cannot be used with registry.auth.type serviceAccountToken")
+	if c.Insecure && c.Auth.GivesAccess() {
+		return fmt.Errorf("registry.insecure cannot be used with registry.auth.type %s", c.Auth.Type)
 	}
 	switch c.Auth.Type {
 	case "", KernelCacheRegistryAuthTypeNone:
@@ -187,6 +208,15 @@ func (c *KernelCacheRegistryConfig) Validate() error {
 		if c.Auth.TokenTTLSeconds != 0 &&
 			(c.Auth.TokenTTLSeconds < DefaultKernelCacheRegistryTokenTTLSeconds || c.Auth.TokenTTLSeconds > 3600) {
 			return errors.New("registry.auth.tokenTTLSeconds must be between 600 and 3600")
+		}
+	case KernelCacheRegistryAuthTypePullSecret:
+		// A name without a dot or port, before a path, is a folder of Docker Hub to every client.
+		folder, err := name.NewRepository(c.Endpoint+"/namespace/image", name.StrictValidation)
+		if err != nil || folder.RegistryStr() != c.Host() || strings.Contains(c.Endpoint, "//") {
+			return fmt.Errorf("registry.endpoint must be a registry host with optional port and path, such as registry.example/docker, got %q", c.Endpoint)
+		}
+		if c.Auth.PullSecretName == "" {
+			return errors.New("registry.auth.pullSecretName is required for registry.auth.type pullSecret")
 		}
 	default:
 		return fmt.Errorf("unsupported registry.auth.type %q", c.Auth.Type)
@@ -377,6 +407,7 @@ func NewKernelCacheConfig(configMap *corev1.ConfigMap) (*KernelCacheConfig, erro
 		kernelCacheConfig.Registry.Auth.TokenTTLSeconds == 0 {
 		kernelCacheConfig.Registry.Auth.TokenTTLSeconds = DefaultKernelCacheRegistryTokenTTLSeconds
 	}
+	kernelCacheConfig.Registry.Endpoint = strings.TrimSuffix(kernelCacheConfig.Registry.Endpoint, "/")
 	if kernelCacheConfig.Registry.ImagePolicy == "" {
 		kernelCacheConfig.Registry.ImagePolicy = KernelCacheRegistryImagePolicyDelete
 	}

@@ -125,8 +125,9 @@ func (p *Probe) probe(
 	}
 	// The controller has no credentials for the registry of a cache that somebody made by hand. Some
 	// registries hide an image from a client without them behind the answer that it does not exist.
-	authenticator, authErr := NewControllerServiceAccountAuthenticator(cfg, imageReference)
-	knowsImages := authErr == nil && checkWithinEndpoint(cfg, imageReference) == nil
+	authenticator, authErr := NewControllerAuthenticator(ctx, reader, cfg, imageReference)
+	_, outsideErr := imageWithinEndpoint(cfg, imageReference)
+	knowsImages := authErr == nil && outsideErr == nil
 
 	ctx, cancel := context.WithTimeout(ctx, p.timeout())
 	defer cancel()

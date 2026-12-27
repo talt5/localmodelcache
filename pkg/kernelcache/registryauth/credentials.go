@@ -37,10 +37,13 @@ import (
 // No callback endpoint is registered by this package.
 type Credentials struct {
 	Client kubernetes.Interface
+	// Reader reads the pull secrets of a Pod, for auth type pullSecret.
+	Reader controllerclient.Reader
 }
 
-// IssueForCapture publishes a Secret-bound token using the registry identity
-// scoped to one KernelCacheCapture.
+// IssueForCapture publishes the registry access of a capture in a Secret of its Pod: a Secret-bound
+// token of the registry identity scoped to one KernelCacheCapture, or the login of a pull secret of
+// the Pod. Without such a login it returns a NoLoginError.
 func (c *Credentials) IssueForCapture(ctx context.Context, pod *corev1.Pod, captureName string, cfg kernelcacheconfig.KernelCacheRegistryConfig) (*corev1.Secret, error) {
 	if captureName == "" {
 		return nil, errors.New("registry credential requires a capture name")
@@ -48,7 +51,7 @@ func (c *Credentials) IssueForCapture(ctx context.Context, pod *corev1.Pod, capt
 	if cfg.Auth.Type == "" || cfg.Auth.Type == kernelcacheconfig.KernelCacheRegistryAuthTypeNone {
 		return nil, nil
 	}
-	provider, err := NewProvider(c.Client, cfg)
+	provider, err := NewProvider(c.Client, c.Reader, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -99,13 +102,14 @@ func (c *Credentials) IssueForCapture(ctx context.Context, pod *corev1.Pod, capt
 		// minute or so: renew while half of its life is left.
 		var existing RegistryCredential
 		if json.Unmarshal(current.Data[AccessKey], &existing) == nil &&
-			existing.Token != "" && existing.Registry == cfg.Endpoint && existing.ExpiresAt.After(time.Now().Add(tokenTTL(cfg)/2)) {
+			existing.Token != "" && existing.Registry == cfg.Host() && existing.ExpiresAt.After(time.Now().Add(accessTTL(cfg)/2)) {
 			updated = current
 			return nil
 		}
 		credential, err := provider.GetCredential(ctx, CredentialRequest{
-			Registry:           cfg.Endpoint,
+			Registry:           cfg.Host(),
 			ServiceAccountName: PusherServiceAccountName(captureName),
+			Pod:                live,
 			Secret:             corev1.ObjectReference{APIVersion: "v1", Kind: "Secret", Namespace: current.Namespace, Name: current.Name, UID: current.UID},
 		})
 		if err != nil {
@@ -125,8 +129,11 @@ func (c *Credentials) IssueForCapture(ctx context.Context, pod *corev1.Pod, capt
 	return updated, err
 }
 
-// tokenTTL returns the lifetime of the tokens that the controller requests.
-func tokenTTL(cfg kernelcacheconfig.KernelCacheRegistryConfig) time.Duration {
+// accessTTL returns the lifetime of the registry access that the controller gives a capture.
+func accessTTL(cfg kernelcacheconfig.KernelCacheRegistryConfig) time.Duration {
+	if cfg.Auth.Type == kernelcacheconfig.KernelCacheRegistryAuthTypePullSecret {
+		return pullSecretAccessTTL
+	}
 	ttl := cfg.Auth.TokenTTLSeconds
 	if ttl == 0 {
 		ttl = kernelcacheconfig.DefaultKernelCacheRegistryTokenTTLSeconds

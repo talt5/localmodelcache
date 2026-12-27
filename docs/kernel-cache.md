@@ -67,7 +67,79 @@ them even when the node has the image already, since Kubernetes 1.35. Without ac
   ```
 
   The webhook warns about such a Pod with a `KernelCacheWarning` event.
-- **Another registry that asks for a login:** add a pull secret for it to the ServiceAccount.
+- **Another registry that asks for a login:** add a pull secret for it to the ServiceAccount. The kernel
+  cache can push with the same one: see [A registry with a login](#a-registry-with-a-login).
+
+### A registry with a login
+
+For a registry that asks for a user name and a password or token, such as Artifactory, Harbor or Quay, set
+`auth.type: pullSecret`. The kernel cache then logs in with ordinary pull secrets, of the type
+`kubernetes.io/dockerconfigjson`:
+
+```yaml
+localmodelcache:
+  kernelcache:
+    enabled: true
+    registry:
+      endpoint: docker-local.artifactory.example
+      auth:
+        type: pullSecret
+        pullSecretName: kernel-cache-registry
+```
+
+The endpoint is the address that you would give `docker push`, without the image. It can have a path, as when
+Artifactory serves its repositories under one host: `artifactory.example/docker-local`. The images go to
+`<endpoint>/<namespace>/kernel-cache-<workload>`. The registry must use TLS, also for a test.
+
+Create the pull secret in three places:
+
+1. **The namespace of each workload.** The capture pushes with it, and the nodes pull with it. Create it, and
+   link it to the ServiceAccount of the workload:
+
+   ```sh
+   kubectl create secret docker-registry kernel-cache-registry -n <namespace> \
+     --docker-server=docker-local.artifactory.example --docker-username=<user> --docker-password=<token>
+   # OpenShift:
+   oc secrets link default kernel-cache-registry --for=pull -n <namespace>
+   # Kubernetes. This replaces the list, so name the pull secrets that the ServiceAccount has already as well:
+   kubectl patch serviceaccount default -n <namespace> -p '{"imagePullSecrets": [{"name": "kernel-cache-registry"}]}'
+   ```
+
+   Pods that start after that have it. A Pod template that lists `imagePullSecrets` gets none of its
+   ServiceAccount, so add the pull secret to that list instead.
+2. **The namespace of the controller**, `localmodelcache`, under the name in `pullSecretName`. The controller signs,
+   checks and deletes images with it, also when the namespace of the workload is gone.
+3. **The namespace of the prefetch Jobs**, `localmodelcache-kernelcache-jobs`, under the same name. The nodes get new
+   caches before a Pod needs them with it.
+
+The three can have different users. These are the rights that each needs, by their names in Artifactory:
+
+| Pull secret in | Rights |
+| --- | --- |
+| The workload's namespace | Read and Deploy/Cache. Delete/Overwrite as well, if the revision of a workload is to capture again while its old image is still in the registry: the new image gets the same tag. |
+| The controller's namespace | Read, Deploy/Cache and Delete/Overwrite. With `imagePolicy: retain`, it needs Delete/Overwrite only to sign the same image again. |
+| The namespace of the prefetch Jobs | Read. |
+
+**Who can use the login of a workload:** everybody who may read the Secrets of its namespace, or create Pods
+there. Give it a user that may push only under `<namespace>/` in the repository, and never the login of the
+controller, which can delete. For a capture, the controller copies the login to this one registry, and nothing
+else of the pull secret, to a Secret `mcv-registry-<id>`. Only the capture container mounts it, not the runtime,
+and the controller deletes it once the capture ends.
+
+**When a Pod has several pull secrets**, the capture pushes with the one named `pullSecretName`, and otherwise with
+the first that has a login for the registry. So when the workloads already have a pull secret that may only
+read, give the one that may push that name.
+
+**Without a login**, or with a wrong one, Pods still start:
+
+- A Pod without one does not capture. A `KernelCacheSkipped` event on its Deployment says what is missing.
+- A capture whose login is wrong or may not push fails after three tries, with a `KernelCacheCaptureFailed`
+  event that quotes the registry.
+- When the controller's login is missing or wrong, it cannot sign the captures, so no Pod loads them. The
+  `Ready` condition of the `KernelCacheCapture` says why, and the controller tries again every minute.
+- A Pod that gets a cache and has no login to pull it gets a `KernelCacheWarning` event. If the registry refuses the
+  node, the controller [replaces the Pod](#a-pod-that-the-kernel-cache-keeps-from-starting) after a minute by one
+  without the cache.
 
 ## Opt in a Deployment
 
@@ -712,9 +784,10 @@ yourself, an image that another `KernelCache` or an unfinished capture uses, and
 deleted last, the image stays too. Set `registry.imagePolicy: retain` to keep every image.
 
 The registry must let the controller delete. Distribution (`registry:2`) does so only with
-`REGISTRY_STORAGE_DELETE_ENABLED=true`, and with `auth.type: none` the registry must allow it without
-credentials. While the registry cannot be reached or fails, the `KernelCache` stays `Terminating`
-for up to ten minutes. After that, or at once when the registry refuses or its CA is missing, it goes,
+`REGISTRY_STORAGE_DELETE_ENABLED=true`. With `auth.type: none` the registry must allow it without
+credentials, and with `pullSecret` the login in the controller's namespace needs the right to delete.
+While the registry cannot be reached or fails, or the controller has no login, the `KernelCache` stays
+`Terminating` for up to ten minutes. After that, or at once when the registry refuses or its CA is missing, it goes,
 with an `ImageDeletionFailed` event that names the image to delete by hand. A namespace that is being
 deleted takes no events, so the controller's log names the image as well.
 

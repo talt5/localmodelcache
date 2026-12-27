@@ -159,3 +159,34 @@ func TestChartKernelCacheRegistryInsecure(t *testing.T) {
 		})
 	}
 }
+
+// The pull secret of auth type pullSecret reaches the controller's ConfigMap, which the controller refuses
+// without one.
+func TestChartKernelCacheRegistryPullSecret(t *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm is not installed")
+	}
+	auth := "localmodelcache.kernelcache.registry.auth."
+	sets := []string{"localmodelcache.kernelcache.enabled=true", "localmodelcache.kernelcache.registry.endpoint=registry.example/docker-local", auth + "type=pullSecret"}
+	for name, test := range map[string]struct {
+		sets []string
+		err  string
+	}{
+		"with the Secret":    {sets: append([]string{auth + "pullSecretName=artifactory"}, sets...)},
+		"without the Secret": {sets: sets, err: "registry.auth.pullSecretName is required"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configMap := &corev1.ConfigMap{}
+			require.True(t, findObject(t, renderInNamespace(t, helm, constants.SystemNamespace, test.sets...), "ConfigMap", "localmodelcache-config", configMap))
+			config, err := kernelcacheconfig.NewKernelCacheConfig(configMap)
+			if test.err != "" {
+				require.ErrorContains(t, err, test.err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "registry.example/docker-local", config.Registry.Endpoint)
+			require.Equal(t, kernelcacheconfig.KernelCacheRegistryAuth{Type: "pullSecret", PullSecretName: "artifactory", TokenTTLSeconds: 600}, config.Registry.Auth)
+		})
+	}
+}

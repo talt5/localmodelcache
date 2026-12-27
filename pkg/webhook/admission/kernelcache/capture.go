@@ -165,6 +165,12 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 		// there will be none, which the owner of the Pod learns from this error.
 		return failedCaptures(finished)
 	}
+	if updatedConfig.Registry.Auth.Type == kernelcacheconfig.KernelCacheRegistryAuthTypePullSecret {
+		// The capture could not push, and the owner of the Pod learns it from this error.
+		if _, err := registryauth.PodLogin(ctx, reader, pod, updatedConfig.Registry); err != nil {
+			return err
+		}
+	}
 	mutatedPod := pod.DeepCopy()
 	linker := ensureLinker(mutatedPod, &mutatedPod.Spec.Containers[containerIndex], cfg)
 	for _, cachePath := range updatedConfig.CachePaths {
@@ -182,7 +188,7 @@ func (m *PodMutator) prepareCapture(ctx context.Context, pod *corev1.Pod, cfg *k
 	// The capture container that the controller adds mounts the registry access, which the
 	// controller writes to a Secret owned by the Pod, and which the kubelet keeps up to date.
 	secretName := ""
-	if updatedConfig.Registry.Auth.Type == kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken {
+	if updatedConfig.Registry.Auth.GivesAccess() {
 		secretName = registryauth.AccessNamePrefix + string(uuid.NewUUID())
 	}
 	if err := podconfig.ApplyCaptureRegistry(&mutatedPod.Spec, &corev1.Container{}, updatedConfig.Registry, secretName); err != nil {

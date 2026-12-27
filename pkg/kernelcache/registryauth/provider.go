@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
 )
@@ -49,6 +50,9 @@ const (
 	pusherServiceAccountPrefix = "kernel-cache-pusher-"
 	pusherRoleBindingPrefix    = "kernel-cache-pusher-"
 	tokenExpirationClockSkew   = time.Minute
+	// pullSecretAccessTTL is how long a capture container takes the login of a pull secret, which does
+	// not say when it expires. It outlasts the hour of a capture, so that nothing renews it.
+	pullSecretAccessTTL = 2 * time.Hour
 )
 
 // Registries supported by this provider derive the identity from the
@@ -83,6 +87,8 @@ type CredentialRequest struct {
 	Secret             corev1.ObjectReference
 	Registry           string
 	ServiceAccountName string
+	// Pod is the Pod that captures.
+	Pod *corev1.Pod
 }
 
 // RegistryCredential must never be included in logs or CR status.
@@ -103,6 +109,25 @@ func (NoAuthProvider) GetCredential(context.Context, CredentialRequest) (*Regist
 	return nil, nil
 }
 
+// PullSecretProvider passes on the login that a pull secret of the capture Pod has for the registry.
+type PullSecretProvider struct {
+	Reader client.Reader
+	Config kernelcacheconfig.KernelCacheRegistryConfig
+}
+
+func (p *PullSecretProvider) GetCredential(ctx context.Context, req CredentialRequest) (*RegistryCredential, error) {
+	if p.Reader == nil || req.Pod == nil {
+		return nil, errors.New("registry access from a pull secret requires a reader and the capture Pod")
+	}
+	login, err := PodLogin(ctx, p.Reader, req.Pod, p.Config)
+	if err != nil {
+		return nil, err
+	}
+	return &RegistryCredential{
+		Registry: req.Registry, Username: login.Username, Token: login.Password, ExpiresAt: metav1.NewTime(time.Now().Add(pullSecretAccessTTL)),
+	}, nil
+}
+
 // ServiceAccountTokenProvider issues short-lived registry credentials through
 // the Kubernetes TokenRequest API.
 type ServiceAccountTokenProvider struct {
@@ -110,7 +135,7 @@ type ServiceAccountTokenProvider struct {
 	TTLSeconds int64
 }
 
-func NewProvider(c kubernetes.Interface, cfg kernelcacheconfig.KernelCacheRegistryConfig) (RegistryAuthProvider, error) {
+func NewProvider(c kubernetes.Interface, reader client.Reader, cfg kernelcacheconfig.KernelCacheRegistryConfig) (RegistryAuthProvider, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -118,7 +143,9 @@ func NewProvider(c kubernetes.Interface, cfg kernelcacheconfig.KernelCacheRegist
 	case "", kernelcacheconfig.KernelCacheRegistryAuthTypeNone:
 		return NoAuthProvider{}, nil
 	case kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken:
-		return &ServiceAccountTokenProvider{Client: c, TTLSeconds: int64(tokenTTL(cfg) / time.Second)}, nil
+		return &ServiceAccountTokenProvider{Client: c, TTLSeconds: int64(accessTTL(cfg) / time.Second)}, nil
+	case kernelcacheconfig.KernelCacheRegistryAuthTypePullSecret:
+		return &PullSecretProvider{Reader: reader, Config: cfg}, nil
 	default:
 		return nil, fmt.Errorf("unsupported registry authentication provider %q", cfg.Auth.Type)
 	}

@@ -292,8 +292,12 @@ func (r *KernelCacheCaptureControllerReconciler) followCapture(
 		if err != nil {
 			return ctrl.Result{}, r.recordCaptureResult(ctx, pod, capture, plan, failedCaptureResult(fmt.Sprintf("cannot capture in Pod %s: %s", pod.Name, err)))
 		}
-		if cfg.Registry.Auth.Type == kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken {
-			if result, err := r.issueRegistryAccess(ctx, pod, capture, cfg); err != nil || result.RequeueAfter > 0 {
+		if cfg.Registry.Auth.GivesAccess() {
+			result, err := r.issueRegistryAccess(ctx, pod, capture, cfg)
+			if noLogin := (*registryauth.NoLoginError)(nil); errors.As(err, &noLogin) {
+				return ctrl.Result{}, r.recordCaptureResult(ctx, pod, capture, plan, failedCaptureResult(noLogin.Error()))
+			}
+			if err != nil || result.RequeueAfter > 0 {
 				return result, err
 			}
 		}
@@ -324,6 +328,7 @@ func (r *KernelCacheCaptureControllerReconciler) followCapture(
 	if result, done := captureContainerResult(pod, session.ID, startedAt, time.Now()); done {
 		return ctrl.Result{}, r.recordCaptureResult(ctx, pod, capture, plan, result)
 	}
+	// Only a token expires while the Pod captures.
 	if cfg.Registry.Auth.Type == kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken {
 		if result, err := r.issueRegistryAccess(ctx, pod, capture, cfg); err != nil || result.RequeueAfter > 0 {
 			return result, err
@@ -333,18 +338,20 @@ func (r *KernelCacheCaptureControllerReconciler) followCapture(
 }
 
 // issueRegistryAccess creates or renews the Secret that gives the Pod's capture container its
-// registry token. The kubelet updates the Pod's registry access volume from it.
+// registry token or login. The kubelet updates the Pod's registry access volume from it.
 func (r *KernelCacheCaptureControllerReconciler) issueRegistryAccess(ctx context.Context, pod *corev1.Pod, capture *v1alpha1.KernelCacheCapture, cfg *kernelcacheconfig.KernelCacheConfig) (ctrl.Result, error) {
 	if r.Clientset == nil {
 		return ctrl.Result{}, errors.New("kernelcache registry access requires a Kubernetes clientset")
 	}
-	if err := r.ensureTokenRequesterBinding(ctx, pod.Namespace); err != nil {
-		return ctrl.Result{}, err
+	if cfg.Registry.Auth.Type == kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken {
+		if err := r.ensureTokenRequesterBinding(ctx, pod.Namespace); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.ensurePusherIdentityForCapture(ctx, capture, cfg.Registry); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
-	if err := r.ensurePusherIdentityForCapture(ctx, capture, cfg.Registry); err != nil {
-		return ctrl.Result{}, err
-	}
-	if _, err := (&registryauth.Credentials{Client: r.Clientset}).IssueForCapture(ctx, pod, capture.Name, cfg.Registry); err != nil {
+	if _, err := (&registryauth.Credentials{Client: r.Clientset, Reader: r.Reader}).IssueForCapture(ctx, pod, capture.Name, cfg.Registry); err != nil {
 		if apierrors.IsNotFound(err) || apierrors.IsGone(err) {
 			return ctrl.Result{}, nil
 		}

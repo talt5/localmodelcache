@@ -19,6 +19,7 @@ package kernelcache
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -26,6 +27,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/talt5/localmodelcache/pkg/constants"
 )
 
 const openShiftRegistry = `{"enabled": true, "artifactSecurity": {"mode": "none"}, "registry": {
@@ -116,4 +119,72 @@ func TestPodMutatorKeepsTheKernelCacheWithoutTheServiceAccount(t *testing.T) {
 	require.True(t, response.Allowed, response.Result)
 	require.Empty(t, response.Warnings)
 	require.Equal(t, "vllm", patchedLabel(response))
+}
+
+// With auth type pullSecret, a Pod captures with a pull secret of its own, and the node pulls its cache
+// with it. A Pod without a login keeps its kernel cache, and does not capture.
+func TestPodMutatorLooksForTheRegistryLoginInThePullSecrets(t *testing.T) {
+	login := func(name, registry string) *corev1.Secret {
+		return &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: name}, Type: corev1.SecretTypeDockerConfigJson,
+			Data: map[string][]byte{corev1.DockerConfigJsonKey: fmt.Appendf(nil, `{"auths":{%q:{"username":"user","password":"hidden"}}}`, registry)},
+		}
+	}
+	const problem = "the Pod has no login to the kernel cache registry registry.example: %s. Add a pull secret with one to its ServiceAccount default, " +
+		"or to imagePullSecrets if the Pod template lists any"
+	for name, test := range map[string]struct {
+		secrets []string
+		problem string
+	}{
+		"a login":            {secrets: []string{"artifactory"}},
+		"among others":       {secrets: []string{"quay", "artifactory"}},
+		"no pull secret":     {problem: fmt.Sprintf(problem, "it has no pull secret")},
+		"another registry":   {secrets: []string{"quay"}, problem: fmt.Sprintf(problem, "its pull secret quay has no user name and password for it")},
+		"a missing Secret":   {secrets: []string{"gone"}, problem: fmt.Sprintf(problem, "its pull secret gone does not exist")},
+		"the wrong registry": {secrets: []string{"other"}, problem: fmt.Sprintf(problem, "its pull secret other has no user name and password for it")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, cached := range []bool{false, true} {
+				cluster := newGPUCluster(t)
+				_, err := cluster.mutator.Clientset.CoreV1().ConfigMaps(constants.SystemNamespace).Update(t.Context(), &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Namespace: constants.SystemNamespace, Name: constants.LocalModelConfigMapName},
+					Data: map[string]string{"kernelcache": `{"enabled": true, "artifactSecurity": {"mode": "none"}, "registry": {"endpoint": "registry.example",
+						"auth": {"type": "pullSecret", "pullSecretName": "kernel-cache"}}}`},
+				}, metav1.UpdateOptions{})
+				require.NoError(t, err)
+				for _, secret := range []*corev1.Secret{login("artifactory", "registry.example"), login("quay", "quay.example"), login("other", "registry.example:5000")} {
+					require.NoError(t, cluster.mutator.Client.Create(t.Context(), secret))
+				}
+				if cached {
+					cluster.addNode(t, "worker", "nvidia.com/gpu", []string{teslaT4}, cluster.cache(t, "cache", teslaT4))
+				}
+				cluster.pod.Spec.ImagePullSecrets = pullSecrets(test.secrets...)
+				request := podCreateRequest(t, cluster.pod)
+				response := cluster.mutator.Handle(t.Context(), request)
+				switch {
+				case test.problem == "":
+					require.Empty(t, response.Warnings)
+				case cached:
+					require.Equal(t, []string{"kernel cache: the node may not be allowed to pull the kernel caches of the Pod: " + test.problem}, response.Warnings)
+				default:
+					require.Equal(t, []string{"kernel cache capture skipped: " + test.problem}, response.Warnings)
+				}
+				response.Warnings = nil
+				pod := patchedPod(t, request, response)
+				require.Equal(t, !cached && test.problem == "", hasCapturePlan(pod))
+				require.Equal(t, cached, len(kernelCacheVolumes(pod)) > 0, "the Pod keeps its cache")
+				require.ElementsMatch(t, cluster.pod.Spec.ImagePullSecrets, pod.Spec.ImagePullSecrets, "the webhook changes no pull secrets")
+			}
+		})
+	}
+}
+
+func kernelCacheVolumes(pod *corev1.Pod) []corev1.Volume {
+	var volumes []corev1.Volume
+	for _, volume := range pod.Spec.Volumes {
+		if volume.Image != nil {
+			volumes = append(volumes, volume)
+		}
+	}
+	return volumes
 }

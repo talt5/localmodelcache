@@ -19,6 +19,7 @@ package reconcilers
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -126,6 +127,23 @@ func TestEnsureRuntimeImagePrefetchJobCreatesExpectedJob(t *testing.T) {
 	}
 	if len(podSpec.Containers) != 1 || podSpec.Containers[0].Image != config.PrefetchImage {
 		t.Fatalf("unexpected prefetch container: %#v", podSpec.Containers)
+	}
+}
+
+// The kubelet pulls for a prefetch Job with the pull secret in the job namespace.
+func TestPrefetchJobsPullWithThePullSecret(t *testing.T) {
+	for authType, want := range map[string][]corev1.LocalObjectReference{
+		kernelcacheconfig.KernelCacheRegistryAuthTypePullSecret:          {{Name: "kernel-cache"}},
+		kernelcacheconfig.KernelCacheRegistryAuthTypeNone:                nil,
+		kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken: nil,
+	} {
+		config := &kernelcacheconfig.KernelCacheConfig{Registry: kernelcacheconfig.KernelCacheRegistryConfig{
+			Auth: kernelcacheconfig.KernelCacheRegistryAuth{Type: authType, PullSecretName: "kernel-cache"},
+		}}
+		job := buildImagePrefetchJob(imagePrefetchJobOptions{node: &corev1.Node{}, pullSecrets: prefetchPullSecrets(config)})
+		if got := job.Spec.Template.Spec.ImagePullSecrets; !reflect.DeepEqual(got, want) {
+			t.Errorf("auth type %s: pull secrets %v, want %v", authType, got, want)
+		}
 	}
 }
 

@@ -19,6 +19,7 @@ package kernelcache
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -27,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kernelcacheconfig "github.com/talt5/localmodelcache/pkg/kernelcache/config"
+	"github.com/talt5/localmodelcache/pkg/kernelcache/registryauth"
 )
 
 // internalRegistryPullSecretAnnotation is where OpenShift names the pull secret that it made for a
@@ -56,4 +58,21 @@ func (m *PodMutator) pullSecretsWarning(ctx context.Context, pod *corev1.Pod, cf
 	return fmt.Sprintf("kernel cache: the Pod's imagePullSecrets leave out %s, the login of its ServiceAccount %s to the registry of its kernel caches, "+
 		"so the node may not be allowed to pull them. Link the secrets that the Pod lists to the ServiceAccount, and remove imagePullSecrets from the Pod "+
 		"template: the Pod then gets all of them", login, key.Name)
+}
+
+// noLoginWarning warns about a Pod that got a cache, with a registry whose login comes from pull
+// secrets, and that has no pull secret with one. It keeps the cache: the registry may let anyone pull,
+// and a node can have a login of its own.
+func (m *PodMutator) noLoginWarning(ctx context.Context, pod *corev1.Pod, cfg *kernelcacheconfig.KernelCacheConfig) string {
+	if cfg.Registry.Auth.Type != kernelcacheconfig.KernelCacheRegistryAuthTypePullSecret {
+		return ""
+	}
+	_, err := registryauth.PodLogin(ctx, m.reader(), pod, cfg.Registry)
+	if noLogin := (*registryauth.NoLoginError)(nil); errors.As(err, &noLogin) {
+		return fmt.Sprintf("kernel cache: the node may not be allowed to pull the kernel caches of the Pod: %s", noLogin)
+	}
+	if err != nil {
+		logger.Error(err, "Cannot tell whether the Pod may pull its kernel caches", "namespace", pod.Namespace)
+	}
+	return ""
 }

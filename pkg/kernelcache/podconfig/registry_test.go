@@ -52,6 +52,23 @@ func TestCaptureRegistryProjection(t *testing.T) {
 	require.Nil(t, pod.AutomountServiceAccountToken)
 }
 
+// The capture container pushes to a folder of the registry, and gets its login for the host.
+func TestCaptureRegistryWithThePullSecretOfThePod(t *testing.T) {
+	pod, container := corev1.PodSpec{}, corev1.Container{Name: "mcv"}
+	require.NoError(t, ApplyCaptureRegistry(&pod, &container, kernelcacheconfig.KernelCacheRegistryConfig{
+		Endpoint: "registry.example:5000/docker-local",
+		Auth:     kernelcacheconfig.KernelCacheRegistryAuth{Type: kernelcacheconfig.KernelCacheRegistryAuthTypePullSecret, PullSecretName: "kernel-cache"},
+	}, "capture-secret"))
+	require.Len(t, pod.Volumes, 1)
+	require.Len(t, pod.Volumes[0].Projected.Sources, 1)
+	require.Equal(t, "capture-secret", pod.Volumes[0].Projected.Sources[0].Secret.Name, "the pull secret itself is not mounted")
+	require.True(t, *pod.Volumes[0].Projected.Sources[0].Secret.Optional)
+	require.Equal(t, []corev1.EnvVar{
+		{Name: "MCV_REGISTRY_ACCESS_FILE", Value: "/var/run/secrets/mcv-registry/access.json"},
+		{Name: "MCV_REGISTRY_ALLOWED_ENDPOINT", Value: "registry.example:5000"},
+	}, container.Env)
+}
+
 func TestCaptureRegistryCompletesPartialState(t *testing.T) {
 	cfg := captureRegistryTestConfig()
 	fullPod := corev1.PodSpec{}

@@ -51,7 +51,7 @@ func DeleteControllerImage(ctx context.Context, reader client.Reader, namespace 
 	if config.Endpoint == "" {
 		return &permanentError{errors.New("no kernel cache registry endpoint is configured")}
 	}
-	if err := checkWithinEndpoint(config, imageRef); err != nil {
+	if _, err := imageWithinEndpoint(config, imageRef); err != nil {
 		return &permanentError{err}
 	}
 	access, err := NewControllerRegistryAccess(ctx, reader, namespace, config, imageRef)

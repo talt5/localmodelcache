@@ -873,6 +873,61 @@ func TestCaptureControllerGivesTheCaptureContainerRegistryAccess(t *testing.T) {
 	require.Contains(t, string(secret.Data[registryauth.AccessKey]), "registry-token")
 }
 
+const pullSecretRegistry = `{"enabled":true,"artifactSecurity":{"mode":"none"},"registry":{"endpoint":"registry.example","auth":{"type":"pullSecret","pullSecretName":"kernel-cache"}}}` //nolint:gosec // the name of a Secret
+
+// pullSecretCapturePod is a Pod that captures with the login of its pull secret.
+func pullSecretCapturePod(t *testing.T, harness *captureHarness) *corev1.Pod {
+	t.Helper()
+	pod := harness.capturePod(t, "pod", readyStatus(gpumodel.Decision{GPUModel: teslaT4, Identified: true}))
+	pod.Annotations[registryauth.AccessSecretAnnotation] = registryauth.AccessNamePrefix + "pod"
+	pod.Spec.Volumes = append(pod.Spec.Volumes, registryAccessVolume(registryauth.AccessNamePrefix+"pod"))
+	pod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "artifactory"}}
+	return pod
+}
+
+// The capture container gets the login of the Pod's pull secret in the same way as a token, without a
+// ServiceAccount or RoleBinding for it.
+func TestCaptureControllerGivesTheCaptureContainerTheLoginOfAPullSecret(t *testing.T) {
+	harness := newCaptureHarnessWithConfig(t, pullSecretRegistry, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "artifactory"}, Type: corev1.SecretTypeDockerConfigJson,
+		Data: map[string][]byte{corev1.DockerConfigJsonKey: []byte(`{"auths":{"registry.example":{"username":"pusher","password":"pull-secret-password"}}}`)},
+	})
+	harness.addPod(t, pullSecretCapturePod(t, harness))
+	harness.reconcile(t, "pod")
+
+	container, _ := harness.captureContainer(t, "pod")
+	require.NotNil(t, container, "result: %v", harness.capture(t, "model-kcc-669889f77f-tesla-t4").Status.RuntimeResult)
+	require.Contains(t, container.Env, corev1.EnvVar{Name: "MCV_REGISTRY_ACCESS_FILE", Value: "/var/run/secrets/mcv-registry/access.json"})
+	require.Contains(t, container.Env, corev1.EnvVar{Name: "MCV_REGISTRY_ALLOWED_ENDPOINT", Value: "registry.example"})
+	secrets := harness.clientset.CoreV1().Secrets("team")
+	access, err := secrets.Get(t.Context(), registryauth.AccessNamePrefix+"pod", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Contains(t, string(access.Data[registryauth.AccessKey]), "pull-secret-password")
+	raw, err := json.Marshal([]any{harness.pod(t, "pod"), harness.capture(t, "model-kcc-669889f77f-tesla-t4")})
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "pull-secret-password", "the login is only in the Secret")
+	bindings, accounts := &rbacv1.RoleBindingList{}, &corev1.ServiceAccountList{}
+	require.NoError(t, harness.List(t.Context(), bindings))
+	require.NoError(t, harness.List(t.Context(), accounts))
+	require.Empty(t, bindings.Items)
+	require.Empty(t, accounts.Items)
+}
+
+// The pull secret can go between the admission of the Pod and its capture. The capture fails and says
+// why, and the next Pod of the revision captures.
+func TestCaptureControllerFailsTheCaptureOfAPodWithoutALogin(t *testing.T) {
+	harness := newCaptureHarnessWithConfig(t, pullSecretRegistry)
+	harness.addPod(t, pullSecretCapturePod(t, harness))
+	harness.reconcile(t, "pod")
+
+	container, _ := harness.captureContainer(t, "pod")
+	require.Nil(t, container)
+	result := harness.capture(t, "model-kcc-669889f77f-tesla-t4").Status.RuntimeResult
+	require.Equal(t, runtimeResultFailedState, result[runtimeResultStateKey])
+	require.Contains(t, result[runtimeResultMessageKey], "the Pod has no login to the kernel cache registry registry.example: its pull secret artifactory does not exist")
+	require.True(t, kernelcacheutil.CaptureCanRetry(result[runtimeResultReasonKey]))
+}
+
 // The capture container reads what the runtime writes, which a runtime that runs as root keeps to
 // itself. On OpenShift the runtime has the user that the platform gave it by now.
 func TestCaptureContainerRunsAsTheRuntimeUser(t *testing.T) {
