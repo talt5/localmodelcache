@@ -70,24 +70,23 @@ volumes:
 
 ## Compatibility
 
-For v0.8.1.
+For v0.8.2.
 
 | Dependency | Works with | Tested |
 | --- | --- | --- |
-| Kubernetes | 1.35 or later | 1.35 with containerd (kind and k3s) |
-| OpenShift | 4.22 or later | 5.0 (OpenShift Local, one node without a GPU): the kernel cache with a stand-in runtime under `restricted-v2` |
-| vLLM | Any version for the model cache, 0.23 or later for the kernel cache | 0.35.0: one GPU, and two GPUs with tensor parallelism |
+| Kubernetes | 1.35 or later | 1.35 with containerd (k3s, and kind for each fix) |
+| OpenShift | 4.22 or later | Not with this release |
+| vLLM | Any version for the model cache, 0.23 or later for the kernel cache | 0.36.0: one GPU. 0.35.0: one GPU, two nodes with tensor or data parallelism, and three nodes with pipeline parallelism |
 | SGLang | Any version for the model cache, 1.0 or later for the kernel cache | 1.0.1, one GPU |
-| LeaderWorkerSet | Optional, v1.1.0 or later, for the kernel cache of multi-node groups. With Ray, the workers are cached only in groups of 2 nodes | v1.1.0, with vLLM's multi-node mode on two GPUs of one node, and with a stand-in runtime |
-| KAI Scheduler | Optional. The kernel cache adds no node selector, affinity or GPU request to Pods | v0.19.2, with whole GPUs, GPU fractions and LeaderWorkerSets |
+| LeaderWorkerSet | Optional, v1.1.0 or later, for the kernel cache of multi-node groups. With Ray, the workers are cached only in groups of 2 nodes | v1.1.0, with vLLM's multi-node mode and with Ray 2.61.0, in groups of two and three nodes |
+| KAI Scheduler | Optional. The kernel cache adds no node selector, affinity or GPU request to Pods | Not with this release |
 | cert-manager | 1.x, one that supports your Kubernetes version | v1.17.0, which is in the air-gapped bundle |
-| Helm | 3 or later | 4.2 |
-| Registry for kernel cache images | Any OCI registry. It must allow deletion, unless `imagePolicy` is `retain` | Distribution (`registry:2`), the integrated registry of OpenShift |
-| Nodes | amd64 or arm64, but amd64 only for the air-gapped bundle | Both, arm64 only for the kernel cache without a GPU |
-| GPU for the kernel cache | NVIDIA, with a driver for the CUDA version of the runtime's image: 13.2 for vLLM 0.35.0, 13.4 for SGLang 1.0.1 | RTX PRO 4500 |
+| Helm | 3 or later | 3.16 |
+| Registry for kernel cache images | Any OCI registry. It must allow deletion, unless `imagePolicy` is `retain` | Distribution (`registry:2`) |
+| Nodes | amd64 or arm64, but amd64 only for the air-gapped bundle | amd64 |
+| GPU for the kernel cache | NVIDIA, with a driver for the CUDA version of the runtime's image: 13.2 for vLLM 0.35.0 and 0.36.0, 13.4 for SGLang 1.0.1 | RTX PRO 4500 |
 
-Also not tested: more than two GPUs for one Pod, pipeline and data parallelism, vLLM over several nodes,
-GPUs split by MIG, AMD and Intel GPUs, OpenShift with a GPU or with several nodes, Quay and Harbor.
+Also not tested: more than one GPU for one Pod, GPUs split by MIG, AMD and Intel GPUs, Quay and Harbor.
 
 ## Documentation
 

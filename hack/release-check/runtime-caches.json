@@ -1,6 +1,6 @@
 {
   "reviewed": {
-    "vllm": "0.35.0",
+    "vllm": "0.36.0",
     "sglang": "1.0.1"
   },
   "leftAlone": [
