@@ -313,6 +313,33 @@ func TestKernelCacheRegistryConfigRejectsInvalidServiceAccountTokenSettings(t *t
 	}
 }
 
+func TestKernelCacheRegistryConfigForPullSecrets(t *testing.T) {
+	valid := KernelCacheRegistryConfig{
+		Endpoint: "registry.example:5000",
+		Auth:     KernelCacheRegistryAuth{Type: KernelCacheRegistryAuthTypePullSecret, PullSecretName: "kernel-cache"},
+	}
+	for name, test := range map[string]struct {
+		change func(*KernelCacheRegistryConfig)
+		err    string
+	}{
+		"valid":           {change: func(*KernelCacheRegistryConfig) {}},
+		"no endpoint":     {change: func(c *KernelCacheRegistryConfig) { c.Endpoint = "" }, err: "registry.endpoint must be a registry host with optional port"},
+		"no Secret":       {change: func(c *KernelCacheRegistryConfig) { c.Auth.PullSecretName = "" }, err: "registry.auth.pullSecretName is required for registry.auth.type pullSecret"},
+		"over plain HTTP": {change: func(c *KernelCacheRegistryConfig) { c.Insecure = true }, err: "registry.insecure cannot be used with registry.auth.type pullSecret"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			config := valid
+			test.change(&config)
+			if test.err == "" {
+				g.Expect(config.Validate()).To(gomega.Succeed())
+				return
+			}
+			g.Expect(config.Validate()).To(gomega.MatchError(test.err))
+		})
+	}
+}
+
 func TestKernelCacheRegistryConfigAcceptsTokenTTLBoundaries(t *testing.T) {
 	for _, ttl := range []int64{DefaultKernelCacheRegistryTokenTTLSeconds, 3600} {
 		t.Run(fmt.Sprintf("ttl_%d", ttl), func(t *testing.T) {

@@ -198,6 +198,11 @@ func (m *PodMutator) handle(ctx context.Context, req admission.Request, admitted
 	for _, problem := range caches.problems {
 		warnings = append(warnings, "kernel cache mount skipped: "+problem)
 	}
+	if len(caches.mounted) > 0 {
+		if warning := m.noLoginWarning(ctx, pod, kernelCacheConfig); warning != "" {
+			warnings = append(warnings, warning)
+		}
+	}
 	if err == nil && sidecarInjection {
 		if problem := leaderReadinessProblem(resolved); problem != nil {
 			warnings = append(warnings, "kernel cache capture skipped: "+problem.Error())

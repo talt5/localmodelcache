@@ -59,6 +59,9 @@ const (
 	// KernelCacheRegistryAuthTypeServiceAccountToken uses the Kubernetes
 	// TokenRequest API to issue short-lived registry credentials.
 	KernelCacheRegistryAuthTypeServiceAccountToken = "serviceAccountToken"
+	// KernelCacheRegistryAuthTypePullSecret takes the login from Kubernetes pull secrets: a capture
+	// from those of its Pod, and the controller and the prefetch Jobs from PullSecretName.
+	KernelCacheRegistryAuthTypePullSecret = "pullSecret"
 	// KernelCacheRegistryImagePolicyDelete deletes the image and signature of a captured
 	// KernelCache from the registry when the KernelCache is deleted. It is the default.
 	KernelCacheRegistryImagePolicyDelete = "delete"
@@ -123,9 +126,13 @@ type KernelCacheRegistryConfig struct {
 
 // KernelCacheRegistryAuth defines how KernelCache obtains registry credentials.
 type KernelCacheRegistryAuth struct {
-	// Type selects none or serviceAccountToken authentication. The zero value
+	// Type selects none, serviceAccountToken or pullSecret authentication. The zero value
 	// is treated as none.
 	Type string `json:"type,omitempty"`
+	// PullSecretName names the kubernetes.io/dockerconfigjson Secret with the login of the
+	// controller, in its own namespace, and with that of the prefetch Jobs, in the job namespace.
+	// It is required for pullSecret.
+	PullSecretName string `json:"pullSecretName,omitempty"`
 	// TokenTTLSeconds is the lifetime of a token issued through TokenRequest.
 	// The default is 600 seconds when serviceAccountToken is selected.
 	TokenTTLSeconds int64 `json:"tokenTTLSeconds,omitempty"`
@@ -135,6 +142,12 @@ type KernelCacheRegistryAuth struct {
 	// PullRoleRef identifies the Role or ClusterRole bound to the prefetch
 	// ServiceAccount used to pull cache images.
 	PullRoleRef *KernelCacheRegistryRoleRef `json:"pullRoleRef,omitempty"`
+}
+
+// GivesAccess reports whether the controller gives a capture container its login to the registry, in
+// a Secret of the Pod.
+func (a KernelCacheRegistryAuth) GivesAccess() bool {
+	return a.Type == KernelCacheRegistryAuthTypeServiceAccountToken || a.Type == KernelCacheRegistryAuthTypePullSecret
 }
 
 // KernelCacheRegistryRoleRef identifies the Kubernetes Role or ClusterRole
@@ -168,8 +181,8 @@ func (c *KernelCacheRegistryConfig) Validate() error {
 	if c.Insecure && c.CAConfigMapRef != nil {
 		return errors.New("registry.insecure cannot be used with registry.caConfigMapRef")
 	}
-	if c.Insecure && c.Auth.Type == KernelCacheRegistryAuthTypeServiceAccountToken {
-		return errors.New("registry.insecure cannot be used with registry.auth.type serviceAccountToken")
+	if c.Insecure && c.Auth.GivesAccess() {
+		return fmt.Errorf("registry.insecure cannot be used with registry.auth.type %s", c.Auth.Type)
 	}
 	switch c.Auth.Type {
 	case "", KernelCacheRegistryAuthTypeNone:
@@ -187,6 +200,13 @@ func (c *KernelCacheRegistryConfig) Validate() error {
 		if c.Auth.TokenTTLSeconds != 0 &&
 			(c.Auth.TokenTTLSeconds < DefaultKernelCacheRegistryTokenTTLSeconds || c.Auth.TokenTTLSeconds > 3600) {
 			return errors.New("registry.auth.tokenTTLSeconds must be between 600 and 3600")
+		}
+	case KernelCacheRegistryAuthTypePullSecret:
+		if c.Endpoint == "" || strings.ContainsAny(c.Endpoint, "/ \t\n") {
+			return errors.New("registry.endpoint must be a registry host with optional port")
+		}
+		if c.Auth.PullSecretName == "" {
+			return errors.New("registry.auth.pullSecretName is required for registry.auth.type pullSecret")
 		}
 	default:
 		return fmt.Errorf("unsupported registry.auth.type %q", c.Auth.Type)

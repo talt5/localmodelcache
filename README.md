@@ -82,11 +82,11 @@ For v0.8.2.
 | KAI Scheduler | Optional. The kernel cache adds no node selector, affinity or GPU request to Pods | Not with this release |
 | cert-manager | 1.x, one that supports your Kubernetes version | v1.17.0, which is in the air-gapped bundle |
 | Helm | 3 or later | 3.16 |
-| Registry for kernel cache images | Any OCI registry. It must allow deletion, unless `imagePolicy` is `retain` | Distribution (`registry:2`) |
+| Registry for kernel cache images | Any OCI registry, also one that [asks for a login](docs/kernel-cache.md#a-registry-with-a-login). It must allow deletion, unless `imagePolicy` is `retain` | Distribution (`registry:2`), without a login, and with a password or token login |
 | Nodes | amd64 or arm64, but amd64 only for the air-gapped bundle | amd64 |
 | GPU for the kernel cache | NVIDIA, with a driver for the CUDA version of the runtime's image: 13.2 for vLLM 0.35.0 and 0.36.0, 13.4 for SGLang 1.0.1 | RTX PRO 4500 |
 
-Also not tested: more than one GPU for one Pod, GPUs split by MIG, AMD and Intel GPUs, Quay and Harbor.
+Also not tested: more than one GPU for one Pod, GPUs split by MIG, AMD and Intel GPUs, Artifactory, Quay and Harbor.
 
 ## Documentation
 

@@ -84,6 +84,7 @@ data:
 {{ end }}
         "auth": {
           "type": {{ .Values.localmodelcache.kernelcache.registry.auth.type | toJson }},
+          "pullSecretName": {{ .Values.localmodelcache.kernelcache.registry.auth.pullSecretName | default "" | toJson }},
           "tokenTTLSeconds": {{ .Values.localmodelcache.kernelcache.registry.auth.tokenTTLSeconds | toJson }}{{ if or .Values.localmodelcache.kernelcache.registry.auth.pushRoleRef.kind .Values.localmodelcache.kernelcache.registry.auth.pushRoleRef.name .Values.localmodelcache.kernelcache.registry.auth.pullRoleRef.kind .Values.localmodelcache.kernelcache.registry.auth.pullRoleRef.name }},{{ end }}
 {{ if or .Values.localmodelcache.kernelcache.registry.auth.pushRoleRef.kind .Values.localmodelcache.kernelcache.registry.auth.pushRoleRef.name }}
           "pushRoleRef": {

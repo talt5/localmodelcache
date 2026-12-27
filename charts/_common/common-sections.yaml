@@ -65,7 +65,7 @@ localmodelcache:
       jobTTLSecondsAfterFinished: 86400
     registry:
       endpoint: ''
-      # -- Push and pull cache images over plain HTTP, for a test registry without TLS. It excludes caConfigMapRef and the serviceAccountToken auth type, and the nodes' container runtime must allow the registry too.
+      # -- Push and pull cache images over plain HTTP, for a test registry without TLS. It excludes caConfigMapRef and every auth type but `none`, and the nodes' container runtime must allow the registry too.
       insecure: false
       # -- `delete` or `retain`: whether deleting a KernelCache that the controller captured also deletes its image and signature from the registry. A KernelCache you create yourself never loses its image.
       imagePolicy: 'delete'
@@ -74,7 +74,10 @@ localmodelcache:
         name: ''
         key: ''
       auth:
+        # -- How the kernel cache logs in to the registry: `none`, `serviceAccountToken` for the registry of OpenShift, or `pullSecret` for any other, such as Artifactory. With `pullSecret`, a capture pushes with a pull secret of its Pod, such as one of its ServiceAccount. `docs/kernel-cache.md` has the details, under A registry with a login.
         type: 'none'
+        # -- For `pullSecret`: name of the pull secret (`kubernetes.io/dockerconfigjson`) with which the controller signs, checks and deletes cache images, and the prefetch Jobs pull them. Create it in the controller's namespace and in kernelcache.jobNamespace.
+        pullSecretName: ''
         tokenTTLSeconds: 600
         pushRoleRef:
           kind: ''

@@ -44,7 +44,7 @@ func ApplyCaptureRegistry(pod *corev1.PodSpec, container *corev1.Container, cfg 
 	env := []corev1.EnvVar{}
 	switch cfg.Auth.Type {
 	case "", kernelcacheconfig.KernelCacheRegistryAuthTypeNone:
-	case kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken:
+	case kernelcacheconfig.KernelCacheRegistryAuthTypeServiceAccountToken, kernelcacheconfig.KernelCacheRegistryAuthTypePullSecret:
 		if cfg.Endpoint == "" || strings.ContainsAny(cfg.Endpoint, "/ \t\n") {
 			return errors.New("registry.endpoint must be a registry host with optional port")
 		}

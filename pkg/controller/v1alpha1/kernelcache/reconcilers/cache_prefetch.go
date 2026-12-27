@@ -73,6 +73,7 @@ type imagePrefetchJobOptions struct {
 	mountPath               string
 	tolerations             []corev1.Toleration
 	node                    *corev1.Node
+	pullSecrets             []corev1.LocalObjectReference
 	ttlSecondsAfterFinished *int32
 	activeDeadlineSeconds   *int64
 }
@@ -170,6 +171,7 @@ func (r *KernelCacheReconciler) ensureKernelCacheArtifactPrefetchJob(
 		mountPath:               kernelCachePrefetchMountPath,
 		tolerations:             localmodelcache.ValidTolerations(nodeGroup.Spec.Tolerations),
 		node:                    node,
+		pullSecrets:             prefetchPullSecrets(config),
 		ttlSecondsAfterFinished: kernelCacheJobTTL(config),
 		activeDeadlineSeconds:   ptr.To(kernelCachePrefetchActiveDeadlineSeconds),
 	})
@@ -228,6 +230,7 @@ func (r *KernelCacheReconciler) ensureRuntimeImagePrefetchJob(
 		mountPath:               runtimeImagePrefetchMountPath,
 		tolerations:             tolerations,
 		node:                    node,
+		pullSecrets:             prefetchPullSecrets(config),
 		ttlSecondsAfterFinished: runtimeImagePrefetchJobTTL(config),
 		activeDeadlineSeconds:   ptr.To(runtimeImagePrefetchActiveDeadlineSeconds),
 	})
@@ -279,6 +282,7 @@ func buildImagePrefetchJob(options imagePrefetchJobOptions) *batchv1.Job {
 					RestartPolicy:                corev1.RestartPolicyNever,
 					ServiceAccountName:           kernelCachePrefetchServiceAccount,
 					AutomountServiceAccountToken: &automount,
+					ImagePullSecrets:             options.pullSecrets,
 					NodeSelector:                 map[string]string{"kubernetes.io/hostname": nodeHostname(options.node)},
 					Tolerations:                  append([]corev1.Toleration(nil), options.tolerations...),
 					Containers: []corev1.Container{{
@@ -295,6 +299,15 @@ func buildImagePrefetchJob(options imagePrefetchJobOptions) *batchv1.Job {
 			},
 		},
 	}
+}
+
+// prefetchPullSecrets returns the pull secret in the job namespace with which the nodes pull for the
+// prefetch Jobs, for auth type pullSecret.
+func prefetchPullSecrets(config *kernelcacheconfig.KernelCacheConfig) []corev1.LocalObjectReference {
+	if config.Registry.Auth.Type != kernelcacheconfig.KernelCacheRegistryAuthTypePullSecret {
+		return nil
+	}
+	return []corev1.LocalObjectReference{{Name: config.Registry.Auth.PullSecretName}}
 }
 
 func kernelCachePrefetchJobName(kernelCache *v1alpha1.KernelCache, node *corev1.Node) string {

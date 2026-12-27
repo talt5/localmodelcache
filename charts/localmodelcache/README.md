@@ -50,14 +50,15 @@ $ helm install localmodelcache oci://ghcr.io/talt5/charts/localmodelcache --vers
 | localmodelcache.kernelcache.reconcileIntervalSeconds | int | `300` |  |
 | localmodelcache.kernelcache.registry.auth.pullRoleRef.kind | string | `""` |  |
 | localmodelcache.kernelcache.registry.auth.pullRoleRef.name | string | `""` |  |
+| localmodelcache.kernelcache.registry.auth.pullSecretName | string | `""` | For `pullSecret`: name of the pull secret (`kubernetes.io/dockerconfigjson`) with which the controller signs, checks and deletes cache images, and the prefetch Jobs pull them. Create it in the controller's namespace and in kernelcache.jobNamespace. |
 | localmodelcache.kernelcache.registry.auth.pushRoleRef.kind | string | `""` |  |
 | localmodelcache.kernelcache.registry.auth.pushRoleRef.name | string | `""` |  |
 | localmodelcache.kernelcache.registry.auth.tokenTTLSeconds | int | `600` |  |
-| localmodelcache.kernelcache.registry.auth.type | string | `"none"` |  |
+| localmodelcache.kernelcache.registry.auth.type | string | `"none"` | How the kernel cache logs in to the registry: `none`, `serviceAccountToken` for the registry of OpenShift, or `pullSecret` for any other, such as Artifactory. With `pullSecret`, a capture pushes with a pull secret of its Pod, such as one of its ServiceAccount. `docs/kernel-cache.md` has the details, under A registry with a login. |
 | localmodelcache.kernelcache.registry.caConfigMapRef | object | `{"key":"","name":""}` | ConfigMap with the CA of the registry, if the system's certificates do not cover it. Create it in each namespace whose Deployments use the kernel cache, and in the controller's namespace. |
 | localmodelcache.kernelcache.registry.endpoint | string | `""` |  |
 | localmodelcache.kernelcache.registry.imagePolicy | string | `"delete"` | `delete` or `retain`: whether deleting a KernelCache that the controller captured also deletes its image and signature from the registry. A KernelCache you create yourself never loses its image. |
-| localmodelcache.kernelcache.registry.insecure | bool | `false` | Push and pull cache images over plain HTTP, for a test registry without TLS. It excludes caConfigMapRef and the serviceAccountToken auth type, and the nodes' container runtime must allow the registry too. |
+| localmodelcache.kernelcache.registry.insecure | bool | `false` | Push and pull cache images over plain HTTP, for a test registry without TLS. It excludes caConfigMapRef and every auth type but `none`, and the nodes' container runtime must allow the registry too. |
 | localmodelcache.kernelcache.runtimeCaches | object | `{}` | More caches of kernel libraries to keep in the kernel cache, such as `newlib: {folderEnv: NEWLIB_CACHE_DIR}`. The key is a folder of the cache path, `folderEnv` the variable with which the library places its cache, and `env` other variables to set with it. They add to the built-in caches, which each release brings up to date with vLLM and SGLang, and an entry wins over the built-in one with its folder or variable. `enabled: false` turns a built-in one off. After a change, each workload captures once more. `docs/kernel-cache.md` has the details, under Add a cache. |
 | localmodelcache.kernelcache.runtimeImagePrefetch.enabled | bool | `false` |  |
 | localmodelcache.kernelcache.runtimeImagePrefetch.jobTTLSecondsAfterFinished | int | `86400` |  |
