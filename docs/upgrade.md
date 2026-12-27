@@ -19,6 +19,10 @@ Then install the earlier release with `helm upgrade`, still with `retain`, and s
 controller runs. `helm rollback` brings the old policy back while the controller of this release still runs,
 which adds the finalizers again.
 
+**Uninstalling needs the captures deleted too.** Delete the `KernelCacheCapture`s together with the
+`KernelCache`s while the controller still runs, as [Uninstall](operations.md#uninstall) says. Otherwise
+their namespaces and the CRD can stay `Terminating`.
+
 ## From v0.8.0 to v0.8.1
 
 Upgrade the CRD chart first, then `localmodelcache`.

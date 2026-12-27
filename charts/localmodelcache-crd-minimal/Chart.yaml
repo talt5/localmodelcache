@@ -1,7 +1,7 @@
 apiVersion: v2
 name: localmodelcache-crd-minimal
-version: v0.8.1
-appVersion: v0.8.1
+version: v0.8.2
+appVersion: v0.8.2
 description: Helm chart for deploying LocalModel CRDs (minimal version)
 type: application
 keywords:
