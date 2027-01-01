@@ -196,6 +196,14 @@ func nextUsage(previous []v1alpha1.ModelUsage, pods, pending map[string]int32, o
 	return next
 }
 
+// neverReported reports whether a node agent has never told which models are on the disk of a
+// LocalModelNode, as after its node registered again. While the disk of the models is missing, the
+// agent reports only the Pods that use models.
+func neverReported(status *v1alpha1.LocalModelNodeStatus) bool {
+	return status.UsageObservedTime == nil && len(status.ModelStatus) == 0 && len(status.FoundModels) == 0 &&
+		(len(status.ModelUsage) == 0 || status.ModelDiskMissing())
+}
+
 // recordFound writes into the status the complete folders on the disk that the spec does not list
 // and that the node agent keeps for now, and returns the folders not to delete: those, and those
 // that Pods use.

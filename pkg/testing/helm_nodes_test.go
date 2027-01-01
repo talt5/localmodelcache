@@ -83,6 +83,38 @@ func TestChartLeavesThePlacementOfTheNodeAgentToTheController(t *testing.T) {
 	}
 }
 
+// A cluster whose nodes have one disk keeps working after an upgrade, so nothing requires another.
+func TestChartRequiresAMountedHostPathOnlyOnRequest(t *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm is not installed")
+	}
+	modelsMount := func(agent *appsv1.DaemonSet) corev1.VolumeMount {
+		mounts := agent.Spec.Template.Spec.Containers[0].VolumeMounts
+		require.Len(t, mounts, 1)
+		require.Equal(t, "/mnt/models", mounts[0].MountPath)
+		return mounts[0]
+	}
+	agent, config := renderNodes(t, helm)
+	require.False(t, config.RequireMountedHostPath)
+	require.Nil(t, modelsMount(agent).MountPropagation)
+
+	const value = "localmodelcache.localmodelnode.controller.requireMountedHostPath"
+	for _, openshift := range []string{"false", "true"} {
+		agent, config = renderNodes(t, helm, value+"=true", "openshift.enabled="+openshift)
+		require.True(t, config.RequireMountedHostPath)
+		require.Equal(t, corev1.MountPropagationHostToContainer, *modelsMount(agent).MountPropagation, "a disk that is mounted later must show")
+		require.Contains(t, agent.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{
+			Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}},
+		}, "the agent reads its hostPath and image from its own Pod")
+	}
+
+	// As a string, the settings of the whole installation could not be read.
+	out, err := exec.CommandContext(t.Context(), helm, "template", "localmodelcache", "../../charts/localmodelcache", "--set-string", value+"=true").CombinedOutput() // #nosec G204 -- fixed arguments
+	require.Error(t, err)
+	require.Contains(t, string(out), "requireMountedHostPath")
+}
+
 // Downloads go to the path of the node group's volume, and the agent looks for them in its own.
 func TestDefaultHostPathIsTheDocumentedOne(t *testing.T) {
 	nodeGroupPath := regexp.MustCompile(`(?m)local:\n(?: +#.*\n)* +path: (\S+)`)

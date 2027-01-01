@@ -80,7 +80,7 @@ type NamespacedName struct {
 }
 
 // NodeStatus is the state of a cache's model on one node of its node groups.
-// +kubebuilder:validation:Enum="";NodeNotReady;ModelDownloadPending;ModelDownloading;ModelDownloaded;ModelDownloadError;ModelOnDemand
+// +kubebuilder:validation:Enum="";NodeNotReady;ModelDownloadPending;ModelDownloading;ModelDownloaded;ModelDownloadError;ModelOnDemand;ModelDiskNotMounted
 type NodeStatus string
 
 // NodeStatus values. Apart from NodeNotReady, they describe the model, which is downloaded on the
@@ -100,6 +100,9 @@ const (
 	// NodeModelOnDemand means the model is not on the node, and is downloaded there when a Pod on the
 	// node mounts it. Only pinned models go to every node.
 	NodeModelOnDemand NodeStatus = "ModelOnDemand"
+	// NodeModelDiskNotMounted means the node needs the model or had it, and the disk of its models is not
+	// mounted. Nothing is downloaded to the node until it is.
+	NodeModelDiskNotMounted NodeStatus = "ModelDiskNotMounted"
 )
 
 type ModelCopies struct {

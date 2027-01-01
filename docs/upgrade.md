@@ -1,5 +1,19 @@
 # Upgrade
 
+## From v0.8.2 to v0.8.3
+
+Upgrade the CRD chart first, then `localmodelcache`: the older CRDs refuse the new status value.
+
+**Models can be kept off the node's own disk.** After a reboot without the disk of the models, the node
+agent downloaded them into the empty folder, on the node's own disk. With
+`localmodelcache.localmodelnode.controller.requireMountedHostPath=true` a node downloads nothing until the disk is
+mounted, and its caches show `ModelDiskNotMounted`. It is `false` by default, so nothing changes until
+you set it. Before you do, check that each node of your node groups has a disk mounted at the `hostPath`
+or above it: the others stop downloading. See
+[Keep models off the node's own disk](operations.md#keep-models-off-the-nodes-own-disk).
+
+A script or an alert that reads `status.nodeStatus` of the caches may meet the new value.
+
 ## From v0.8.1 to v0.8.2
 
 **A capture without a `KernelCache` now deletes its image.** Its image stayed in the registry when the

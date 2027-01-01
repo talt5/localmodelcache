@@ -102,6 +102,20 @@ type LocalModelNodeReconciler struct {
 	warned map[podFolder]string
 	// watches holds, by storage key, what the node agent last saw of the downloads that run.
 	watches map[string]downloadWatch
+	// Restart stops the node agent, so that the kubelet starts its container again with the mounts that
+	// the node has then. The agent does not restart without it.
+	Restart func()
+	// started is when the node agent started.
+	started time.Time
+	// readMounts returns the mounts of the node agent. It reads mountInfoFile unless a test sets it.
+	readMounts func() (string, error)
+	// agent is what the node agent read of its own Pod.
+	agent *agentSpec
+	// requireDisk is true while the settings ask for a disk of their own for the models.
+	requireDisk bool
+	// diskGone is true once a download found that the disk which the agent still sees is no longer
+	// mounted on the node. It stays true until the agent restarts.
+	diskGone bool
 }
 
 var (
@@ -181,14 +195,13 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 	// The download writes to a staging folder, which becomes the model's folder once it finishes.
 	storageKey := modelInfo.StorageKey()
 	container.Args = []string{download.URI, MountPath}
-	container.VolumeMounts = []corev1.VolumeMount{
-		{
-			MountPath: MountPath,
-			Name:      constants.PvcSourceMountName,
-			ReadOnly:  false,
-			SubPath:   filepath.Join(stagingFolder, storageKey),
-		},
+	downloadMount := corev1.VolumeMount{
+		MountPath: MountPath,
+		Name:      constants.PvcSourceMountName,
+		ReadOnly:  false,
+		SubPath:   filepath.Join(stagingFolder, storageKey),
 	}
+	container.VolumeMounts = []corev1.VolumeMount{downloadMount}
 
 	volumes := []corev1.Volume{
 		{
@@ -260,6 +273,9 @@ func (c *LocalModelNodeReconciler) launchJob(ctx context.Context, localModelNode
 				},
 			},
 		},
+	}
+	if c.requireDisk {
+		addDiskCheck(job, c.agent, downloadMount)
 	}
 	if err := c.enhanceDownloadJob(ctx, job, storageKey); err != nil {
 		c.Log.Error(err, "Failed to enhance download job", "name", modelInfo.ModelName)
@@ -434,7 +450,18 @@ func (c *LocalModelNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	c.CredentialBuilder = credentials.NewCredentialBuilderFromConfig(c.Client, c.Clientset, credentialConfig)
 
-	// 2. Init fsHelper and ensure model root folder exists and is writable
+	// 2. Look where the models would go, before anything is written there. Without their disk, as after
+	// a reboot that did not mount it, they would fill the node's own.
+	disk, err := c.checkModelDisk(ctx, localModelConfig, req.Name)
+	if err != nil {
+		c.Log.Error(err, "Cannot tell which disk the models go to: nothing is downloaded until it can")
+		return reconcile.Result{}, err
+	}
+	if disk != nil && !disk.mounted {
+		return c.waitForDisk(ctx, req.NamespacedName, disk)
+	}
+
+	// 3. Init fsHelper and ensure model root folder exists and is writable
 	if fsHelper == nil {
 		fsHelper = NewFileSystemHelper(modelsRootFolder)
 	}
@@ -447,7 +474,7 @@ func (c *LocalModelNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	// 3. Get LocalModelNode CR, from the API server: the status that the node agent wrote on its
+	// 4. Get LocalModelNode CR, from the API server: the status that the node agent wrote on its
 	// last pass must be there, or the folders it found look unknown and are deleted. The next pass
 	// starts a millisecond after that write when it created a download Job, often before the cache
 	// has it.
@@ -457,26 +484,25 @@ func (c *LocalModelNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
 	stored := localModelNode.Status.DeepCopy()
-	// A new LocalModelNode, as after the node registered again, has never had a status. The folders
-	// on the disk that its spec does not list may be models that the controller takes back.
-	fresh := !c.reported.Has(localModelNode.UID) && stored.UsageObservedTime == nil && len(stored.ModelStatus) == 0 &&
-		len(stored.ModelUsage) == 0 && len(stored.FoundModels) == 0
+	// The folders on the disk that a new LocalModelNode does not list may be models that the controller
+	// takes back.
+	fresh := !c.reported.Has(localModelNode.UID) && neverReported(stored)
 	now := metav1.Now()
 
-	// 4. Count the Pods on the node that use each model. The controller places and evicts models
+	// 5. Count the Pods on the node that use each model. The controller places and evicts models
 	// by it, and the folders of the models in use stay.
 	report, usageErr := c.recordUsage(ctx, &localModelNode, now)
 	if usageErr != nil {
 		c.Log.Error(usageErr, "Cannot tell which models all Pods on the node use: no model folder is deleted until it can")
 	}
 
-	// 5. Cleanup jobs for models that are not in the spec
+	// 6. Cleanup jobs for models that are not in the spec
 	if err := c.cleanupJobs(ctx, localModelNode); err != nil {
 		c.Log.Error(err, "Job cleanup err")
 		return reconcile.Result{}, err
 	}
 
-	// 6. Delete models that are not in the spec, except those that Pods use and those found on the
+	// 7. Delete models that are not in the spec, except those that Pods use and those found on the
 	// disk while the controller decides about them. The controller evicts a model for another with
 	// one change, and the disk must be free before the new download fills it.
 	keep, deleteErr := c.recordFound(&localModelNode, report, fresh, now)
@@ -487,12 +513,12 @@ func (c *LocalModelNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		c.Log.Error(deleteErr, "Model deletion err")
 	}
 
-	// 7. Download models not present locally
+	// 8. Download models not present locally
 	modelStatus, failures, downloadErr := c.downloadModels(ctx, &localModelNode, report)
 	if downloadErr != nil {
 		c.Log.Error(downloadErr, "Model download err")
 	}
-	// 8. Tell the Pods that wait for a model whose download failed why they wait.
+	// 9. Tell the Pods that wait for a model whose download failed why they wait.
 	c.warnWaitingPods(&localModelNode, report.waiting, failures)
 	if deleteErr != nil || !report.complete {
 		// The controller takes the agent off a node that left its node groups once the agent reports
@@ -505,10 +531,16 @@ func (c *LocalModelNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		localModelNode.Status.FoundModels = withUndeleted(&localModelNode, stored.FoundModels)
 	}
 	localModelNode.Status.ModelStatus = modelStatus
+	if disk != nil {
+		localModelNode.Status.MarkModelDiskMounted(disk.message, localModelNode.Generation)
+	} else {
+		localModelNode.Status.ClearModelDisk()
+	}
 	var statusErr error
 	if !equality.Semantic.DeepEqual(stored, &localModelNode.Status) {
 		if statusErr = c.Status().Update(ctx, &localModelNode); statusErr == nil {
 			c.Log.Info("status updated", "name", localModelNode.Name, "modelStatus", modelStatus)
+			c.recordDiskChange(&localModelNode, stored)
 		}
 	}
 	if statusErr == nil {
@@ -533,6 +565,7 @@ func (c *LocalModelNodeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if c.APIReader == nil {
 		c.APIReader = mgr.GetAPIReader()
 	}
+	c.started = time.Now()
 	return ctrl.NewControllerManagedBy(mgr).
 		// Do not reconcile on status change, when a job is created and the status is updated, the next reconcile is triggered immediately and
 		// there is a chance that the job is not returned when we list jobs, causing the same job to be created twice.

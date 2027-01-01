@@ -132,6 +132,30 @@ func TestWithUndeleted(t *testing.T) {
 		"not a folder that is gone, even if its download runs, nor one that the controller took back")
 }
 
+func TestNeverReported(t *testing.T) {
+	now := metav1.Now()
+	used := []v1alpha1.ModelUsage{{StorageKey: "used", Pods: 1}}
+	diskMissing := v1alpha1.LocalModelNodeStatus{ModelUsage: used}
+	diskMissing.MarkModelDiskNotMounted("no disk", 1)
+	hadModels := *diskMissing.DeepCopy()
+	hadModels.ModelStatus = map[string]v1alpha1.ModelStatus{"model": v1alpha1.ModelDownloaded}
+	for name, test := range map[string]struct {
+		status v1alpha1.LocalModelNodeStatus
+		want   bool
+	}{
+		"no status":                           {want: true},
+		"the node had no models":              {status: v1alpha1.LocalModelNodeStatus{UsageObservedTime: &now}},
+		"it could not read the claims of all": {status: v1alpha1.LocalModelNodeStatus{ModelUsage: used}},
+		"found models":                        {status: v1alpha1.LocalModelNodeStatus{FoundModels: []v1alpha1.FoundModel{{StorageKey: "found"}}}},
+		"only a missing disk":                 {status: diskMissing, want: true},
+		"a disk that went missing":            {status: hadModels},
+	} {
+		if got := neverReported(&test.status); got != test.want {
+			t.Errorf("%s: neverReported() = %v, want %v", name, got, test.want)
+		}
+	}
+}
+
 func TestNextCheck(t *testing.T) {
 	// The envtest specs set another interval through the ConfigMap.
 	previous := reconcilationFreqency

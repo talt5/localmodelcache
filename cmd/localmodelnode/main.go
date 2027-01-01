@@ -92,6 +92,10 @@ func GetOptions() Options {
 }
 
 func main() {
+	// The download Jobs run the same image to check their disk.
+	if len(os.Args) == 4 && os.Args[1] == localmodelnodecontroller.CheckDiskCommand {
+		os.Exit(localmodelnodecontroller.CheckDisk(os.Args[2], os.Args[3], os.Stdout))
+	}
 	options := GetOptions()
 	if options.logFormat == oteljson.FormatOTelJSON {
 		oteljson.Apply(&options.zapOpts, "localmodelcache-node-controller", os.Stdout)
@@ -177,6 +181,7 @@ func main() {
 
 	// Setup LocalModelNode controller
 	setupLog.Info("Setting up v1alpha1 LocalModelNode controller")
+	stopCtx, stop := context.WithCancel(signals.SetupSignalHandler())
 	reconciler := &localmodelnodecontroller.LocalModelNodeReconciler{
 		Client:       mgr.GetClient(),
 		APIReader:    mgr.GetAPIReader(),
@@ -185,6 +190,7 @@ func main() {
 		Log:          ctrl.Log.WithName("v1alpha1Controllers").WithName("LocalModelNode"),
 		Scheme:       mgr.GetScheme(),
 		Recorder:     mgr.GetEventRecorder("localmodelcache-node-agent"),
+		Restart:      stop,
 	}
 
 	if err = reconciler.SetupWithManager(mgr); err != nil {
@@ -194,7 +200,7 @@ func main() {
 
 	// Start the Cmd
 	setupLog.Info("Starting the Cmd.")
-	startCtx, err := setupDistroStartup(signals.SetupSignalHandler(), mgr)
+	startCtx, err := setupDistroStartup(stopCtx, mgr)
 	if err != nil {
 		setupLog.Error(err, "Failed to set up distro startup; profile changes will not trigger a restart")
 	}

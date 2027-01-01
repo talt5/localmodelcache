@@ -19,6 +19,7 @@ data:
       {{- end }}
       "reconcilationFrequencyInSecs": {{ .Values.localmodelcache.localmodel.agent.reconcilationFrequencyInSecs | toJson }},
       "downloadStallTimeoutSeconds": {{ .Values.localmodelcache.localmodel.agent.downloadStallTimeoutSeconds | toJson }},
+      "requireMountedHostPath": {{ .Values.localmodelcache.localmodelnode.controller.requireMountedHostPath | default false | toJson }},
       {{- with .Values.localmodelcache.localmodelnode.controller.tolerations }}
       "tolerations": {{ toJson . }},
       {{- end }}

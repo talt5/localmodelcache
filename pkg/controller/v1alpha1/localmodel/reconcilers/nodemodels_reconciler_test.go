@@ -561,6 +561,42 @@ func TestNodeModelsReconcilerNamesModelsHeldForUnstartedPods(t *testing.T) {
 	}
 }
 
+// The models of a node whose disk is missing are on it when it comes back, so none is evicted for
+// another.
+func TestNodeModelsReconcilerEvictsNothingFromAMissingDisk(t *testing.T) {
+	group := testNodeGroup("a")
+	group.Spec.StorageLimit = resource.MustParse("2Gi")
+	idle, wanted := testCache("idle", "a"), testCache("wanted", "a")
+	idle.Spec.ModelSize, wanted.Spec.ModelSize = resource.MustParse("2Gi"), resource.MustParse("1Gi")
+	localModelNode := &v1alpha1.LocalModelNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "worker"},
+		Spec: v1alpha1.LocalModelNodeSpec{LocalModels: []v1alpha1.LocalModelInfo{
+			{ModelName: "idle", SourceModelUri: "hf://org/idle", NodeGroup: "a"},
+		}},
+		Status: v1alpha1.LocalModelNodeStatus{
+			ModelUsage: []v1alpha1.ModelUsage{{StorageKey: v1alpha1.GetStorageKey("hf://org/wanted", nil), Pods: 1, PendingPods: 1}},
+		},
+	}
+	localModelNode.Status.MarkModelDiskNotMounted("no disk", 1)
+	cl := newLocalModelCacheClient(t, group, testNode("worker", "a", corev1.ConditionTrue), idle, wanted, localModelNode)
+	recorder := events.NewFakeRecorder(5)
+	reconciler := &NodeModelsReconciler{Client: cl, APIReader: cl, Recorder: recorder, Log: logr.Discard()}
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "worker"}}); err != nil {
+		t.Fatal(err)
+	}
+	want := "Warning WaitingForSpace No room on node worker within the storageLimit 2Gi of LocalModelNodeGroup a: " +
+		"the disk of its models is not mounted, so nothing is evicted. On it: hf://org/idle (2Gi)"
+	if got := <-recorder.Events; got != want {
+		t.Fatalf("event = %q, want %q", got, want)
+	}
+	if err := cl.Get(t.Context(), types.NamespacedName{Name: "worker"}, localModelNode); err != nil {
+		t.Fatal(err)
+	}
+	if models := localModelNode.Spec.LocalModels; len(models) != 1 || models[0].ModelName != "idle" {
+		t.Fatalf("models = %+v, want only idle", models)
+	}
+}
+
 // The API server refuses an event with a longer note, so nobody would learn why a model waits on a
 // node that holds many.
 func TestWaitingNoteOfANodeWithManyModelsFitsAnEvent(t *testing.T) {

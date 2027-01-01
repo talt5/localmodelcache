@@ -142,6 +142,8 @@ type placement struct {
 	groups []groupPlan
 	// observed is false while the node agent does not report the Pods that use its models.
 	observed bool
+	// withoutDisk is true while the disk of the node's models is not mounted.
+	withoutDisk bool
 	// usage is what the node agent reports about the use of each model.
 	usage map[string]v1alpha1.ModelUsage
 }
@@ -199,7 +201,10 @@ func placeModels(nodeGroups []*v1alpha1.LocalModelNodeGroup, caches []LocalModel
 		}
 	}
 
-	result := placement{observed: node.Observed, usage: node.Usage}
+	result := placement{
+		observed: node.Observed, usage: node.Usage,
+		withoutDisk: localModelNode != nil && localModelNode.Status.ModelDiskMissing(),
+	}
 	kept := map[string]sets.Set[string]{}
 	for _, group := range nodeGroups {
 		models := localmodelcache.GroupModels(counted[group.Name], group.Name)
@@ -260,6 +265,8 @@ func (c *NodeModelsReconciler) recordWaiting(node *corev1.Node, placement placem
 		switch on := localmodelcache.Describe(group.models, group.plan.Blocking); {
 		case !group.group.Spec.Evicts():
 			note += ", whose eviction policy is None. On the node: " + on
+		case placement.withoutDisk:
+			note += ": the disk of its models is not mounted, so nothing is evicted. On it: " + on
 		case !placement.observed:
 			note += ": its node agent does not report which models all Pods use, so nothing is evicted. On the node: " + on
 		case on == "":

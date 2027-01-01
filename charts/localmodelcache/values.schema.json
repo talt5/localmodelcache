@@ -5,6 +5,17 @@
     "localmodelcache": {
       "type": "object",
       "properties": {
+        "localmodelnode": {
+          "type": "object",
+          "properties": {
+            "controller": {
+              "type": "object",
+              "properties": {
+                "requireMountedHostPath": { "type": "boolean" }
+              }
+            }
+          }
+        },
         "kernelcache": {
           "type": "object",
           "properties": {

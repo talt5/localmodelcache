@@ -34,6 +34,7 @@ kubectl get localmodelnode worker-1 -o yaml
 | `status.modelUsage` | For each model folder, by storage key: the `pods` on the node that mount it, the `pendingPods` among them that have not started, `lastUsedTime` and `useCount`. |
 | `status.usageObservedTime` | Set while the node agent reports usage. While it is unset, nothing is evicted from the node. |
 | `status.foundModels` | Complete model folders on the disk that the spec does not list: those found when the node registered again, and those that Pods still use. |
+| `status.conditions` | `ModelDiskMounted`, with `requireMountedHostPath`: whether the disk of the models is mounted. |
 
 The node agent writes the status. A model's folder on the node is `<hostPath>/models/<storage key>`.
 For a cache without `storage.parameters`, the storage key is the first 16 hex digits of the SHA-256
@@ -143,6 +144,64 @@ kubectl patch localmodelnodegroup gpu --type=merge -p '{"spec":{"storageLimit":"
 `hostPath` volume. Give the models a disk of their own, at least as large as the limit, and set
 `modelSize` to the size the model takes on the disk.
 
+## Keep models off the node's own disk
+
+A node whose model disk is not mounted, for example after a reboot, still has the folder that the disk
+goes on, and models would download into it until the node is under disk pressure. Once every node of
+your node groups has a disk mounted for the models, require it:
+
+```yaml
+localmodelcache:
+  localmodelnode:
+    controller:
+      hostPath: /var/mnt/models
+      requireMountedHostPath: true
+```
+
+The node agent then checks where the `hostPath` is, and every download Pod checks it again before it
+writes. Either the `hostPath` or a folder above it must be the mount point of a disk, a partition or a
+logical volume. These count as the node's own disk:
+
+- what is mounted at `/` or `/var`;
+- the one that holds the kubelet's folder, `/var/lib/kubelet`, also when it is mounted somewhere else.
+
+Write the `hostPath` without symbolic links, or the check may take a disk for the node's own. The value is
+`false` by default, since a node with a single disk keeps its models there.
+
+While the disk is missing on a node:
+
+- nothing is downloaded, moved or deleted in the folder, and the node's download Jobs are deleted;
+- its models count as they did before, and none is evicted. Caches show `ModelDiskNotMounted` there;
+- Pods that need a model on it wait, with a `ModelDiskNotMounted` Warning event;
+- the condition `ModelDiskMounted` of its `LocalModelNode` is `False`, and says what the folder is on.
+
+```sh
+kubectl get localmodelnodes -o custom-columns='NODE:.metadata.name,DISK:.status.conditions[?(@.type=="ModelDiskMounted")].status,MESSAGE:.status.conditions[?(@.type=="ModelDiskMounted")].message'
+```
+
+Mount the disk, and the node goes on with the models on it. The agent sees a disk at the `hostPath`
+itself within a minute. A container does not see a disk that is mounted above its folder, or in place of
+one that was there when it started, so the agent also restarts every ten minutes while the disk is
+missing. To not wait for that, delete its Pod. Do so for a new, empty disk on OpenShift too, so that the
+chart prepares it.
+
+### Clear models off the node's own disk
+
+Models that are already on the node's own disk keep their space, and the disk that is mounted over them
+hides them. Remove them before you mount it:
+
+1. Cordon the node and delete the Pods there that use models.
+2. With `requireMountedHostPath: true`, wait until the node shows `ModelDiskNotMounted`, and no download
+   Pod runs there. Without it, remove the label that its node group selects.
+3. On the node, check that no disk is mounted, then delete what is in the folder:
+
+   ```sh
+   findmnt --target /var/mnt/models   # must show the node's own disk
+   rm -rf /var/mnt/models/models /var/mnt/models/.partial
+   ```
+
+4. Mount the disk, put the label back if you removed it, and uncordon the node.
+
 ## Retry a failed download
 
 The model shows `ModelDownloadError` on a node from the first failure of its download, while the Job
@@ -228,6 +287,7 @@ the controller is gone keep their CRD in deletion until you remove the finalizer
 | `WaitingForSpace` events | A model waits for room on a node, and so do the Pods that need it. |
 | `Evicted` events of the same models, again and again | The models that run together on a node do not fit in its `storageLimit`. |
 | `status.available` of a group near zero | Its fullest node is nearly full: new models there evict others or wait. |
+| `ModelDiskNotMounted` events | The disk of the models is missing on a node, with `requireMountedHostPath`. Its agent restarts every ten minutes until the disk is back. |
 | Restarts of `localmodelcache-node-agent` Pods | A node does not download, delete or report while its agent is down. |
 
 ```sh

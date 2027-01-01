@@ -11,6 +11,8 @@ data:
   #   fsGroup: fsGroup of the per-node download Jobs.
   #   sharedPVCImportFSGroup: fsGroup of shared-PVC import Jobs, which run in the
   #     cache's namespace. Omit it to let namespace admission assign the group.
+  #   requireMountedHostPath: true downloads only to nodes that have a disk mounted for the models at
+  #     the node agent's hostPath, or above it, rather than to the node's own disk.
   #   tolerations: tolerations of the per-node download Jobs. Give them those of the node agent,
   #     or downloads never start on tainted nodes.
   #   disableVolumeManagement: true stops the controller from creating the
@@ -24,6 +26,7 @@ data:
       "jobTTLSecondsAfterFinished": 3600,
       "reconcilationFrequencyInSecs": 60,
       "downloadStallTimeoutSeconds": 900,
+      "requireMountedHostPath": false,
       "disableVolumeManagement": false
     }
   # Resources and options of the download container. caBundleConfigMapName names a ConfigMap

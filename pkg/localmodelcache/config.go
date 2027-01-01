@@ -55,6 +55,9 @@ type LocalModelConfig struct {
 	// the node agent restarts it. Unset means DefaultDownloadStallTimeoutSeconds; 0 turns it off.
 	DownloadStallTimeoutSeconds *int64 `json:"downloadStallTimeoutSeconds,omitempty"`
 	DisableVolumeManagement     bool   `json:"disableVolumeManagement,omitempty"`
+	// RequireMountedHostPath makes the node agent download nothing to a node whose hostPath is a
+	// folder on the node's own disk, because no disk is mounted there.
+	RequireMountedHostPath bool `json:"requireMountedHostPath,omitempty"`
 	// Tolerations of the per-node download Jobs. A Job can only download to a tainted node that
 	// it tolerates.
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`

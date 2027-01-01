@@ -42,6 +42,16 @@ type LocalModelNodeStatus struct {
 	// +listType=map
 	// +listMapKey=storageKey
 	FoundModels []FoundModel `json:"foundModels,omitempty"`
+	// Conditions holds ModelDiskMounted while the settings require a mounted disk for the models. It is
+	// False while the node agent's hostPath is a folder on the node's own disk, as after a reboot that
+	// did not mount the disk. Nothing is downloaded to the node then, and the other fields tell what was
+	// on the missing disk.
+	// +optional
+	// +patchMergeKey=type
+	// +patchStrategy=merge
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
 }
 
 // FoundModel is a complete model folder on a node's disk that the spec of its LocalModelNode does not
