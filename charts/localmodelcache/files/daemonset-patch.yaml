@@ -34,6 +34,13 @@ spec:
         imagePullPolicy: {{ .Values.localmodelcache.localmodelnode.controller.imagePullPolicy }}
         resources:
           {{- toYaml .Values.localmodelcache.localmodelnode.controller.resources | nindent 10 }}
+        {{- if .Values.localmodelcache.localmodelnode.controller.requireMountedHostPath }}
+        volumeMounts:
+        - name: models
+          mountPath: /mnt/models
+          # Shows the agent a disk that the node mounts at the hostPath later.
+          mountPropagation: HostToContainer
+        {{- end }}
       volumes:
       - name: models
         hostPath:

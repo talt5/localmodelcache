@@ -41,6 +41,11 @@ helm upgrade -i localmodelcache charts/localmodelcache -n localmodelcache \
   --set localmodelcache.localmodelnode.controller.hostPath=/var/mnt/models
 ```
 
+If each node has a disk mounted for the models, add
+`--set localmodelcache.localmodelnode.controller.requireMountedHostPath=true`, so that
+[none goes to the node's own disk](operations.md#keep-models-off-the-nodes-own-disk) when the disk is
+missing.
+
 This creates the SecurityContextConstraints the node agent and the download Jobs need and pins
 every Pod to its SCC. See [the chart README](https://github.com/talt5/localmodelcache/blob/master/charts/localmodelcache/README.md)
 for all values.
@@ -63,7 +68,7 @@ namespace:
 
 | Key | Configures |
 | --- | --- |
-| `localModel` | The download Job namespace, image and tolerations, `fsGroup`, and whether the controller creates the PVCs workloads mount (`disableVolumeManagement`). |
+| `localModel` | The download Job namespace, image and tolerations, `fsGroup`, whether the controller creates the PVCs workloads mount (`disableVolumeManagement`), and whether models may go to the node's own disk (`requireMountedHostPath`). |
 | `storageInitializer` | Resources and CA bundle of the download container. The CA bundle is a ConfigMap with the key `cabundle.crt`, in the job namespace and in the namespace of each shared-PVC cache. |
 | `credentials` | Where download Jobs find storage credentials. |
 | `kernelcache` | Kernel capture, prefetch, registry and artifact signing. |

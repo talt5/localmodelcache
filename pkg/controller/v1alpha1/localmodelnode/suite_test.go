@@ -93,6 +93,10 @@ func (c laggingClient) Get(ctx context.Context, key client.ObjectKey, obj client
 	return nil
 }
 
+// diskMounted tells the node agent of the suite whether a disk is mounted for the models, for the specs
+// whose settings require one.
+var diskMounted atomic.Bool
+
 func TestAPIs(t *testing.T) {
 	RegisterFailHandler(Fail)
 
@@ -117,6 +121,13 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 			Scheme:    mgr.GetScheme(),
 			Log:       ctrl.Log.WithName("v1alpha1LocalModelAgent"),
 			Recorder:  mgr.GetEventRecorder("localmodelcache-node-agent"),
+			agent:     &agentSpec{hostPath: "/var/mnt/models", image: "node-agent"},
+			readMounts: func() (string, error) {
+				if diskMounted.Load() {
+					return mountsOf("259:1 / /mnt/models rw - xfs /dev/nvme0n1p1 rw"), nil
+				}
+				return mountsOf("8:4 /ostree/deploy/rhcos/var/mnt/models /mnt/models rw - xfs /dev/sda4 rw"), nil
+			},
 		}).SetupWithManager(mgr)
 	}
 

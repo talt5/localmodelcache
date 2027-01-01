@@ -269,6 +269,46 @@ func TestReconcileCacheStatusReportsModelsOnDemand(t *testing.T) {
 	}
 }
 
+// What a node held was on the disk that is missing, and nothing downloads to it.
+func TestReconcileCacheStatusReportsAMissingDisk(t *testing.T) {
+	cache := &v1alpha1.LocalModelCache{
+		ObjectMeta: metav1.ObjectMeta{Name: "cache"},
+		Spec:       v1alpha1.LocalModelCacheSpec{SourceModelUri: testSourceModelUri, NodeGroups: []string{"a"}},
+	}
+	params := ExtractLocalModelParams(cache, nil)
+	node := func(name string, listed bool) *v1alpha1.LocalModelNode {
+		localModelNode := &v1alpha1.LocalModelNode{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		if listed {
+			localModelNode.Spec.LocalModels = []v1alpha1.LocalModelInfo{params.modelInfo("a")}
+			localModelNode.Status.ModelStatus = map[string]v1alpha1.ModelStatus{"cache": v1alpha1.ModelDownloaded}
+		}
+		localModelNode.Status.MarkModelDiskNotMounted("no disk", 1)
+		return localModelNode
+	}
+	mounted := node("mounted", true)
+	mounted.Status.MarkModelDiskMounted("a disk", 1)
+	cl := newLocalModelCacheClient(t, cache, mounted, testNode("mounted", "a", corev1.ConditionTrue),
+		testNode("held", "a", corev1.ConditionTrue), node("held", true),
+		testNode("held-down", "a", corev1.ConditionUnknown), node("held-down", true),
+		testNode("on-demand", "a", corev1.ConditionTrue), node("on-demand", false),
+	)
+	if err := ReconcileCacheStatus(t.Context(), cl, logr.Discard(), cache, nil, []v1alpha1.LocalModelNodeGroup{*testNodeGroup("a")}, nil, ""); err != nil {
+		t.Fatalf("ReconcileCacheStatus() error = %v", err)
+	}
+	want := map[string]v1alpha1.NodeStatus{
+		"mounted":   v1alpha1.NodeModelDownloaded,
+		"held":      v1alpha1.NodeModelDiskNotMounted,
+		"held-down": v1alpha1.NodeNotReady,
+		"on-demand": v1alpha1.NodeModelOnDemand,
+	}
+	if !reflect.DeepEqual(cache.Status.NodeStatus, want) {
+		t.Fatalf("Status.NodeStatus = %#v, want %#v", cache.Status.NodeStatus, want)
+	}
+	if got, want := *cache.Status.ModelCopies, (v1alpha1.ModelCopies{Total: 3, Available: 1}); got != want {
+		t.Fatalf("Status.ModelCopies = %+v, want %+v", got, want)
+	}
+}
+
 func TestServingVolumeSpec(t *testing.T) {
 	subPath := v1alpha1.GetStorageSubPath(testSourceModelUri, nil)
 	hostPath := corev1.PersistentVolumeSource{HostPath: &corev1.HostPathVolumeSource{

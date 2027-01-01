@@ -39,6 +39,7 @@ kind.
 | `ModelDownloading` | The model is downloading to the node. |
 | `ModelDownloaded` | The model is on the node. |
 | `ModelDownloadError` | A download to the node failed. Its Job may still be retrying. |
+| `ModelDiskNotMounted` | The node needs the model or had it, and the disk of its models is not mounted. Only with `requireMountedHostPath`. |
 | `NodeNotReady` | The node is not ready, and the model is not known to be on it. |
 
 ## Status of a node group
@@ -61,6 +62,7 @@ node leaves the cluster.
 | `status.modelUsage[]` | For each model folder, by `storageKey`: `pods`, the Pods on the node that have not finished and mount it; `pendingPods`, those of them that have not started; `lastUsedTime`, when the last of them stopped; `useCount`, how many times a Pod started to use it while no other did. |
 | `status.usageObservedTime` | When the node agent last changed `modelUsage`. Unset while it cannot tell which models some Pods use, and then nothing is evicted from the node. |
 | `status.foundModels[]` | Complete model folders on the disk that the spec does not list, by `storageKey`, with `foundTime`: those the agent found when the node registered again, and those that Pods still use. |
+| `status.conditions[]` | `ModelDiskMounted`, only with `requireMountedHostPath`. `True` with the reason `ModelDiskMounted`, or `False` with `ModelDiskNotMounted` while the models would go to the node's own disk. Meanwhile `usageObservedTime` is unset, and `modelStatus` and `foundModels` tell what was on the missing disk. |
 
 ## Events
 
@@ -116,6 +118,14 @@ for each cause.
 | --- | --- | --- |
 | `ModelDownloadError` | Warning | `Waits for the model <cache> (<sourceModelUri>), whose download to node <node> failed:`, followed by the cause: a Pod of the Job failed and the Job retries, the Job failed with its reason, the Jobs succeeded but the folder did not appear, or the agent cannot start the Job. See [A model shows ModelDownloadError](troubleshooting.md#a-model-shows-modeldownloaderror). |
 
+With `requireMountedHostPath`, the node agent also records these:
+
+| Object | Reason | Type | When |
+| --- | --- | --- | --- |
+| `LocalModelNode` | `ModelDiskNotMounted` | Warning | The disk of the models went missing. The message says what the `hostPath` is on. In the `default` namespace. |
+| `LocalModelNode` | `ModelDiskMounted` | Normal | The disk is back. The message names it. |
+| Pod | `ModelDiskNotMounted` | Warning | The Pod waits for a model, and the disk of the models is missing on its node. |
+
 The kubelet records `FailedMount` on a Pod that waits for its model to download.
 
 ## Labels and annotations
@@ -166,6 +176,8 @@ The storage key is the first 16 hex digits of the SHA-256 of `sourceModelUri`. W
 | How long a finished download Job stays | one hour | `localmodelcache.localmodel.jobTTLSecondsAfterFinished` |
 | Retries of a download Pod in its Job | six | Kubernetes' default `backoffLimit` |
 | How long a download Pod may write nothing to the model's folder before the node agent restarts it | 15 minutes; 0 turns it off | `localmodelcache.localmodel.agent.downloadStallTimeoutSeconds` |
+| Whether models go only to a mounted disk, never to the node's own | `false` | `localmodelcache.localmodelnode.controller.requireMountedHostPath` |
+| How often the node agent restarts while that disk is missing | ten minutes | fixed |
 | Finished downloads without a model folder before `ModelDownloadError` | two | fixed |
 | How long a found folder of no cache of the node's groups stays | ten minutes, once no Pod uses it | fixed |
 | How long a Pod waits for its mount after the download ends | up to about two minutes | the kubelet's retry delay |

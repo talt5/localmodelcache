@@ -60,6 +60,10 @@ that need them wait. Any other model takes room on a node only once a Pod there 
 group on its own, so also give the models their own disk: PV and PVC sizes do not limit a `local`
 volume. `kubectl get localmodelnodegroups` shows the limit and the space used on the fullest node.
 
+With a disk of their own on every node, set `localmodelcache.localmodelnode.controller.requireMountedHostPath=true`.
+A node that starts without the disk then downloads nothing, instead of filling its own disk. See
+[Keep models off the node's own disk](operations.md#keep-models-off-the-nodes-own-disk).
+
 ## Where models download
 
 Only pinned models go to every node of their groups, as soon as their cache is created. Pin a cache

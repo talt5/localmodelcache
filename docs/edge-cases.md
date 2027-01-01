@@ -99,9 +99,29 @@ Two rules explain most of what follows:
 | A model's folder is deleted by hand | The agent downloads it again. |
 | Downloads succeed but the folder never appears | After two finished Jobs, the model shows `ModelDownloadError`. This happens when the path of the group's volume is not the node agent's `hostPath`. |
 | The disk fills during a download | The Job fails, and the model shows `ModelDownloadError`. |
+| The disk of the models is not mounted, and `requireMountedHostPath` is not set | The models download into the folder that the disk goes on, on the node's own disk. Once the disk is mounted, it hides them, and they keep their space. See [Keep models off the node's own disk](operations.md#keep-models-off-the-nodes-own-disk). |
 | A download hangs: its Pod runs but writes nothing to the model's folder | After `downloadStallTimeoutSeconds`, 15 minutes by default, the node agent deletes the Pod. Its Job counts a failed attempt and starts another Pod in the same folder: Hugging Face skips the files that are complete but starts an unfinished one over. A download that hangs every time fails its Job, and the model shows `ModelDownloadError`. A Pod that has not started, for example while its image is pulled, is not counted. |
 | A cache is deleted while its model downloads | The agent deletes the cache's download Job. If another cache of the source still needs the model on that node, a new download starts for it. Otherwise the partial files are removed. |
 | A complete folder is on the disk but its download status was lost | The agent trusts it: only complete downloads become a model's folder. |
+
+## A model disk that is not mounted
+
+With `requireMountedHostPath: true`. See
+[Keep models off the node's own disk](operations.md#keep-models-off-the-nodes-own-disk).
+
+| Case | What happens |
+| --- | --- |
+| A node reboots without its model disk | Its agent deletes the node's download Jobs and touches nothing in the folder. Its caches show `ModelDiskNotMounted`, and Pods that need a model there wait, with an event. Models that it held stay listed, and are not downloaded again once the disk is back. |
+| ... and the Job of a download that the reboot stopped starts a Pod before the agent runs | The Pod finds no disk and ends before it writes, and its Job fails. The kubelet leaves an empty `.partial` folder there, owned by root. It does no harm unless you set the value back to `false` without the disk: delete it then, or downloads fail with `operation not permitted`. |
+| ... and a model is already on the node's own disk, from before the value was set | It stays there, and Pods on the node can use it. Remove it by hand. |
+| ... and a model there has to make room for another | Nothing is evicted until the disk is back. The model waits with a `WaitingForSpace` event. |
+| ... and a cache is deleted meanwhile | Its model is deleted once the disk is back. |
+| ... and the node registers again meanwhile | Once the disk is back, its agent lists the models it finds in `status.foundModels`, as after any other node that registers again. |
+| The disk is unmounted while the agent runs | The agent still sees the old mount. The next download Pod does not and ends before it writes. The agent then reports the disk missing, and restarts once it has run for ten minutes. |
+| The disk is mounted at the `hostPath` while the agent runs | The agent goes on within a minute. |
+| It is mounted above the `hostPath`, or replaces a disk that the agent still sees | The agent sees it after its next restart, at most ten minutes later. |
+| The new disk is empty | Everything the node needs downloads again. The folder must belong to UID and GID 1000, which the chart sees to on OpenShift when the agent's Pod starts. |
+| The kubelet's folder is on the same disk as the models | It counts as the node's own disk, since a full one evicts the node's Pods. Leave the value `false`. |
 
 ## Caches and claims
 

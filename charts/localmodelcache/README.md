@@ -90,6 +90,7 @@ $ helm install localmodelcache oci://ghcr.io/talt5/charts/localmodelcache --vers
 | localmodelcache.localmodelnode.controller.hostPath | string | `"/mnt/models"` | Node directory that holds the model cache. It must match the path of the PersistentVolume in your LocalModelNodeGroup. On OpenShift (RHCOS) the root filesystem is immutable, so use a path under /var, such as /var/mnt/models. |
 | localmodelcache.localmodelnode.controller.image | string | `"ghcr.io/talt5/localmodelcache-node-agent"` |  |
 | localmodelcache.localmodelnode.controller.imagePullPolicy | string | `"IfNotPresent"` |  |
+| localmodelcache.localmodelnode.controller.requireMountedHostPath | bool | `false` | Download models only to nodes that have a disk mounted for them at hostPath, or above it. Without it, as after a reboot that did not mount the disk, models go to the node's own disk and can fill it. Set it when the models have a disk of their own on every node. See docs/operations.md. |
 | localmodelcache.localmodelnode.controller.resources.limits.cpu | string | `"100m"` |  |
 | localmodelcache.localmodelnode.controller.resources.limits.memory | string | `"300Mi"` |  |
 | localmodelcache.localmodelnode.controller.resources.requests.cpu | string | `"100m"` |  |

@@ -203,7 +203,8 @@ func ReconcileCacheStatus(
 // nodeStatusOfCache returns the state of the model on every node that is in one of the node
 // groups now, so nodes that left a group or the cluster are not counted. On a node that does not
 // list the cache, the model is ModelDownloadPending when it must go there, because a cache pins it
-// on one of the node's groups or a Pod on the node uses it, and ModelOnDemand otherwise.
+// on one of the node's groups or a Pod on the node uses it, and ModelOnDemand otherwise. Where the
+// disk of the models is not mounted, a model that is there or must go there is ModelDiskNotMounted.
 func nodeStatusOfCache(ctx context.Context, reader client.Reader, log logr.Logger, params *LocalModelParams, nodeGroups []v1alpha1.LocalModelNodeGroup) (map[string]v1alpha1.NodeStatus, error) {
 	nodes := &corev1.NodeList{}
 	if err := reader.List(ctx, nodes); err != nil {
@@ -218,9 +219,12 @@ func nodeStatusOfCache(ctx context.Context, reader client.Reader, log logr.Logge
 		return nil, err
 	}
 	modelStatus := make(map[string]v1alpha1.ModelStatus, len(localModelNodes.Items))
-	usedOn := sets.New[string]()
+	usedOn, withoutDisk := sets.New[string](), sets.New[string]()
 	for i := range localModelNodes.Items {
 		localModelNode := &localModelNodes.Items[i]
+		if localModelNode.Status.ModelDiskMissing() {
+			withoutDisk.Insert(localModelNode.Name)
+		}
 		if status, listed := modelStatusOnNode(localModelNode, params); listed {
 			modelStatus[localModelNode.Name] = status
 		}
@@ -242,6 +246,10 @@ func nodeStatusOfCache(ctx context.Context, reader client.Reader, log logr.Logge
 			continue
 		}
 		status := NodeStatusFromLocalModelStatus(reported)
+		// What the node agent reported about the model was on the disk that is missing.
+		if withoutDisk.Has(node.Name) {
+			status = v1alpha1.NodeModelDiskNotMounted
+		}
 		// The files of a finished download survive a node that is down for a while.
 		if !IsNodeReady(*node) && status != v1alpha1.NodeModelDownloaded {
 			status = v1alpha1.NodeNotReady

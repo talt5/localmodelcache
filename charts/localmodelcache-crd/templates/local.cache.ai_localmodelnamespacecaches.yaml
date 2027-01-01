@@ -155,6 +155,7 @@ spec:
                   - ModelDownloaded
                   - ModelDownloadError
                   - ModelOnDemand
+                  - ModelDiskNotMounted
                   type: string
                 type: object
               persistentVolumeClaims:

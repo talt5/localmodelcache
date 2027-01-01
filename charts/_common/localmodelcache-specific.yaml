@@ -31,6 +31,8 @@ localmodelcache:
       tolerations: []
       # -- Node directory that holds the model cache. It must match the path of the PersistentVolume in your LocalModelNodeGroup. On OpenShift (RHCOS) the root filesystem is immutable, so use a path under /var, such as /var/mnt/models.
       hostPath: /mnt/models
+      # -- Download models only to nodes that have a disk mounted for them at hostPath, or above it. Without it, as after a reboot that did not mount the disk, models go to the node's own disk and can fill it. Set it when the models have a disk of their own on every node. See docs/operations.md.
+      requireMountedHostPath: false
   kernelcachenode:
     controller:
       image: ghcr.io/talt5/localmodelcache-kernelcache-agent

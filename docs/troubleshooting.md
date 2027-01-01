@@ -7,6 +7,7 @@ value and event.
 - [A Pod waits in `ContainerCreating`](#a-pod-waits-in-containercreating)
 - [A model stays `ModelDownloadPending`](#a-model-stays-modeldownloadpending)
 - [A model shows `ModelDownloadError`](#a-model-shows-modeldownloaderror)
+- [A node shows `ModelDiskNotMounted`](#a-node-shows-modeldisknotmounted)
 - [A model shows `ModelOnDemand` on the node of a Pod that needs it](#a-model-shows-modelondemand-on-the-node-of-a-pod-that-needs-it)
 - [A model waits for room: `WaitingForSpace`](#a-model-waits-for-room-waitingforspace)
 - [Nothing is evicted from a full node](#nothing-is-evicted-from-a-full-node)
@@ -76,6 +77,9 @@ model to the Pod's node failed. It names the cache, the source and the download 
 see [A model shows `ModelDownloadError`](#a-model-shows-modeldownloaderror). The Pod keeps waiting, and
 starts once a later download succeeds.
 
+A `ModelDiskNotMounted` Warning event means that the disk of the models is missing on the Pod's node: see
+[A node shows `ModelDiskNotMounted`](#a-node-shows-modeldisknotmounted).
+
 Then look at the state of the model on the Pod's node, in the `status.nodeStatus` of the cache whose
 claim the Pod mounts:
 
@@ -86,6 +90,7 @@ claim the Pod mounts:
 | `ModelDownloadError` | The download failed. | [A model shows `ModelDownloadError`](#a-model-shows-modeldownloaderror). |
 | `ModelOnDemand` | The controller does not know that a Pod there needs the model. | [A model shows `ModelOnDemand` on the node of a Pod that needs it](#a-model-shows-modelondemand-on-the-node-of-a-pod-that-needs-it). |
 | `ModelDownloaded` | The model is on the node. | The kubelet retries a mount with a growing delay, up to about two minutes: wait that long. If the Pod still waits, read its newest `FailedMount` event: it may wait for another volume, such as a second model. |
+| `ModelDiskNotMounted` | The disk of the models is missing on the node. | [A node shows `ModelDiskNotMounted`](#a-node-shows-modeldisknotmounted). |
 | `NodeNotReady` | The node is not ready. | Fix the node. |
 | The node is not listed | The node is in no group of the cache, for example because it lost its label after the Pod was scheduled. | Check the group's `nodeAffinity` and the node's labels. |
 
@@ -135,6 +140,28 @@ changing or deleting a `ClusterStorageContainer` restarts the failed downloads o
 kubectl delete job -n localmodelcache-jobs <job name>
 ```
 
+## A node shows `ModelDiskNotMounted`
+
+`requireMountedHostPath` is `true`, and the node agent's `hostPath` is on the node's own disk. Nothing
+downloads to the node until that changes. The `ModelDiskMounted` condition of its `LocalModelNode` says
+what the folder is on:
+
+```sh
+kubectl get localmodelnode <node> -o jsonpath='{.status.conditions[?(@.type=="ModelDiskMounted")].message}'
+findmnt --target <hostPath>   # on the node
+```
+
+| Cause | Fix |
+| --- | --- |
+| The disk was not mounted when the node started, or is broken | Mount it. On OpenShift, look at the mount unit of its MachineConfig: `systemctl status var-mnt-models.mount` for `/var/mnt/models`. |
+| `findmnt` shows the disk, and the node still shows `ModelDiskNotMounted` | Wait up to ten minutes for the node agent to restart, or delete its Pod. A container does not see every disk that is mounted after it started. |
+| The `hostPath` has a symbolic link in it | Use the path that `readlink -f` shows, in the node groups too. |
+| The message names the disk that the kubelet uses | The models share a disk with the kubelet. Give them one of their own, or set `requireMountedHostPath: false`. |
+| The node has one disk by design | Set `requireMountedHostPath: false`. It applies to the nodes of all node groups. |
+
+Models that downloaded to the node's own disk before stay there:
+[clear them](operations.md#clear-models-off-the-nodes-own-disk) before you mount the disk.
+
 ## A model shows `ModelOnDemand` on the node of a Pod that needs it
 
 The node agent reports the Pods of its node that use each model in `status.modelUsage` of its
@@ -159,6 +186,7 @@ with the reason:
 | --- | --- | --- |
 | `, whose eviction policy is None. On the node: <models>` | The group never evicts. | Delete caches that the node no longer needs, raise `storageLimit`, or choose another policy. |
 | `: its node agent does not report which models all Pods use, so nothing is evicted. On the node: <models>` | The node agent is from v0.4, or cannot read the claim of a Pod on the node. | Upgrade the agent, or read its log and fix what it cannot read, usually its RBAC. |
+| `: the disk of its models is not mounted, so nothing is evicted. On it: <models>` | The node has no disk for its models. | [A node shows `ModelDiskNotMounted`](#a-node-shows-modeldisknotmounted). |
 | `, even after evicting every model that no Pod there uses` | The model is larger than `storageLimit` by itself, for example after the limit was lowered. | Raise `storageLimit`. |
 | `. In use or pinned there: <models>` | The models in the way are used by Pods on the node, pinned, or found on the disk after the node registered again. | Wait for Pods to stop, unpin models, raise `storageLimit`, or move Pods to other nodes. |
 
@@ -279,7 +307,8 @@ The node agent and the downloads run as UID and GID 1000.
 - **Outside OpenShift:** give them the host path on each node:
   `mkdir -p /mnt/models/models && chown 1000:1000 /mnt/models /mnt/models/models`.
 - **On OpenShift:** keep the path under `/var`, such as `/var/mnt/models`, with `openshift.enabled=true`.
-  The chart prepares it, with the SELinux label containers need.
+  The chart prepares it, with the SELinux label containers need, when the node agent's Pod starts. After
+  you mount a new disk there, delete that Pod.
 - **A custom download container that sets another `runAsUser`** writes files that the agent cannot
   delete. Remove its `runAsUser`, and give the files to UID 1000:
   `chown -R 1000:1000 /mnt/models/models /mnt/models/.partial`.
